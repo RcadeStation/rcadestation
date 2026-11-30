@@ -26,7 +26,7 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.1.0-beta"
+VERSION = "0.1.1-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
