@@ -1,0 +1,13 @@
+node_modules/
+frontend/dist/
+data/
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# packaged cores (release assets), except the placeholder
+cores/dist/*
+!cores/dist/bundle/
+cores/dist/bundle/*
+!cores/dist/bundle/.keep

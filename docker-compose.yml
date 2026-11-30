@@ -1,0 +1,17 @@
+# RcadeStation: self-hosted retro game library + in-browser emulator.
+# Start with: docker compose up -d   then open http://<server>:8686
+name: rcadestation
+services:
+  rcadestation:
+    image: ghcr.io/rcadestation/rcadestation:latest
+    build: .
+    container_name: rcadestation
+    restart: unless-stopped
+    ports:
+      - "8686:8080"
+    volumes:
+      - ./data:/data              # database, covers, saves, save states, BIOS
+      # Optional: a local folder of games. You can also add SMB shares from the web setup instead.
+      # - /path/to/your/roms:/roms:ro
+    environment:
+      - TZ=UTC

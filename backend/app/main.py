@@ -1,0 +1,314 @@
+"""RcadeStation server."""
+from __future__ import annotations
+
+import logging
+import os
+import re
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+import mimetypes
+from fastapi.staticfiles import StaticFiles
+
+mimetypes.add_type("image/webp", ".webp")   # missing from some system mime tables
+from pydantic import BaseModel
+
+from . import auth, db
+from .api_admin import registration_mode, router as admin_router
+from .api_library import router as library_router
+from .api_contrib import router as contrib_router
+from .ranks import get_ranks
+from .lobby import router as lobby_router
+from .config import CORES_DIR, EJS_DIR, MEDIA_DIR, STATIC_DIR
+
+logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
+VERSION = "0.1.0-beta"
+app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+
+@app.on_event("startup")
+def resume_scraping():
+    """Finish artwork/metadata for games left unscraped by an interrupted run."""
+    from . import scanner
+    from .cores import seed_bundled
+    copied = seed_bundled()     # patched cores shipped in the image
+    if copied:
+        logging.getLogger("rcade").info("installed bundled cores: %s", ", ".join(copied))
+    if db.q1("SELECT 1 FROM games LIMIT 1"):
+        scanner.dedupe()
+    # arcade genres/hardware/series from FBNeo's driver list (fills games that predate it)
+    from .arcade_meta import backfill
+    backfill()
+    if db.q1("SELECT 1 FROM games WHERE scraped_at IS NULL LIMIT 1"):
+        scanner.run_scrape_only()
+
+
+@app.middleware("http")
+async def isolation_headers(request: Request, call_next):
+    """Cross-origin isolation enables SharedArrayBuffer, which threaded cores (PSP) need.
+    Everything is served from this origin, so require-corp costs nothing."""
+    resp: Response = await call_next(request)
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    resp.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
+    resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return resp
+
+
+# ---------------------------------------------------------------- status + auth
+@app.get("/api/status")
+def status(request: Request):
+    u = auth.current_user(request)
+    has_users = db.q1("SELECT 1 FROM users LIMIT 1") is not None
+    return {
+        "version": VERSION,
+        "site_name": db.get_setting("site_name", "RcadeStation"),
+        "ranks": get_ranks(),   # names and colours of the ranks
+        "needs_admin": not has_users,
+        "setup_complete": db.get_setting("setup_complete", False),
+        "registration_open": registration_mode() != "closed",
+        "registration_mode": registration_mode(),
+        "user": ({"id": u["id"], "username": u["username"], "is_admin": bool(u["is_admin"]), "avatar": u["avatar"],
+                  "rank": u["rank"] or ""} if u else None),
+    }
+
+
+class Creds(BaseModel):
+    username: str
+    password: str
+    email: str | None = None
+
+
+@app.post("/api/setup/admin")
+def setup_admin(body: Creds, request: Request):
+    with db._write_lock:
+        if db.q1("SELECT 1 FROM users LIMIT 1"):
+            raise HTTPException(409, "Setup already done")
+        uid = auth.create_user(body.username, body.password, is_admin=True)
+    resp = JSONResponse({"ok": True})
+    auth.start_session(resp, request, uid)
+    return resp
+
+
+@app.post("/api/auth/login")
+def login(body: Creds, request: Request):
+    who = body.username.strip()
+    keys = ("ip:" + auth.client_ip(request), "user:" + who.lower())
+    auth.check_throttle(*keys)
+    u = db.q1("SELECT id, password_hash FROM users WHERE username=? OR (email IS NOT NULL AND email=? COLLATE NOCASE)", (who, who))
+    if not u or not auth.check_pw(u["password_hash"], body.password):
+        auth.note_failure(*keys)
+        raise HTTPException(401, "Wrong username, email or password")
+    auth.clear_failures(keys[1])
+    resp = JSONResponse({"ok": True})
+    auth.start_session(resp, request, u["id"])
+    return resp
+
+
+@app.post("/api/auth/register")
+def register(body: Creds, request: Request):
+    if registration_mode() == "closed":
+        raise HTTPException(403, "Sign-ups are closed. Ask the admin for an account.")
+    uid = auth.create_user(body.username.strip(), body.password, email=auth.clean_email(body.email, required=True))
+    resp = JSONResponse({"ok": True})
+    auth.start_session(resp, request, uid)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    resp = JSONResponse({"ok": True})
+    auth.end_session(resp, request)
+    return resp
+
+
+class EmailIn(BaseModel):
+    email: str
+
+
+@app.get("/api/me/account")
+def my_account(request: Request):
+    u = auth.require_user(request)
+    r = db.q1("SELECT username, email, created_at FROM users WHERE id=?", (u["id"],))
+    return r
+
+
+@app.put("/api/me/email")
+def change_email(body: EmailIn, request: Request):
+    u = auth.require_user(request)
+    email = auth.clean_email(body.email, required=True)
+    if db.q1("SELECT 1 FROM users WHERE email=? COLLATE NOCASE AND id<>?", (email, u["id"])):
+        raise HTTPException(409, "Another account already uses that email")
+    db.run("UPDATE users SET email=? WHERE id=?", (email, u["id"]))
+    return {"email": email}
+
+
+class NameIn(BaseModel):
+    username: str
+
+
+@app.put("/api/me/username")
+async def change_username(body: NameIn, request: Request):
+    u = auth.require_user(request)
+    name = (body.username or "").strip()
+    if not auth.USERNAME_RE.match(name):
+        raise HTTPException(400, "Usernames are 2-32 letters, numbers, dot, dash or underscore")
+    # names are compared without case, so nobody can pose as "alice" next to "Alice"
+    if db.q1("SELECT 1 FROM users WHERE username=? COLLATE NOCASE AND id<>?", (name, u["id"])):
+        raise HTTPException(409, "That username is taken")
+    db.run("UPDATE users SET username=? WHERE id=?", (name, u["id"]))
+    from .lobby import refresh_user
+    refresh_user(u["id"])
+    return {"username": name}
+
+
+class PwChange(BaseModel):
+    current: str
+    new: str
+
+
+@app.put("/api/me/password")
+def change_pw(body: PwChange, request: Request):
+    u = auth.require_user(request)
+    row = db.q1("SELECT password_hash FROM users WHERE id=?", (u["id"],))
+    if not auth.check_pw(row["password_hash"], body.current):
+        raise HTTPException(400, "Current password is wrong")
+    if len(body.new) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    db.run("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_pw(body.new), u["id"]))
+    # sign out everywhere else (this browser stays signed in)
+    db.run("DELETE FROM sessions WHERE user_id=? AND token<>?", (u["id"], auth.token_key(request.cookies.get(auth.COOKIE, ""))))
+    return {"ok": True}
+
+
+class AvatarIn(BaseModel):
+    avatar: str
+
+
+@app.put("/api/me/avatar")
+async def set_avatar(body: AvatarIn, request: Request):  # async: notifies live connections
+    import re
+    u = auth.require_user(request)
+    if not re.fullmatch(r"(inv|pad):[a-z0-9_-]{1,24}:[0-9]{1,3}", body.avatar or ""):
+        raise HTTPException(400, "Unknown avatar")
+    db.run("UPDATE users SET avatar=? WHERE id=?", (body.avatar, u["id"]))
+    from .lobby import refresh_user
+    refresh_user(u["id"])
+    return {"avatar": body.avatar}
+
+
+@app.put("/api/me/avatar/upload")
+async def upload_avatar(request: Request):
+    """Use your own picture: cropped square, resized to 256px, stored as WebP."""
+    import io
+    import time as _t
+    from PIL import Image, ImageOps
+    from .config import MEDIA_DIR
+    u = auth.require_user(request)
+    data = await request.body()
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(400, "Pick an image up to 10 MB")
+    try:
+        im = Image.open(io.BytesIO(data))
+        im = ImageOps.exif_transpose(im).convert("RGBA")
+        im = ImageOps.fit(im, (256, 256), Image.LANCZOS)
+    except Exception:
+        raise HTTPException(400, "That file isn't an image I can use")
+    d = MEDIA_DIR / "avatars"
+    d.mkdir(parents=True, exist_ok=True)
+    im.save(d / f"{u['id']}.webp", "WEBP", quality=88)
+    avatar = f"img:{u['id']}:{int(_t.time())}"
+    db.run("UPDATE users SET avatar=? WHERE id=?", (avatar, u["id"]))
+    from .lobby import refresh_user
+    refresh_user(u["id"])
+    return {"avatar": avatar}
+
+
+app.include_router(lobby_router)
+app.include_router(admin_router)
+app.include_router(library_router)
+app.include_router(contrib_router)
+
+
+# ---------------------------------------------------------------- static
+class CachedStatic(StaticFiles):
+    def __init__(self, *a, max_age=86400, **kw):
+        super().__init__(*a, **kw)
+        self.max_age = max_age
+
+    def file_response(self, *a, **kw):
+        r = super().file_response(*a, **kw)
+        r.headers["Cache-Control"] = f"public, max-age={self.max_age}"
+        return r
+
+
+@app.get("/ejsv/{ver}/{path:path}", include_in_schema=False)
+def ejs_versioned(ver: str, path: str):
+    """EmulatorJS under a versioned path (see cores.version()): cacheable for
+    good, because a new core install means a new path."""
+    parts = path.split("/")
+    if len(parts) == 3 and parts[:2] == ["data", "cores"]:
+        r = _core_file(parts[2])
+    elif len(parts) == 4 and parts[:3] == ["data", "cores", "reports"]:
+        r = _core_file(parts[3], "reports")
+    else:
+        f = (EJS_DIR / path).resolve()
+        if EJS_DIR.resolve() not in f.parents or not f.is_file():
+            raise HTTPException(404)
+        r = FileResponse(f)
+    r.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return r
+
+
+@app.get("/ejs/data/cores/reports/{name}", include_in_schema=False)
+def core_report(name: str):
+    return _core_file(name, "reports")
+
+
+@app.get("/ejs/data/cores/{name}", include_in_schema=False)
+def core_file(name: str):
+    return _core_file(name)
+
+
+def _core_file(name: str, sub: str = ""):
+    """Cores built by cores/build.sh (patched for rollback netplay) live in the
+    data volume and win over the stock EmulatorJS cores of the same name.
+    Not a route itself: `sub` must never come from a request."""
+    if sub not in ("", "reports") or not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name.startswith("."):
+        raise HTTPException(404)
+    for d in (CORES_DIR, EJS_DIR / "data" / "cores"):
+        base = (d / sub).resolve()
+        f = (base / name).resolve()
+        if f.parent != base:
+            continue
+        if f.is_file():
+            # short cache: a rebuilt core must reach every player at once,
+            # since rollback needs identical cores on both ends
+            return FileResponse(f, headers={"Cache-Control": "public, max-age=300"})
+    raise HTTPException(404)
+
+
+app.mount("/media", CachedStatic(directory=MEDIA_DIR, max_age=30 * 86400), name="media")
+if EJS_DIR.exists():
+    app.mount("/ejs", CachedStatic(directory=EJS_DIR, max_age=7 * 86400), name="ejs")
+if (STATIC_DIR / "assets").exists():
+    app.mount("/assets", CachedStatic(directory=STATIC_DIR / "assets", max_age=365 * 86400), name="assets")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    if path.startswith("api/"):
+        raise HTTPException(404)
+    f = (STATIC_DIR / path).resolve()
+    if path and f.is_file() and STATIC_DIR.resolve() in f.parents:
+        return FileResponse(f)
+    if path.startswith("player"):
+        return FileResponse(STATIC_DIR / "player.html", headers={"Cache-Control": "no-cache"})
+    index = STATIC_DIR / "index.html"
+    if not index.exists():
+        return JSONResponse({"error": "frontend not built"}, status_code=500)
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})

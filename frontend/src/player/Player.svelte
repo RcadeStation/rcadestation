@@ -1,0 +1,1018 @@
+<script>
+  import { onMount, onDestroy } from "svelte";
+  import { api, media, fmtAgo } from "../lib/api.js";
+  import { SYSTEM_VIDEO_DEFAULTS, SYSTEM_CORE_DEFAULTS } from "../lib/prefs.js";
+  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, FF_KEYS, FF_SPEEDS } from "../lib/prefs.js";
+  import { STYLES, ffKeyName } from "../lib/padstyle.js";
+  import RemapGrid from "../components/RemapGrid.svelte";
+  import PadButton from "../components/PadButton.svelte";
+  import AchievementPopups from "./AchievementPopups.svelte";
+  import { host as startHost, tapAudio } from "./netplay.js";
+  import { syncSession } from "./sync.js";
+  import { registerGbShader, writeShaderTextures } from "./gbShader.js";
+  import { watchSession } from "./watch.js";
+  import { signalling } from "./netplay.js";
+  import ChatPopups from "./ChatPopups.svelte";
+  import QuickChat from "./QuickChat.svelte";
+  import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
+  import { loadEmulator, parseCoreOptions, HIGHLIGHTS, BLOCKED_OPTION, allowedOptions, optionLabel, fnv, measureRefresh, pacingFor } from "./ejs.js";
+  import Icon from "../components/Icon.svelte";
+
+  const gameId = Number(location.pathname.split("/")[2]);
+  const qs = new URLSearchParams(location.search);
+  const startSlot = qs.has("slot") ? Number(qs.get("slot")) : null;
+  // input-sync (rollback) multiplayer: everyone runs the game, only inputs travel
+  const syncMode = qs.get("sync") === "1" && !!qs.get("lobby");
+  const inLobby = qs.get("lobby");                       // any multiplayer game (chat etc.)
+  const isLobbyHost = qs.get("role") === "host";
+  // video-stream multiplayer host (systems without a rollback core)
+  const netLobby = isLobbyHost && !syncMode ? qs.get("lobby") : null;
+  let hostConn = null;
+  let syncConn = null;
+  let syncStatus = $state(null);
+  let isGB = $derived(["gb", "gbc"].includes(cfg?.system?.id));
+  // spectating someone else's game (input sync: only their inputs travel)
+  const watchMode = qs.get("role") === "watch";
+  const watchName = qs.get("wname") || "the player";
+  let watchShader = $state("crt-easymode.glslp");     // the watch view's CRT look (CRT – Easymode)
+  let watchConn = null;
+  let watchStatus = $state(null);
+  // solo game that others can watch: a listener until the first spectator arrives
+  let watchSig = null;
+  let spectators = $state([]);
+  const FPS = { nes: 60.0988, fds: 60.0988, snes: 60.0988, gb: 59.7275, gbc: 59.7275, gba: 59.7275, md: 59.9228, sms: 59.9228, gg: 59.9228, sg1000: 59.9228, segacd: 59.9228 };
+  // the game's own frame rate when the core reports it (arcade boards differ), else the system's
+  const gameFps = () => { try { const f = emu?.gameManager?.Module?._rcade_fps?.(); if (f > 30 && f < 90) return f; } catch {} return FPS[cfg.system.id] || 60; };
+  let pacing = null;
+  let stats = $state(null);      // performance overlay (toggle in the menu or F2)
+  let statsTimer;
+  function toggleStats() {
+    if (stats) { clearInterval(statsTimer); stats = null; return; }
+    let lastF = emu?.gameManager?.getFrameNum?.() || 0, lastT = performance.now();
+    stats = { fps: 0 };
+    statsTimer = setInterval(async () => {
+      const f = emu?.gameManager?.getFrameNum?.() || 0, t = performance.now();
+      const fps = Math.round(((f - lastF) * 1000) / (t - lastT));
+      lastF = f; lastT = t;
+      stats = { fps, hz: pacing?.hz, pace: pacing ? (pacing.vsync ? `vsync, 1 frame per ${pacing.swap} refresh${pacing.swap > 1 ? "es" : ""}` : "timer (non-60Hz-multiple display)") : "",
+                guests: hostConn ? await hostConn.stats() : null, sync: syncConn?.stats() || null };
+    }, 1000);
+  }
+  let guests = $state([]);
+
+  let cfg = $state(null);
+  let prefs = $state(null);
+  let emu = null;
+  let started = $state(false);
+  let error = $state("");
+  let status = $state("Getting things ready…");
+  // loading progress: EmulatorJS writes each step ("Download Game Data 45%",
+  // "Decompress Game Data 80%"...) into its status line. We read that and turn it
+  // into one bar that only moves forward, so big PS1/PSP games don't look stuck.
+  let load = $state({ pct: 0, step: "" });
+  const STAGES = [
+    [/core/i, "Loading the emulator", 0, 12],
+    [/bios/i, "Loading BIOS files", 12, 18],
+    [/parent|patch/i, "Loading extra game files", 18, 22],
+    [/download game data/i, "Downloading the game", 22, 80],
+    [/decompress game data/i, "Unpacking the game", 80, 94],
+    [/state/i, "Loading your save", 94, 97],
+  ];
+  // Game files (main file + extra discs) are measured from the downloads
+  // themselves: EmulatorJS reports nothing while it fetches extra disc files.
+  const gameDl = new Map();      // url -> {loaded, total}
+  function hookDownloads() {
+    if (XMLHttpRequest.prototype.__rcadeHooked) return;
+    XMLHttpRequest.prototype.__rcadeHooked = true;
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+      const u = String(url);
+      if (/\/api\/games\/\d+\/(rom|file)\//.test(u)) {
+        gameDl.set(u, { loaded: 0, total: 0 });
+        this.addEventListener("progress", (e) => gameDl.set(u, { loaded: e.loaded, total: e.lengthComputable ? e.total : 0 }));
+        this.addEventListener("load", () => { const d = gameDl.get(u); if (d) gameDl.set(u, { loaded: d.total || d.loaded, total: d.total || d.loaded }); });
+      }
+      return open.call(this, method, url, ...rest);
+    };
+  }
+  const fmtBytes = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.round(n / 1e6)} MB`;
+  function gameProgress() {
+    if (!gameDl.size) return null;
+    const expected = 1 + Object.keys(cfg?.external_files || {}).length;
+    const known = [...gameDl.values()].filter((d) => d.total > 0);
+    if (!known.length) return null;
+    const big = known.filter((d) => d.total > 1e6);           // ignore playlists/cue sheets when estimating
+    const avg = (big.length ? big : known).reduce((a, d) => a + d.total, 0) / (big.length || known.length);
+    const total = known.reduce((a, d) => a + d.total, 0) + Math.max(0, expected - gameDl.size) * avg + (gameDl.size - known.length) * avg;
+    const loaded = [...gameDl.values()].reduce((a, d) => a + d.loaded, 0);
+    return { frac: Math.min(1, loaded / total), loaded, total };
+  }
+
+  let loadTimer;
+  function watchLoading() {
+    clearInterval(loadTimer);
+    loadTimer = setInterval(() => {
+      if (started || error) { clearInterval(loadTimer); return; }
+      const text = (window.EJS_emulator?.textElem?.innerText || "").trim();
+      const g = gameProgress();
+      if (g && g.frac < 1 && !/decompress game data/i.test(text)) {
+        load.pct = Math.max(load.pct, 22 + 58 * g.frac);
+        load.step = `Downloading the game · ${fmtBytes(g.loaded)} of ${fmtBytes(g.total)}`;
+        return;
+      }
+      if (!text) return;
+      const stage = STAGES.find(([re]) => re.test(text));
+      const pctM = text.match(/(\d+)%\s*$/), mbM = text.match(/([\d.]+)\s*MB\s*$/i);
+      if (stage) {
+        const [, label, lo, hi] = stage;
+        const frac = pctM ? Math.min(100, Number(pctM[1])) / 100 : 0;
+        load.pct = Math.max(load.pct, lo + (hi - lo) * frac);
+        load.step = label + (pctM ? ` · ${pctM[1]}%` : mbM ? ` · ${Number(mbM[1]).toFixed(1)} MB` : "");
+      } else if (/start|loading/i.test(text) && load.pct > 0) {
+        load.pct = Math.max(load.pct, 97);
+        load.step = "Starting the game";
+      }
+    }, 120);
+  }
+  let menu = $state(false);
+  let panel = $state("main");
+  let states = $state([]);
+  let coreOpts = $state([]);
+  let coreVals = $state({});
+  let ff = $state(false);
+  let padStyle = $state("xbox");
+  let remapPlayer = $state(0);
+  let popups;
+  let discs = $state({ count: 0, current: 0 });
+  let busy = $state("");
+  let box = $state({ w: 0, h: 0 });
+  let vw = $state(innerWidth), vh = $state(innerHeight);
+  let sysPrefs = $state({});
+  let exiting = false;
+  let lastSaveHash = null;
+  let saveName = null;
+  let timers = [];
+  let playedSince = 0;
+  let pendingSeconds = 0;
+
+  // ------------------------------------------------------------ boot
+  onMount(async () => {
+    try {
+      // Battery saves live on the server only (per user). Clear the browser's
+      // copy so a shared computer never mixes saves between accounts.
+      try { indexedDB.deleteDatabase("/data/saves"); } catch {}
+
+      cfg = await api.get(`/api/games/${gameId}/play`);
+      prefs = mergePrefs(cfg.prefs);
+      document.documentElement.dataset.theme = prefs.ui.theme;
+      document.title = `${cfg.game.title} · RcadeStation`;
+      post("rcade:title", { title: `Playing ${cfg.game.title} (${cfg.system.short}) · RcadeStation` });
+      sysPrefs = prefs.systems[cfg.system.id] || {};
+
+      let saveBytes = null;
+      if (cfg.has_save && !watchMode) {
+        const r = await api.get(`/api/games/${gameId}/save`, { raw: true });
+        saveBytes = new Uint8Array(await r.arrayBuffer());
+        saveName = decodeURIComponent(r.headers.get("X-Save-Name") || "");
+        lastSaveHash = fnv(saveBytes);
+      }
+
+      if (netLobby) tapAudio(); // send game sound to the other players
+      const threads = cfg.threads && window.crossOriginIsolated;
+      if (cfg.threads && !threads) throw new Error("This system needs the site to be opened over HTTPS.");
+      if (cfg.bios_missing.length) status = `Missing BIOS (${cfg.bios_missing.join(", ")}); trying anyway…`;
+
+      const video = { ...prefs.video, ...(SYSTEM_VIDEO_DEFAULTS[cfg.system.id] || {}), ...pick(sysPrefs, ["shader", "aspect", "smooth", "integer"]) };
+      if (watchMode) video.shader = watchShader;   // spectators see the game through a CRT shader
+      cfg.prefs_video = video;
+      const options = { ...(SYSTEM_CORE_DEFAULTS[cfg.system.id] || {}), ...allowedOptions(sysPrefs.coreOptions) };
+
+      pacing = pacingFor(await measureRefresh());
+      hookDownloads();
+      watchLoading();
+      if (isGB) await registerGbShader();      // Game Boy shaders (their textures are ~300 KB)
+      emu = await loadEmulator({
+        pacing,
+        cfg, element: "#game", controls: buildControls(prefs.input, sysPrefs.controls), options,
+        volume: prefs.audio.volume, color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4d6bff",
+        threads, saveBytes, saveName, netplay: syncMode,
+        hooks: {
+          start: onStart,
+          exit: () => { if (!started && !exiting) error = "The emulator couldn't start this game (unsupported file, or a BIOS is missing)."; },
+          error: (msg) => {
+            if (started) return;
+            error = /network/i.test(msg || "")
+              ? "Couldn't download the game from the server. The game library may be unreachable right now; try again in a moment."
+              : `The emulator couldn't start this game: ${msg || "unknown error"}.`;
+          },
+        },
+      });
+    } catch (e) {
+      error = e.message || String(e);
+    }
+
+    startGamepadNav({ isSuspended: () => !menu, onPadStyle: (st) => (padStyle = st) });
+    timers.push(setInterval(pollCombo, 16));
+    timers.push(setInterval(tickPlaytime, 1000));
+    timers.push(setInterval(syncSave, 20000));
+    timers.push(setInterval(layout, 500));
+    window.addEventListener("message", (e) => {
+      if (e.origin === location.origin && e.data?.type === "rcade:exit-request") exitGame();
+    });
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", () => { vw = innerWidth; vh = innerHeight; layout(); });
+    window.addEventListener("rcade:back", () => menu && (panel === "main" ? closeMenu() : (panel = "main")));
+    window.addEventListener("pagehide", flushPlaytime);
+    document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && (syncSave(), flushPlaytime()));
+  });
+
+  onDestroy(() => { timers.forEach(clearInterval); clearInterval(loadTimer); });
+
+  // EmulatorJS only gives a controller a player slot if it notices it after its
+  // controls panel exists; a pad that was already connected can be left with no
+  // player at all (the game then ignores it). Make sure every pad has a slot.
+  function ensurePads() {
+    try {
+      const sel = emu.gamepadSelection, pads = emu.gamepad?.gamepads || [];
+      if (!sel) return;
+      let changed = false;
+      for (const p of pads) {
+        if (!p) continue;
+        const key = p.id + "_" + p.index;
+        if (sel.includes(key)) continue;
+        const free = sel.findIndex((x) => !x);
+        if (free < 0) break;
+        sel[free] = key;
+        changed = true;
+      }
+      if (changed) emu.updateGamepadLabels?.();
+    } catch {}
+  }
+
+  function mkdirs(FS, path) {
+    let cur = "";
+    for (const part of path.split("/").slice(1, -1)) {
+      cur += "/" + part;
+      try { FS.mkdir(cur); } catch {}
+    }
+  }
+
+  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+  const post = (type, extra = {}) => window.parent !== window && window.parent.postMessage({ type, ...extra }, location.origin);
+
+  let startHandled = false;
+  const RELOAD_EACH_FRAME = new Set(["gba", "arcade", "psx", "a7800", "coleco", "ws", "wsc", "32x"]);
+
+  async function onStart() {
+    if (startHandled) return; // EmulatorJS can report "start" more than once
+    startHandled = true;
+    started = true;
+    const gm = emu.gameManager;
+    // Systems whose core loads a state slightly differently depending on what
+    // it held before (mGBA's sound, FBNeo's Neo Geo): in multiplayer, every
+    // frame continues from its snapshot loaded back (see cores/apply_patch.py)
+    if (RELOAD_EACH_FRAME.has(cfg.system.id)) gm.Module._rcade_set_reload?.(1);
+    // apply visual prefs
+    const v = cfg.prefs_video;
+    if (isGB) writeShaderTextures(gm.FS);
+    if (v.shader && v.shader !== "disabled") emu.enableShader(v.shader);
+    layout();
+    // server save landed under the wrong name? (first run of a game) fix it up
+    try {
+      const path = gm.getSaveFilePath();
+      const want = path.replace(/^\/data\/saves\//, "");
+      if (saveName && want && saveName !== want && cfg.has_save) {
+        // first run with a save from elsewhere: move it to where this core looks
+        const bytes = gm.FS.readFile(`/data/saves/${saveName}`);
+        mkdirs(gm.FS, path);
+        gm.FS.writeFile(path, bytes);
+        gm.loadSaveFiles();
+      }
+      saveName = want;
+    } catch (e) { console.warn(e); }
+    applyFFSpeed();
+    coreOpts = parseCoreOptions(gm.getCoreOptions()).filter((o) => !BLOCKED_OPTION.test(o.key));
+    coreVals = Object.fromEntries(coreOpts.map((o) => [o.key, (sysPrefs.coreOptions || {})[o.key] ?? (SYSTEM_CORE_DEFAULTS[cfg.system.id] || {})[o.key] ?? o.def]));
+    try { discs = { count: gm.getDiskCount(), current: gm.getCurrentDisk() }; } catch {}
+    // A file the core couldn't load leaves it running with no content.
+    // Cores with save-state support report that as a zero-size state.
+    setTimeout(() => {
+      try {
+        if (gm.supportsStates() && !String(gm.functions.saveStateInfo()).endsWith("|1")) {
+          pauseEmu(true);
+          started = false;
+          error = "The emulator couldn't load this game file. It may be corrupt, in a format this core doesn't support, or need a BIOS.";
+        }
+      } catch {}
+    }, 1500);
+    if (!watchMode) api.post(`/api/games/${gameId}/playtime`, { seconds: 0, launch: true }).catch(() => {});
+    playedSince = performance.now();
+    if (!watchMode && startSlot !== null && cfg.states.some((s) => s.slot === startSlot)) {
+      setTimeout(() => loadState(startSlot, true), 250);
+    }
+    refreshStates();
+    if (!watchMode) showAchievementSummary();
+    if (watchMode) startWatching(gm);
+    else if (cfg.rollback && !inLobby) listenForSpectators(gm);
+    ensurePads();
+    timers.push(setInterval(ensurePads, 2000));
+    if (syncMode) try {
+      syncConn = syncSession({
+        gm, lobbyId: inLobby, isHost: isLobbyHost, hostId: Number(qs.get("host")), name: cfg.user_name || "",
+        mySlot: Number(qs.get("pslot")) || 0,
+        slots: (qs.get("slots") || "").split(",").filter(Boolean).map(Number),
+        fps: gameFps(), ice: cfg.ice_servers,
+        // the host's core options win, so every copy emulates the same way
+        getOptions: () => $state.snapshot(coreVals),
+        setOptions: applyHostOptions,
+        onStatus: (st) => {
+          syncStatus = { ...(syncStatus || {}), ...st };
+          if (st.left !== undefined) flash(`Player ${st.left + 1} left the game`);
+          if (st.phase === "busy") error = "This game is already under way. Ask the host to start a new one.";
+          if (st.phase === "host-left" && !isLobbyHost) { flash("The host ended the game"); setTimeout(exitGame, 1500); }
+        },
+      });
+    } catch (e) {
+      console.error("[sync]", e);
+      pauseEmu(true);
+      started = false;
+      error = "Your browser loaded an outdated copy of the emulator, so this multiplayer game can't stay in step. Close the game and reload the page (Ctrl+Shift+R), then start again.";
+    }
+    if (netLobby) {
+      hostConn = startHost({
+        lobbyId: netLobby, canvas: emu.canvas, ice: cfg.ice_servers,
+        onInput: (slot, i, v) => { try { gm.functions.simulateInput(slot, i, v); } catch {} },
+        onGuests: (list) => {
+          const before = guests.filter((g) => g.state === "connected").length;
+          guests = list;
+          const now = list.filter((g) => g.state === "connected").length;
+          if (now > before) popups?.push({ eyebrow: "Multiplayer", title: `Player ${list.find((g) => g.state === "connected")?.slot + 1} connected`, subtitle: `${now} other player${now > 1 ? "s" : ""} in the game`, duration: 3500 });
+        },
+      });
+    }
+  }
+
+  function startWatching(gm) {
+    try {
+      watchConn = watchSession({
+        gm, sourceId: Number(qs.get("source")), name: cfg.user_name || "", ice: cfg.ice_servers,
+        fps: gameFps(),
+        setOptions: applyHostOptions,
+        onStatus: (st) => {
+          watchStatus = st;
+          if (st.phase === "ended") { flash(`${watchName} stopped playing`); setTimeout(exitGame, 1800); }
+        },
+      });
+    } catch (e) {
+      console.error("[watch]", e);
+      started = false;
+      error = "Your browser loaded an outdated copy of the emulator. Close this and reload the page (Ctrl+Shift+R), then try again.";
+    }
+  }
+
+  /** The host's core options, on a guest or spectator. Only values that differ
+   *  are set: any change makes some cores re-apply settings to the running
+   *  machine (FBNeo rewrites DIP switches and cheat memory), which would make
+   *  this machine differ from the host's right after taking its state. */
+  function applyHostOptions(opts) {
+    const gm = emu?.gameManager;
+    for (const [k, v] of Object.entries(allowedOptions(opts))) {
+      if (coreVals[k] === v) continue;
+      try { gm.setVariable(k, v); coreVals[k] = v; } catch {}
+    }
+  }
+
+  /** A solo game on a rollback core can be watched: wait for a spectator, then
+   *  switch the running game into step mode and start sending inputs. */
+  function listenForSpectators(gm) {
+    watchSig = signalling(null, (from, data) => {
+      if (syncConn || !data?.hello || !data.watch) return;
+      try {
+        // RetroArch's own fast forward would stall step mode: carry it over as our speed
+        const wasFF = ff;
+        if (wasFF) gm.toggleFastForward(0);
+        syncConn = syncSession({
+          gm, solo: true, sig: watchSig, name: cfg.user_name || "", ice: cfg.ice_servers,
+          fps: gameFps(),
+          getOptions: () => $state.snapshot(coreVals),
+          onSpectators: (names) => {
+            const added = names.filter((n) => !spectators.includes(n));
+            for (const n of added) popups?.push({ eyebrow: "Spectator", title: `${n} is watching`, duration: 3500 });
+            spectators = names;
+          },
+        });
+        if (wasFF) syncConn.setSpeed(ffRatio());
+        syncConn.handleSignal(from, data);
+      } catch (e) { console.warn("[watch] can't broadcast:", e); }
+    });
+  }
+
+  async function showAchievementSummary() {
+    if (prefs.ra?.popups === false) return;
+    try {
+      const a = await api.get(`/api/games/${gameId}/achievements`);
+      if (a.status !== "ok") return;
+      popups?.push({
+        icon: a.icon, title: a.title || cfg.game.title,
+        subtitle: `${a.earned} of ${a.total} achievements · ${a.points_earned}/${a.points_total} points`,
+        eyebrow: "RetroAchievements", duration: 5000,
+      });
+    } catch {}
+  }
+
+  // ------------------------------------------------------------ layout / aspect
+  function layout() {
+    if (!emu?.gameManager || !started) { box = { w: vw, h: vh }; return; }
+    const v = { ...prefs.video, ...pick(sysPrefs, ["aspect", "integer"]) };
+    let ar;
+    const gm = emu.gameManager;
+    const coreAr = gm.getVideoDimensions("aspect") || 4 / 3;
+    if (v.aspect === "4:3") ar = 4 / 3;
+    else if (v.aspect === "16:9") ar = 16 / 9;
+    else if (v.aspect === "full") ar = vw / vh;
+    else ar = coreAr;
+    let w = vw, h = vw / ar;
+    if (h > vh) { h = vh; w = vh * ar; }
+    if (v.integer && v.aspect !== "full") {
+      const bh = gm.getVideoDimensions("height") || 224;
+      const n = Math.max(1, Math.floor(h / bh));
+      h = bh * n; w = h * ar;
+    }
+    box = { w: Math.round(w), h: Math.round(h) };
+  }
+
+  // ------------------------------------------------------------ menu trigger
+  let comboHeld = false;
+  let opening = false;
+  function pollCombo() {
+    const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+    const want = prefs?.input.menuCombo || ["guide", "select+start"];
+    let hit = false;
+    for (const p of pads) {
+      const b = (i) => p.buttons[i]?.pressed;
+      if (want.includes("guide") && b(16)) hit = true;
+      if (want.includes("select+start") && b(8) && b(9)) hit = true;
+      if (want.includes("l3+r3") && b(10) && b(11)) hit = true;
+    }
+    if (hit && !comboHeld) toggleMenu();
+    comboHeld = hit;
+
+    // fast-forward hotkey
+    const key = prefs?.input.ffKey || "none";
+    let ffHit = false;
+    if (key !== "none" && started && !menu) {
+      for (const p of pads) {
+        const b = (i) => p.buttons[i]?.pressed;
+        if ((key === "select+rb" && b(8) && b(5)) || (key === "select+rt" && b(8) && b(7)) ||
+            (key === "r3" && b(11)) || (key === "l3" && b(10)) || (key === "rt" && b(7))) ffHit = true;
+      }
+    }
+    if (prefs?.input.ffMode === "hold") {
+      if (ffHit !== ffHeld) setFF(ffHit, true);
+    } else if (ffHit && !ffHeld) {
+      setFF(!ff);
+    }
+    ffHeld = ffHit;
+  }
+  let ffHeld = false;
+
+  function onKey(e) {
+    if (e.key === "F2") { e.preventDefault(); toggleStats(); return; }
+    if (e.key === "Escape" || e.key === "F1") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (menu && panel !== "main") panel = "main";
+      else toggleMenu();
+    }
+  }
+
+  function pauseEmu(on) {
+    // a shared game keeps running while one player is in the menu, and a
+    // spectator stays live; a solo player being watched can pause (viewers wait)
+    if (!emu || (syncConn && !syncConn.solo) || watchConn) return;
+    if (typeof emu.pause === "function") on ? emu.pause(true) : emu.play(true);
+    else emu.gameManager.toggleMainLoop(on ? 0 : 1);
+  }
+
+  function toggleMenu() { menu ? closeMenu() : openMenu(); }
+
+  let menuShot = null;
+  async function openMenu() {
+    if (!started || menu || opening) return;
+    opening = true;
+    // RetroArch can only take a screenshot while running: grab one, then pause
+    menuShot = null;
+    try {
+      menuShot = await Promise.race([emu.gameManager.screenshot(), new Promise((r) => setTimeout(() => r(null), 400))]);
+    } catch {}
+    opening = false;
+    pauseEmu(true);
+    flushPlaytime();
+    panel = "main";
+    menu = true;
+    refreshStates();
+    setTimeout(() => focusFirst(document.querySelector(".menu")), 30);
+  }
+
+  function closeMenu() {
+    menu = false;
+    panel = "main";
+    // wait for the confirm button to be released before the game sees input again
+    setTimeout(() => { pauseEmu(false); playedSince = performance.now(); }, 120);
+    document.querySelector("#game")?.focus?.();
+  }
+
+  // ------------------------------------------------------------ playtime + saves
+  function tickPlaytime() {
+    if (watchMode) return;
+    if (!started || menu || document.visibilityState !== "visible") { playedSince = performance.now(); return; }
+    const now = performance.now();
+    pendingSeconds += (now - playedSince) / 1000;
+    playedSince = now;
+    if (pendingSeconds >= 60) flushPlaytime();
+  }
+
+  function flushPlaytime() {
+    const secs = Math.floor(pendingSeconds);
+    if (secs < 1) return;
+    pendingSeconds -= secs;
+    const body = JSON.stringify({ seconds: secs });
+    if (!navigator.sendBeacon?.(`/api/games/${gameId}/playtime`, new Blob([body], { type: "application/json" }))) {
+      api.post(`/api/games/${gameId}/playtime`, { seconds: secs }).catch(() => {});
+    }
+  }
+
+  async function syncSave() {
+    // a guest's copy runs the host's game: never write that over the guest's own save
+    if ((syncMode && !isLobbyHost) || watchMode) return;
+    if (!started || !emu?.gameManager) return;
+    try {
+      const data = emu.gameManager.getSaveFile(true);
+      if (!data || !data.length) return;
+      const h = fnv(data);
+      if (h === lastSaveHash) return;
+      await api.put(`/api/games/${gameId}/save`, data, { headers: { "X-Save-Name": encodeURIComponent(saveName || "save.srm"), "Content-Type": "application/octet-stream" } });
+      lastSaveHash = h;
+    } catch (e) { console.warn("save sync failed", e); }
+  }
+
+  // ------------------------------------------------------------ states
+  async function refreshStates() {
+    try { states = await api.get(`/api/games/${gameId}/states`); } catch {}
+  }
+  const slotInfo = (n) => states.find((s) => s.slot === n);
+
+  async function saveState(slot, quiet = false) {
+    if (!emu.gameManager.supportsStates()) { flash("This core doesn't support save states"); return false; }
+    busy = "Saving…";
+    try {
+      const state = emu.gameManager.getState();
+      await api.put(`/api/games/${gameId}/states/${slot}`, new Uint8Array(state), { headers: { "Content-Type": "application/octet-stream" } });
+      try {
+        const shot = menu ? menuShot : await Promise.race([emu.gameManager.screenshot(), new Promise((r) => setTimeout(() => r(null), 800))]);
+        if (shot) await api.put(`/api/games/${gameId}/states/${slot}/shot`, shot, { headers: { "Content-Type": "image/png" } });
+      } catch {}
+      await refreshStates();
+      if (!quiet) flash(slot ? `Saved to slot ${slot}` : "Saved");
+      return true;
+    } catch (e) {
+      flash("Save failed: " + e.message);
+      return false;
+    } finally { busy = ""; }
+  }
+
+  async function loadState(slot, silent = false) {
+    busy = "Loading…";
+    try {
+      const r = await api.get(`/api/games/${gameId}/states/${slot}`, { raw: true });
+      emu.gameManager.loadState(new Uint8Array(await r.arrayBuffer()));
+      if (syncConn?.solo) setTimeout(() => syncConn?.resyncSpectators(), 400);
+      if (!silent) flash(slot ? `Loaded slot ${slot}` : "Resumed");
+      if (menu) closeMenu();
+    } catch (e) {
+      flash("Load failed: " + e.message);
+    } finally { busy = ""; }
+  }
+
+  // ------------------------------------------------------------ settings
+  function saveSysPrefs() {
+    prefs.systems[cfg.system.id] = $state.snapshot(sysPrefs);
+    api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
+  }
+  function setVideo(key, val) {
+    // watching: a shader picked here is for this session only, not your own games
+    if (watchMode && key === "shader") { watchShader = val; emu.enableShader(val); layout(); return; }
+    sysPrefs[key] = val;
+    saveSysPrefs();
+    if (key === "shader") emu.enableShader(val);
+    layout();
+  }
+  function setCoreOpt(key, val) {
+    coreVals[key] = val;
+    emu.gameManager.setVariable(key, val);
+    sysPrefs.coreOptions = { ...(sysPrefs.coreOptions || {}), [key]: val };
+    saveSysPrefs();
+  }
+  function cycle(o, dir = 1) {
+    const i = o.values.indexOf(coreVals[o.key]);
+    setCoreOpt(o.key, o.values[(i + dir + o.values.length) % o.values.length]);
+  }
+  let volSaveT;
+  function setVolume(v) {
+    prefs.audio.volume = v;
+    emu.setVolume(v);
+    clearTimeout(volSaveT);   // a slider drag sends many changes: save once it settles
+    volSaveT = setTimeout(() => api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {}), 500);
+  }
+  // The on-screen volume bar: appears when the mouse moves, fades after a few
+  // quiet seconds (stays while the pointer is on it).
+  let volShown = $state(false), volHover = false, volTimer, preMute = 0.6;
+  function pokeVol() {
+    volShown = true;
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => { if (!volHover) volShown = false; }, 2500);
+  }
+  function toggleMute() {
+    if (prefs.audio.volume > 0) { preMute = prefs.audio.volume; setVolume(0); }
+    else setVolume(preMute || 0.6);
+  }
+  function ffRatio() {
+    const v = prefs.input.ffSpeed || "3";
+    return v === "unlimited" ? 8 : parseFloat(v) || 3;
+  }
+  function setFF(on, quiet = false) {
+    ff = on;
+    if (syncConn?.solo) syncConn.setSpeed(on ? ffRatio() : 1);   // step mode: our own clock runs faster
+    else emu.gameManager.toggleFastForward(on ? 1 : 0);
+    if (!quiet) flash(on ? "⏩ Fast forward on" : "Fast forward off");
+  }
+  function toggleFF() { setFF(!ff); }
+  function applyFFSpeed() {
+    const v = prefs.input.ffSpeed || "3";
+    try { emu.gameManager.setFastForwardRatio(v === "unlimited" ? 0 : parseFloat(v)); } catch {}
+  }
+  function setInputPref(key, val) {
+    prefs.input[key] = val;
+    if (key === "ffSpeed") { applyFFSpeed(); if (ff && syncConn?.solo) syncConn.setSpeed(ffRatio()); }
+    api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
+  }
+
+  // per-system controller remap, applied live
+  function remap(i, label) {
+    sysPrefs.controls ||= {};
+    (sysPrefs.controls[remapPlayer] ||= {})[i] = label;
+    saveSysPrefs();
+    applyControls();
+  }
+  function resetRemap() {
+    if (sysPrefs.controls) delete sysPrefs.controls[remapPlayer];
+    saveSysPrefs();
+    applyControls();
+  }
+  function applyControls() {
+    const built = buildControls(prefs.input, sysPrefs.controls);
+    for (const p of Object.keys(built)) emu.controls[p] = built[p];
+    try { emu.checkGamepadInputs?.(); } catch {}
+  }
+  function setDisc(i) {
+    emu.gameManager.setCurrentDisk(i);
+    discs.current = i;
+    flash(`Disc ${i + 1} inserted`);
+  }
+  function reset() {
+    emu.gameManager.restart();
+    if (syncConn?.solo) setTimeout(() => syncConn?.resyncSpectators(), 400);
+    closeMenu();
+  }
+
+  let flashMsg = $state("");
+  let flashT;
+  function flash(m) { flashMsg = m; clearTimeout(flashT); flashT = setTimeout(() => (flashMsg = ""), 2200); }
+
+  async function exitGame() {
+    if (exiting) return;
+    exiting = true;
+    busy = "Saving your game…";
+    try {
+      if (prefs.play.autoSaveOnExit && started && !syncMode && !watchMode && emu.gameManager.supportsStates()) await saveState(0, true);
+      await syncSave();
+      flushPlaytime();
+    } catch {}
+    hostConn?.end();
+    syncConn?.end();
+    watchConn?.end();
+    try { watchSig?.close(); } catch {}
+    post("rcade:exit");
+    if (window.parent === window) location.href = "/";
+  }
+
+  let highlights = $derived(coreOpts.filter((o) => HIGHLIGHTS[o.key]));
+  let others = $derived(coreOpts.filter((o) => !HIGHLIGHTS[o.key]));
+  let curVideo = $derived(prefs ? { ...prefs.video, ...(SYSTEM_VIDEO_DEFAULTS[cfg?.system?.id] || {}), ...pick(sysPrefs, ["shader", "aspect", "smooth", "integer"]), ...(watchMode ? { shader: watchShader } : {}) } : {});
+</script>
+
+<svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />
+
+<div class="stage">
+  <div class="box" style:width={`${box.w || vw}px`} style:height={`${box.h || vh}px`}>
+    <div id="game"></div>
+  </div>
+
+  {#if !started && !error}
+    <div class="loading" style:--bg={cfg?.game.snap ? `url(${media(cfg.game.snap)})` : "none"}>
+      <div class="ld">
+        {#if cfg?.game.cover}<img src={media(cfg.game.cover)} alt="" />{/if}
+        <div class="t">{cfg?.game.title || ""}</div>
+        <div class="muted">{cfg?.system.name || ""}</div>
+        <div class="ready">{status}</div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(load.pct)} aria-label="Loading">
+          <div class="fill" class:indeterminate={load.pct === 0} style:width={load.pct ? `${load.pct}%` : null}></div>
+        </div>
+        <div class="muted small step">{load.step || " "}</div>
+      </div>
+    </div>
+  {/if}
+
+  {#if error}
+    <div class="loading err">
+      <div class="ld">
+        <div class="t">Couldn't start the game</div>
+        <div class="muted">{error}</div>
+        <button class="btn primary" data-autofocus onclick={() => post("rcade:exit")}>Back to library</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if menu}
+    <div class="menu-wrap" role="presentation">
+      <div class="menu" data-nav-scope role="dialog" aria-label="Game menu">
+        <header>
+          {#if cfg.game.cover}<img src={media(cfg.game.cover)} alt="" />{/if}
+          <div>
+            <div class="sys display">{cfg.system.short}</div>
+            <div class="title">{cfg.game.title}</div>
+          </div>
+        </header>
+
+        {#if panel === "main"}
+          <div class="items">
+            <button data-autofocus onclick={closeMenu}><Icon name="play" /> Resume</button>
+            {#if !syncMode && !watchMode}
+              <button onclick={() => (panel = "save")}><Icon name="save" /> Save state</button>
+              <button onclick={() => (panel = "load")} disabled={!states.length}><Icon name="folder" /> Load state</button>
+            {/if}
+            <button onclick={() => (panel = "display")}><Icon name="monitor" /> Display & shaders</button>
+            {#if coreOpts.length && !watchMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
+            {#if discs.count > 1 && !watchMode}<button onclick={() => (panel = "disc")}><Icon name="disc" /> Swap disc <span class="v">Disc {discs.current + 1} of {discs.count}</span></button>{/if}
+            {#if !syncMode && !watchMode}<button onclick={() => (panel = "ff")}><Icon name="bolt" /> Fast forward <span class="v">{ff ? "On" : "Off"}</span></button>{/if}
+            {#if !watchMode}<button onclick={() => (panel = "controls")}><Icon name="pad" /> Controls for {cfg.system.short}</button>{/if}
+            <div class="vol"><Icon name="volume" /> <input type="range" min="0" max="1" step="0.05" value={prefs.audio.volume} oninput={(e) => setVolume(Number(e.currentTarget.value))} aria-label="Volume" /></div>
+            <button onclick={() => post("rcade:fullscreen")}><Icon name="monitor" /> Toggle fullscreen</button>
+            <button onclick={toggleStats}><Icon name="bolt" /> Performance stats <span class="v">{stats ? "On" : "Off"}</span></button>
+            {#if !syncMode && !watchMode}<button onclick={reset}><Icon name="restart" /> Reset game</button>{/if}
+            <button class="exit" onclick={exitGame}><Icon name="exit" /> {watchMode ? "Stop watching" : inLobby && isLobbyHost ? "End game for everyone" : inLobby ? "Leave game" : "Exit game"}</button>
+          </div>
+          {#if inLobby || (!watchMode && spectators.length)}<QuickChat onsend={() => flash("Sent")} />{/if}
+        {:else if panel === "save" || panel === "load"}
+          <div class="sub">
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> {panel === "save" ? "Save state" : "Load state"}</button>
+            <div class="slots">
+              {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as n}
+                {@const s = slotInfo(n)}
+                {#if panel === "save" ? n > 0 : !!s}
+                  <button class="slot" data-autofocus={n === (panel === "save" ? 1 : states[0]?.slot) ? true : undefined}
+                    onclick={() => (panel === "save" ? saveState(n) : loadState(n))}>
+                    <div class="shot">
+                      {#if s}<img src={`/api/games/${gameId}/states/${n}/shot?t=${s.created_at}`} alt="" onerror={(e) => (e.currentTarget.style.opacity = 0)} />{/if}
+                    </div>
+                    <div class="sl"><b>{n ? `Slot ${n}` : "Auto save"}</b> <span class="muted">{s ? fmtAgo(s.created_at) : "Empty"}</span></div>
+                  </button>
+                {/if}
+              {/each}
+            </div>
+          </div>
+        {:else if panel === "display"}
+          <div class="sub">
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Display & shaders</button>
+            <p class="muted small">Saved for every {cfg.system.short} game.</p>
+            <div class="opts">
+              <label class="o"><span>Shader</span>
+                <select class="input" value={curVideo.shader} onchange={(e) => setVideo("shader", e.currentTarget.value)}>
+                  {#each SHADERS.filter((s) => !s.gb || isGB) as s}<option value={s.id}>{s.name}</option>{/each}
+                </select></label>
+              <label class="o"><span>Aspect ratio</span>
+                <select class="input" value={curVideo.aspect} onchange={(e) => setVideo("aspect", e.currentTarget.value)}>
+                  {#each ASPECTS as a}<option value={a.id}>{a.name}</option>{/each}
+                </select></label>
+              <label class="o"><span>Integer scaling</span>
+                <select class="input" value={curVideo.integer ? "1" : ""} onchange={(e) => setVideo("integer", !!e.currentTarget.value)}>
+                  <option value="">Off</option><option value="1">On</option>
+                </select></label>
+            </div>
+          </div>
+        {:else if panel === "core"}
+          <div class="sub">
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Core options</button>
+            <p class="muted small">{cfg.core} · saved for every {cfg.system.short} game. Some options apply after Reset.</p>
+            <div class="opts scroll">
+              {#each highlights as o (o.key)}
+                <button class="o hl" onclick={() => cycle(o)}><span>{optionLabel(o.key)}</span><span class="v">{coreVals[o.key]}</span></button>
+              {/each}
+              {#if highlights.length && others.length}<div class="div">All options</div>{/if}
+              {#each others as o (o.key)}
+                <button class="o" onclick={() => cycle(o)}><span>{optionLabel(o.key)}</span><span class="v">{coreVals[o.key]}</span></button>
+              {/each}
+            </div>
+          </div>
+        {:else if panel === "ff"}
+          <div class="sub">
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Fast forward</button>
+            <div class="opts">
+              <button class="o hl" data-autofocus onclick={toggleFF}><span>Fast forward</span><span class="v">{ff ? "On" : "Off"}</span></button>
+              <label class="o"><span>Speed</span>
+                <select class="input" value={prefs.input.ffSpeed} onchange={(e) => setInputPref("ffSpeed", e.currentTarget.value)}>
+                  {#each FF_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
+                </select></label>
+              <label class="o"><span>Button</span>
+                <select class="input" value={prefs.input.ffKey} onchange={(e) => setInputPref("ffKey", e.currentTarget.value)}>
+                  {#each FF_KEYS as k}<option value={k.id}>{ffKeyName(k.id, padStyle)}</option>{/each}
+                </select></label>
+              <label class="o"><span>Button mode</span>
+                <select class="input" value={prefs.input.ffMode} onchange={(e) => setInputPref("ffMode", e.currentTarget.value)}>
+                  <option value="toggle">Press to toggle</option>
+                  <option value="hold">Hold to speed up</option>
+                </select></label>
+            </div>
+            <p class="muted small">The button works in every game. Pick one this game doesn't use.</p>
+          </div>
+        {:else if panel === "controls"}
+          <div class="sub">
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Controls for {cfg.system.name}</button>
+            <div class="row">
+              {#each [0, 1, 2, 3] as p}
+                <button class="btn small" class:primary={remapPlayer === p} onclick={() => (remapPlayer = p)}>P{p + 1}</button>
+              {/each}
+              <span class="grow"></span>
+              <button class="btn small" onclick={resetRemap}>Reset</button>
+            </div>
+            <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it. Saved for every {cfg.system.short} game.</p>
+            <div class="scroll">
+              <RemapGrid compact buttons={buttonsFor(cfg.system.id)} mapping={playerMapping(prefs.input, sysPrefs.controls, remapPlayer)}
+                style={padStyle} onassign={remap} />
+            </div>
+          </div>
+        {:else if panel === "disc"}
+          <div class="sub">
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Swap disc</button>
+            <div class="items">
+              {#each Array(discs.count) as _, i}
+                <button onclick={() => setDisc(i)}><Icon name="disc" /> Disc {i + 1} {#if i === discs.current}<span class="v">Inserted</span>{/if}</button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        <div class="hint muted">
+          <span><PadButton btn="east" style={padStyle} /> Back</span>
+          <span><PadButton btn="south" style={padStyle} /> Select</span>
+          <span>←→ Change values</span>
+          <span>Esc Close</span>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <AchievementPopups bind:this={popups} />
+  {#if stats}
+    <div class="stats">
+      <div><b>{stats.fps ?? "–"}</b> fps game · display <b>{stats.hz ?? "?"}</b> Hz</div>
+      <div class="muted">{stats.pace}</div>
+      {#each stats.guests || [] as g}
+        <div>P{g.slot + 1}: ping <b>{g.rtt ?? "?"}</b> ms · sending <b>{g.fps ?? "?"}</b> fps {g.w ? `@ ${g.w}×${g.h}` : ""}{g.limited ? ` · limited by ${g.limited}` : ""}{g.encoder ? ` · ${g.encoder}` : ""}</div>
+      {/each}
+      {#if stats.sync?.spectators}<div>Watched by <b>{stats.sync.spectators}</b></div>{/if}
+      {#if watchConn}<div>Watching {watchName} · {watchConn.stats().buffered} frames buffered · frame {watchConn.stats().frame}</div>{/if}
+      {#if stats.sync && !syncConn?.solo}
+        <div>Input sync · ping <b>{stats.sync.rtt ?? "?"}</b> ms · delay <b>{stats.sync.delay}</b> frames · frame {stats.sync.frame}</div>
+        <div class="muted">rollbacks {stats.sync.rollbacks} ({stats.sync.rolledFrames} frames re-run) · waits {stats.sync.stalls} · resyncs {stats.sync.resyncs} · ahead by {Math.round(stats.sync.advantage * 10) / 10}</div>
+      {/if}
+    </div>
+  {/if}
+  {#if inLobby || !watchMode}<ChatPopups myId={cfg?.user_id} />{/if}
+  {#if syncMode && started && syncStatus && syncStatus.phase !== "running"}
+    <div class="busy"><div class="spinner"></div>{syncStatus.phase === "host-left" ? "The host left the game" : isLobbyHost ? "Waiting for the other players to load…" : "Connecting to the host…"}</div>
+  {:else if syncMode && syncStatus?.waitingFor?.length}
+    <div class="hosting">Waiting for Player {syncStatus.waitingFor.map((s) => s + 1).join(" & ")}…</div>
+  {/if}
+  {#if started && !menu && prefs}
+    <!-- tabindex -1 and blur after use: the keyboard keeps going to the game, not the slider -->
+    <div class="volbar" class:shown={volShown} role="group" aria-label="Volume"
+      onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
+      <button tabindex="-1" onclick={(e) => { toggleMute(); e.currentTarget.blur(); }} aria-label={prefs.audio.volume > 0 ? "Mute" : "Unmute"} title={prefs.audio.volume > 0 ? "Mute" : "Unmute"}>
+        <Icon name={prefs.audio.volume > 0 ? "volume" : "mute"} size={20} />
+      </button>
+      <input tabindex="-1" type="range" min="0" max="1" step="0.05" value={prefs.audio.volume} style:--pct={`${prefs.audio.volume * 100}%`}
+        oninput={(e) => setVolume(Number(e.currentTarget.value))} onpointerup={(e) => e.currentTarget.blur()} onchange={(e) => e.currentTarget.blur()} aria-label="Volume" />
+      <span class="pct">{Math.round(prefs.audio.volume * 100)}</span>
+    </div>
+  {/if}
+  {#if watchMode && started}
+    {#if watchStatus?.phase !== "running"}
+      <div class="busy"><div class="spinner"></div>{watchStatus?.phase === "ended" ? `${watchName} stopped playing` : `Connecting to ${watchName}'s game…`}</div>
+    {/if}
+    <div class="hosting watching" title="You're watching; press Guide or Esc for options"><Icon name="eye" /> Watching {watchName}</div>
+  {:else if spectators.length}
+    <div class="hosting" title={spectators.join(", ")}><Icon name="eye" /> {spectators.length === 1 ? `${spectators[0]} is watching` : `${spectators.length} watching`}</div>
+  {/if}
+  {#if netLobby && started}
+    <div class="hosting" title="Players connected to your game">
+      <span class="live"></span> Hosting · {guests.filter((g) => g.state === "connected").length + 1} playing
+    </div>
+  {/if}
+  {#if busy}<div class="busy"><div class="spinner"></div>{busy}</div>{/if}
+  {#if flashMsg}<div class="flash">{flashMsg}</div>{/if}
+</div>
+
+<style>
+  .stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; }
+  .box { position: relative; }
+  #game { width: 100%; height: 100%; }
+  .loading {
+    position: fixed; inset: 0; display: grid; place-items: center; z-index: 5;
+    background: linear-gradient(rgba(5, 4, 18, 0.82), rgba(5, 4, 18, 0.95)), var(--bg); background-size: cover; background-position: center;
+  }
+  .ld { display: grid; gap: 0.6rem; justify-items: center; text-align: center; padding: 2rem; max-width: 520px; }
+  .ld img { width: 160px; border-radius: 12px; box-shadow: 0 25px 60px -10px #000; margin-bottom: 0.6rem; }
+  .ld .t { font-size: 1.6rem; font-weight: 700; }
+  .ld .spinner { margin: 1rem 0 0.4rem; }
+  .ld .ready { margin-top: 0.9rem; font-weight: 600; }
+  .bar { width: min(360px, 70vw); height: 8px; border-radius: 99px; overflow: hidden; background: color-mix(in srgb, var(--text) 12%, transparent); }
+  .bar .fill { height: 100%; border-radius: inherit; background: var(--grad, var(--accent)); box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 60%, transparent); transition: width 0.25s ease; }
+  /* before EmulatorJS reports anything: a sliding sliver so it never looks frozen */
+  .bar .fill.indeterminate { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  .ld .step { min-height: 1.2em; }
+  .small { font-size: 0.85rem; }
+  .err .t { color: var(--danger); }
+
+  .menu-wrap { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 4vh 1rem; background: rgba(4, 3, 14, 0.62); backdrop-filter: blur(4px); animation: fade 0.15s ease; }
+  @keyframes fade { from { opacity: 0; } }
+  .menu { width: min(480px, 94vw); max-height: 88vh; padding: 1.5rem 1.4rem 1.1rem; display: flex; flex-direction: column; gap: 0.9rem; overflow-y: auto;
+    border-radius: 22px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface-solid) 90%, transparent);
+    box-shadow: 0 40px 100px -20px rgba(0,0,0,.85); animation: pop 0.2s cubic-bezier(.2,.8,.3,1); }
+  @keyframes pop { from { transform: scale(0.96); opacity: 0; } }
+  header { display: flex; gap: 1rem; align-items: center; padding-bottom: 0.8rem; border-bottom: 1px solid var(--line); }
+  header img { width: 56px; border-radius: 8px; }
+  .sys { color: var(--accent-2); font-size: 0.7rem; font-weight: 700; }
+  .title { font-weight: 700; font-size: 1.15rem; line-height: 1.2; }
+  .items { display: grid; gap: 4px; }
+  .items button, .back, .o {
+    display: flex; align-items: center; gap: 0.8rem; width: 100%; text-align: left; padding: 0.85rem 1rem; border-radius: 12px;
+    border: 1px solid transparent; background: none; cursor: pointer; font-size: 1.02rem; font-weight: 500; color: var(--text);
+  }
+  .items button:hover, .o:hover { background: var(--surface); }
+  .items button:focus, .o:focus, .back:focus, .slot:focus { background: var(--grad-soft) !important; border-color: color-mix(in srgb, var(--accent) 50%, transparent); outline: none !important; box-shadow: none !important; }
+  .items button:disabled { opacity: 0.4; }
+  .v { margin-left: auto; color: var(--sky); font-size: 0.9rem; font-weight: 600; text-align: right; }
+  .exit { color: var(--danger) !important; margin-top: 0.4rem; }
+  .vol { display: flex; gap: 0.8rem; align-items: center; padding: 0.6rem 1rem; }
+  .vol input { flex: 1; accent-color: var(--accent-2); }
+  .back { color: var(--muted); font-weight: 600; }
+  .sub { display: grid; gap: 0.8rem; }
+  .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+  .slot { all: unset; cursor: pointer; display: grid; gap: 0.4rem; padding: 0.5rem; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+  .shot { aspect-ratio: 4 / 3; border-radius: 8px; background: #000; overflow: hidden; }
+  .shot img { width: 100%; height: 100%; object-fit: cover; }
+  .sl { font-size: 0.85rem; display: flex; justify-content: space-between; gap: 0.3rem; }
+  .opts { display: grid; gap: 0.4rem; }
+  .opts.scroll { max-height: 56vh; overflow-y: auto; }
+  .o { justify-content: space-between; }
+  label.o { display: grid; grid-template-columns: 1fr 1.3fr; cursor: default; }
+  .o.hl span:first-child { font-weight: 600; }
+  .div { font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); padding: 0.8rem 1rem 0.2rem; }
+  .hint { font-size: 0.8rem; padding-top: 0.6rem; border-top: 1px solid var(--line); display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+  .hint span { display: flex; gap: 0.35rem; align-items: center; }
+  .scroll { max-height: 50vh; overflow-y: auto; padding-right: 4px; }
+  .row { display: flex; gap: 0.4rem; align-items: center; }
+  .grow { flex: 1; }
+  .stats { position: fixed; top: 1rem; left: 1rem; z-index: 16; padding: 0.5rem 0.75rem; border-radius: 10px; background: rgba(0,0,0,.7); color: #fff;
+    font: 12px/1.5 ui-monospace, monospace; display: grid; gap: 2px; pointer-events: none; }
+  .stats .muted { color: #aab; }
+  .hosting { position: fixed; top: 1rem; right: 1rem; z-index: 15; display: flex; gap: 0.5rem; align-items: center; padding: 0.25rem 0.7rem;
+    border-radius: 99px; background: rgba(0,0,0,.55); color: #fff; font-size: 0.78rem; font-weight: 600; opacity: 0.8; }
+  .volbar { position: fixed; left: 1rem; bottom: 1rem; z-index: 16; display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem 0.35rem 0.4rem;
+    border-radius: 99px; background: rgba(8, 6, 24, 0.72); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px); color: #fff;
+    opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.3s, transform 0.3s; }
+  .volbar.shown { opacity: 1; transform: none; pointer-events: auto; }
+  .volbar button { all: unset; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+  .volbar button:hover { background: rgba(255,255,255,.12); }
+  .volbar input { appearance: none; width: 140px; height: 6px; border-radius: 99px; cursor: pointer;
+    background: linear-gradient(90deg, var(--accent) var(--pct), rgba(255,255,255,.22) var(--pct)); }
+  .volbar input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+  .volbar input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #fff; }
+  .volbar .pct { min-width: 2ch; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.8; }
+  .hosting .live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .busy, .flash { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); padding: 0.7rem 1.2rem; border-radius: 12px; background: rgba(10, 8, 30, 0.9); border: 1px solid var(--line); display: flex; gap: 0.8rem; align-items: center; font-weight: 500; }
+  .busy { top: 45%; }
+  .busy .spinner { width: 20px; height: 20px; border-width: 2px; }
+  .flash { bottom: 2rem; animation: fade 0.2s; }
+</style>

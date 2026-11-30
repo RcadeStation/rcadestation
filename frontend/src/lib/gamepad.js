@@ -1,0 +1,335 @@
+import { styleOf } from "./padstyle.js";
+import { hatBase } from "./padfix.js";
+// Controller navigation for the whole interface.
+//
+// D-pad / left stick move focus spatially between focusable elements,
+// A activates, B goes back, LB/RB switch systems, Y toggles favourite,
+// X opens search. Fires window events so views can react:
+//   rcade:back, rcade:tab {detail: -1|1}, rcade:y, rcade:x, rcade:start
+//
+// Navigation is suspended while `isSuspended()` returns true (a game is running:
+// the player handles its own input).
+
+const SELECTOR = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select, textarea, [tabindex="0"], [data-nav]';
+const REPEAT_DELAY = 380, REPEAT_RATE = 85, DEAD = 0.5;
+const seenPads = new Set();   // pad indexes seen so far
+const stuck = new Set();      // inputs held since their pad appeared
+
+let suspended = () => false;
+let paused = false;
+/** Temporarily stop UI navigation (e.g. while capturing a button for remapping). */
+export function setNavPaused(v) { paused = v; }
+let onCount = () => {};
+let onStyle = () => {};
+let lastStyle = null;
+let raf = 0;
+const held = {}; // key -> {since, last}
+
+export function startGamepadNav({ isSuspended, onConnectedCount, onPadStyle } = {}) {
+  if (isSuspended) suspended = isSuspended;
+  if (onPadStyle) onStyle = onPadStyle;
+  if (onConnectedCount) onCount = onConnectedCount;
+  window.addEventListener("gamepadconnected", countPads);
+  window.addEventListener("gamepaddisconnected", countPads);
+  window.addEventListener("mousemove", () => document.body.classList.remove("pad-mode"), { passive: true });
+  window.addEventListener("keydown", (e) => {
+    if (e.key.startsWith("Arrow") || e.key === "Tab") document.body.classList.add("pad-mode");
+  });
+  countPads();
+  loop();
+}
+
+function countPads() {
+  const list = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+  onCount(list.length);
+  if (list.length && !lastStyle) setStyle(styleOf(list[0]));
+}
+
+function setStyle(st) {
+  if (st !== lastStyle) {
+    lastStyle = st;
+    onStyle(st);
+  }
+}
+
+function pads() {
+  return Array.from(navigator.getGamepads?.() || []).filter((p) => p && p.connected);
+}
+
+function loop() {
+  raf = requestAnimationFrame(loop);
+  const list = pads();
+  if (!list.length) return;
+  // icons follow whichever controller was used last
+  for (const p of list) if (p.buttons.some((b) => b.pressed)) { setStyle(styleOf(p)); break; }
+  if (paused || suspended() || !document.hasFocus()) {
+    for (const k in held) delete held[k];
+    return;
+  }
+  const now = performance.now();
+  const state = {};
+  for (const p of list) {
+    const b = (i) => p.buttons[i]?.pressed;
+    const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
+    if (p.mapping === "standard") {
+      state.up ||= b(12) || ay < -DEAD;
+      state.down ||= b(13) || ay > DEAD;
+      state.left ||= b(14) || ax < -DEAD;
+      state.right ||= b(15) || ax > DEAD;
+    } else {
+      // raw layout: D-pad as a hat (virtual buttons) or as axes 6/7
+      const h = hatBase(p);
+      const dx = p.axes.length > 6 && Math.abs(p.axes[6]) <= 1 ? p.axes[6] : 0;
+      const dy = p.axes.length > 7 && Math.abs(p.axes[7]) <= 1 ? p.axes[7] : 0;
+      state.up ||= (h >= 0 && b(h)) || dy < -DEAD || ay < -DEAD;
+      state.down ||= (h >= 0 && b(h + 1)) || dy > DEAD || ay > DEAD;
+      state.left ||= (h >= 0 && b(h + 2)) || dx < -DEAD || ax < -DEAD;
+      state.right ||= (h >= 0 && b(h + 3)) || dx > DEAD || ax > DEAD;
+    }
+    state.a ||= b(0);
+    state.b ||= b(1);
+    state.x ||= b(2);
+    state.y ||= b(3);
+    state.lb ||= b(4);
+    state.rb ||= b(5);
+    // triggers: a button on most pads, an analog value on some
+    state.lt ||= b(6) || (p.buttons[6]?.value || 0) > 0.5;
+    state.rt ||= b(7) || (p.buttons[7]?.value || 0) > 0.5;
+    state.start ||= b(9);
+  }
+  // opposite directions together (a drifting or misread axis) cancel out
+  if (state.up && state.down) state.up = state.down = false;
+  if (state.left && state.right) state.left = state.right = false;
+  // anything already held when a pad first shows up is ignored until it's
+  // released (a stuck axis or a trigger resting "pressed" can't take over)
+  const fresh = list.some((p) => !seenPads.has(p.index));
+  for (const p of list) seenPads.add(p.index);
+  if (fresh) for (const k of Object.keys(state)) if (state[k]) stuck.add(k);
+  for (const k of [...stuck]) if (!state[k]) stuck.delete(k);
+  for (const k of stuck) state[k] = false;
+  for (const key of Object.keys(state)) {
+    const on = state[key];
+    if (!on) {
+      delete held[key];
+      continue;
+    }
+    const h = held[key];
+    const repeatable = ["up", "down", "left", "right", "lt", "rt"].includes(key);
+    if (!h) {
+      held[key] = { since: now, last: now };
+      press(key);
+    } else if (repeatable && now - h.since > REPEAT_DELAY && now - h.last > REPEAT_RATE) {
+      h.last = now;
+      press(key);
+    }
+  }
+}
+
+// ------------------------------------------------------------ dropdown picker
+// A on a <select> opens this list instead of cycling values: D-pad to move,
+// A to pick, B to cancel.
+let picker = null;
+
+function openPicker(sel) {
+  closePicker();
+  const r = sel.getBoundingClientRect();
+  const wrap = document.createElement("div");
+  wrap.className = "pad-picker";
+  const list = document.createElement("div");
+  list.className = "pad-picker-list";
+  list.setAttribute("role", "listbox");
+  Array.from(sel.options).forEach((o, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pad-picker-opt" + (i === sel.selectedIndex ? " on" : "");
+    b.textContent = o.textContent;
+    b.disabled = o.disabled;
+    b.onclick = () => choose(i);
+    list.appendChild(b);
+  });
+  wrap.appendChild(list);
+  wrap.onclick = (e) => { if (e.target === wrap) closePicker(); };
+  document.body.appendChild(wrap);
+  // place it over the select, kept on screen
+  const h = Math.min(list.scrollHeight, window.innerHeight * 0.6);
+  let top = r.top;
+  if (top + h > window.innerHeight - 12) top = Math.max(12, window.innerHeight - 12 - h);
+  list.style.top = `${top}px`;
+  list.style.left = `${Math.min(r.left, window.innerWidth - Math.max(r.width, 220) - 12)}px`;
+  list.style.minWidth = `${Math.max(r.width, 220)}px`;
+  picker = { sel, list, index: Math.max(0, sel.selectedIndex) };
+  highlight();
+
+  function choose(i) {
+    sel.selectedIndex = i;
+    sel.dispatchEvent(new Event("input", { bubbles: true }));
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    closePicker();
+  }
+  picker.choose = choose;
+}
+
+function highlight() {
+  const opts = picker.list.children;
+  Array.from(opts).forEach((o, i) => o.classList.toggle("hl", i === picker.index));
+  opts[picker.index]?.scrollIntoView({ block: "nearest" });
+}
+
+function closePicker() {
+  if (!picker) return;
+  const sel = picker.sel;
+  picker.list.parentElement.remove();
+  picker = null;
+  sel.focus({ preventScroll: true });
+}
+
+function pickerPress(key) {
+  const n = picker.list.children.length;
+  if (key === "up") picker.index = (picker.index - 1 + n) % n;
+  else if (key === "down") picker.index = (picker.index + 1) % n;
+  else if (key === "a") return picker.choose(picker.index);
+  else if (key === "b") return closePicker();
+  else return;
+  highlight();
+}
+
+export function isPickerOpen() { return !!picker; }
+
+// A full-screen interface (the TV-mode crossbar) can take controller presses:
+// the handler returns true when it used the press, false to let normal
+// focus navigation have it.
+let padOverride = null;
+export function setPadOverride(fn) { padOverride = fn; }
+
+function press(key) {
+  document.body.classList.add("pad-mode");
+  if (picker) return pickerPress(key);
+  if (padOverride && padOverride(key)) return;
+  switch (key) {
+    case "up": case "down": case "left": case "right":
+      return move(key);
+    case "a": {
+      const el = document.activeElement;
+      if (el && el !== document.body) {
+        if (el.tagName === "SELECT") openPicker(el);
+        else el.click();
+      } else focusFirst();
+      return;
+    }
+    case "b": return fire("rcade:back");
+    case "x": return fire("rcade:x");
+    case "y": return fire("rcade:y");
+    case "lb": return fire("rcade:tab", -1);
+    case "rb": return fire("rcade:tab", 1);
+    case "lt": return fire("rcade:trigger", -1);
+    case "rt": return fire("rcade:trigger", 1);
+    case "start": return fire("rcade:start");
+  }
+}
+
+function fire(name, detail) {
+  window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+function cycleSelect(sel, dir) {
+  const n = sel.options.length;
+  sel.selectedIndex = (sel.selectedIndex + dir + n) % n;
+  sel.dispatchEvent(new Event("change", { bubbles: true }));
+  sel.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function scope() {
+  const scopes = document.querySelectorAll("[data-nav-scope]");
+  return scopes.length ? scopes[scopes.length - 1] : document.body;
+}
+
+function visible(el) {
+  if (el.getAttribute("tabindex") === "-1") return false;
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return false;
+  if (el.closest("[inert], [data-nav-skip]")) return false;
+  const st = getComputedStyle(el);
+  return st.visibility !== "hidden" && st.display !== "none";
+}
+
+/** Focus the first control, but only when a controller or keyboard is driving
+ *  the UI (mouse users shouldn't see a focus ring jump around). */
+export function autoFocus(root) {
+  const pads = Array.from(navigator.getGamepads?.() || []).some(Boolean);
+  if (pads || document.body.classList.contains("pad-mode")) focusFirst(root || scope());
+}
+
+export function focusFirst(root = scope()) {
+  const pref = root.querySelector("[data-autofocus]");
+  const el = pref && visible(pref) ? pref : Array.from(root.querySelectorAll(SELECTOR)).find(visible);
+  if (el) focusEl(el);
+}
+
+function focusEl(el) {
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  // keep a bit of the row above visible when moving up through grids
+}
+
+/** The column an element belongs to, for up/down navigation. */
+function zoneOf(el) {
+  return el.closest("[data-nav-zone], .topnav, .shell > aside, .shell > main, .userscol") || null;
+}
+
+function move(dir) {
+  const root = scope();
+  const cur = document.activeElement;
+  if (!cur || cur === document.body || !root.contains(cur)) return focusFirst(root);
+
+  // Inputs/selects: left/right edit in place
+  if (cur.tagName === "SELECT" && (dir === "left" || dir === "right")) return cycleSelect(cur, dir === "left" ? -1 : 1);
+  if (cur.type === "range" && (dir === "left" || dir === "right")) {
+    const step = Number(cur.step) || 1;
+    cur.value = Number(cur.value) + (dir === "left" ? -step : step);
+    cur.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
+  }
+
+  const a = cur.getBoundingClientRect();
+  const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+  // Up/down stay inside the column you're in (system list, page, player list):
+  // at the end of the system list, down does nothing instead of jumping to a
+  // game. Left/right move between columns.
+  const vertical = dir === "up" || dir === "down";
+  const zone = vertical ? zoneOf(cur) : null;
+  let best = null, bestScore = Infinity;
+  for (const el of root.querySelectorAll(SELECTOR)) {
+    if (el === cur || !visible(el)) continue;
+    if (zone && zoneOf(el) !== zone) continue;
+    const b = el.getBoundingClientRect();
+    const bx = b.left + b.width / 2, by = b.top + b.height / 2;
+    let primary, secondary;
+    if (dir === "right") { primary = b.left - a.right + 1; secondary = Math.abs(by - ay); if (bx <= ax) continue; }
+    if (dir === "left") { primary = a.left - b.right + 1; secondary = Math.abs(by - ay); if (bx >= ax) continue; }
+    if (dir === "down") { primary = b.top - a.bottom + 1; secondary = Math.abs(bx - ax); if (by <= ay) continue; }
+    if (dir === "up") { primary = a.top - b.bottom + 1; secondary = Math.abs(bx - ax); if (by >= ay) continue; }
+    primary = Math.max(primary, 0);
+    // overlap on the cross axis is strongly preferred (stay in the same row/column)
+    const overlap = dir === "left" || dir === "right"
+      ? Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+      : Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const score = primary + secondary * (overlap > 0 ? 0.3 : 2.5);
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  // nothing further up in this column: the top bar; nothing below the top bar: the page
+  if (!best && vertical && zone) {
+    const target = dir === "up" && !zone.classList.contains("topnav") ? document.querySelector(".topnav")
+      : dir === "down" && zone.classList.contains("topnav") ? document.querySelector(".shell > main") : null;
+    if (target) {
+      let bd = Infinity;
+      for (const el of target.querySelectorAll(SELECTOR)) {
+        if (!visible(el)) continue;
+        const b = el.getBoundingClientRect();
+        const d = Math.abs((b.left + b.width / 2) - ax) + (dir === "down" ? Math.max(0, b.top) : 0);
+        if (d < bd) { bd = d; best = el; }
+      }
+    }
+  }
+  if (best) focusEl(best);
+  else fire("rcade:edge", dir);
+}

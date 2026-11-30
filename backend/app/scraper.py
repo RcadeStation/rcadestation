@@ -1,0 +1,475 @@
+"""Metadata and artwork from libretro's open databases (no API keys).
+
+* Artwork: libretro-thumbnails (boxart, in-game snap, title screen)
+* Metadata: libretro-database metadat (genre, year, developer, publisher, players)
+* Arcade: the FBNeo DAT maps romset zips to real titles
+
+Indexes are cached in $DATA/cache for a week; images are resized to WebP.
+"""
+from __future__ import annotations
+
+import io
+import json
+import logging
+import re
+import time
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+from PIL import Image
+
+from . import db
+from .config import CACHE_DIR, MEDIA_DIR
+from .names import display_title, norm, pick_best, sort_key, strip_tags, thumb_filename
+from .systems import BY_ID
+
+log = logging.getLogger("rcade.scrape")
+
+RAW_DB = "https://raw.githubusercontent.com/libretro/libretro-database/master/"
+RAW_THUMB = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{kind}/{name}.png"
+MIRROR_THUMB = "https://thumbnails.libretro.com/{system}/{kind}/{name}.png"
+# systems whose artwork sets overlap (try the sibling when our own set has nothing)
+SIBLINGS = {"gb": ["gbc"], "gbc": ["gb"], "fds": ["nes"], "nes": ["fds"], "sms": ["sg1000"], "sg1000": ["sms"],
+            "ngp": ["ngpc"], "ngpc": ["ngp"], "ws": ["wsc"], "wsc": ["ws"], "pce": ["tg16", "sgx"], "tg16": ["pce", "sgx"], "sgx": ["pce", "tg16"], "pcecd": ["tgcd"], "tgcd": ["pcecd"]}
+TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master?recursive=1"
+TTL = 7 * 86400
+KINDS = {"cover": ("Named_Boxarts", 600), "snap": ("Named_Snaps", 640), "title_img": ("Named_Titles", 640)}
+META_FIELDS = {"genre": "genre", "releaseyear": "year", "developer": "developer",
+               "publisher": "publisher", "maxusers": "players"}
+
+_http: httpx.Client | None = None
+
+
+def http() -> httpx.Client:
+    """Plain client for downloads (never sends credentials)."""
+    global _http
+    if _http is None:
+        _http = httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": "RcadeStation (self-hosted)"},
+                             limits=httpx.Limits(max_connections=32, max_keepalive_connections=32))
+    return _http
+
+
+def github_headers() -> dict:
+    """Optional GitHub token, only for api.github.com (raises the listing rate limit)."""
+    tok = (db.get_setting("github_token") or "").strip()
+    return {"Authorization": f"Bearer {tok}"} if valid_github_token(tok) else {}
+
+
+def valid_github_token(tok: str) -> bool:
+    return bool(re.fullmatch(r"(ghp_|gho_|ghu_|ghs_|github_pat_)[A-Za-z0-9_]{20,255}", tok or ""))
+
+
+def _cached(name: str, fetch) -> object:
+    p = CACHE_DIR / (re.sub(r"[^A-Za-z0-9_.-]+", "_", name) + ".json")
+    if p.exists() and time.time() - p.stat().st_mtime < TTL:
+        return json.loads(p.read_text())
+    try:
+        data = fetch()
+    except Exception as e:
+        log.warning("fetch %s failed: %s", name, e)
+        if p.exists():
+            return json.loads(p.read_text())
+        return None
+    p.write_text(json.dumps(data))
+    return data
+
+
+def thumb_index(repo_name: str) -> dict[str, list[str]]:
+    """{kind: [names]} for a libretro-thumbnails repo."""
+    repo = repo_name.replace(" ", "_")
+
+    def fetch():
+        r = http().get(TREE.format(repo=repo), headers=github_headers())
+        if r.status_code in (401, 403) and github_headers():   # bad token: try anonymously
+            r = http().get(TREE.format(repo=repo))
+        r.raise_for_status()
+        out: dict[str, list[str]] = {}
+        for t in r.json().get("tree", []):
+            path = t["path"]
+            if t["type"] != "blob" or not path.endswith(".png") or "/" not in path:
+                continue
+            kind, name = path.split("/", 1)
+            out.setdefault(kind, []).append(name[:-4])
+        return out
+
+    return _cached("thumbs-" + repo, fetch) or {}
+
+
+def _parse_dat(text: str) -> list[dict]:
+    games, cur = [], None
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("game (") or s == "game (":
+            cur = {}
+        elif s == ")" and cur is not None:
+            games.append(cur)
+            cur = None
+        elif cur is not None:
+            m = re.match(r'^(\w+)\s+"(.*)"$', s)
+            if m:
+                cur[m.group(1)] = m.group(2)
+            elif s.startswith("rom ("):
+                m = re.search(r"name\s+(\S+)", s)
+                if m:
+                    cur["rom"] = m.group(1)
+    return games
+
+
+def metadata_index(db_name: str) -> dict[str, dict]:
+    """{full name: {genre, year, developer, publisher, players}}"""
+    def fetch():
+        out: dict[str, dict] = {}
+        for folder, field in META_FIELDS.items():
+            url = RAW_DB + "metadat/" + folder + "/" + urllib.parse.quote(db_name) + ".dat"
+            r = http().get(url)
+            if r.status_code != 200:
+                continue
+            for g in _parse_dat(r.text):
+                name = g.get("comment") or g.get("name")
+                val = g.get(folder)
+                if name and val:
+                    out.setdefault(name, {})[field] = val
+        return out
+
+    return _cached("meta-" + db_name, fetch) or {}
+
+
+def full_metadata(db_name: str) -> dict[str, dict]:
+    """metadat/<System>.dat (PS1, PS2, PSP): rich per-game records keyed by both the
+    database name and the disc file name stem."""
+    def fetch():
+        r = http().get(RAW_DB + "metadat/" + urllib.parse.quote(db_name) + ".dat")
+        if r.status_code != 200:
+            return {}
+        out: dict[str, dict] = {}
+        cur, rom, in_rom = None, None, False
+        for line in r.text.splitlines():
+            st = line.strip()
+            if st.startswith("game ("):
+                cur, rom, in_rom = {}, None, False
+            elif st.startswith("rom (") and cur is not None:
+                m = re.search(r'name "([^"]+)"', st)
+                rom = m.group(1) if m else rom
+                in_rom = not st.endswith(")")
+            elif in_rom:
+                if st == ")":
+                    in_rom = False
+                else:
+                    m = re.match(r'^name\s+"(.*)"$', st)
+                    if m and not rom:
+                        rom = m.group(1)
+            elif st == ")" and cur is not None and line.startswith(")"):
+                info = {k2: cur[k1] for k1, k2 in (("genre", "genre"), ("releaseyear", "year"), ("developer", "developer"),
+                                                   ("publisher", "publisher"), ("users", "players"), ("description", "description"))
+                        if cur.get(k1)}
+                for key in filter(None, (cur.get("name"), rom.rsplit(".", 1)[0] if rom else None)):
+                    out.setdefault(key, info)
+                cur = None
+            elif cur is not None:
+                m = re.match(r'^(\w+)\s+"(.*)"$', st)
+                if m:
+                    cur[m.group(1)] = m.group(2).replace('\\"', '"')
+        return out
+
+    return _cached("full-" + db_name, fetch) or {}
+
+
+def arcade_index() -> dict[str, dict]:
+    """{romset: {name, year, publisher}} from the FBNeo DAT."""
+    def fetch():
+        r = http().get(RAW_DB + "metadat/fbneo-split/" + urllib.parse.quote("FBNeo - Arcade Games") + ".dat")
+        r.raise_for_status()
+        out = {}
+        for g in _parse_dat(r.text):
+            rom = g.get("rom", "")
+            if rom:
+                out[rom.rsplit(".", 1)[0].lower()] = {"name": g.get("name"), "year": g.get("releaseyear"),
+                                                     "publisher": g.get("publisher")}
+        return out
+
+    return _cached("fbneo-arcade", fetch) or {}
+
+
+class Matcher:
+    def __init__(self, names: set[str]):
+        self.exact = {n.lower(): n for n in names}
+        self.by_norm: dict[str, list[str]] = {}
+        self.by_short: dict[str, list[str]] = {}
+        self.by_token: dict[str, set[str]] = {}
+        for n in names:
+            k = norm(n)
+            self.by_norm.setdefault(k, []).append(n)
+            self.by_short.setdefault(_short(n), []).append(n)
+        for k in self.by_norm:
+            for w in set(k.split()):
+                self.by_token.setdefault(w, set()).add(k)
+
+    def match(self, stem: str) -> str | None:
+        hit = self.exact.get(stem.lower())
+        if hit:
+            return hit
+        k = norm(stem)
+        if k in self.by_norm:
+            return pick_best(self.by_norm[k], stem)
+        sk = _short(stem)
+        if sk and sk in self.by_short and len(sk) > 3:
+            return pick_best(self.by_short[sk], stem)
+        return self._contains(k, stem) or self._fuzzy(k, stem)
+
+    def _fuzzy(self, k: str, stem: str) -> str | None:
+        """Last resort: close spelling (typos, missing words). Strict cutoff."""
+        import difflib
+        if len(k) < 5:
+            return None
+        hits = difflib.get_close_matches(k, list(self.by_norm), n=1, cutoff=0.86)
+        return pick_best(self.by_norm[hits[0]], stem) if hits else None
+
+    def _contains(self, k: str, stem: str) -> str | None:
+        """Every word of the file's title appears in the database title
+        ("Base Wars" -> "Cyber Stadium Series - Base Wars"). Fewest extra words wins."""
+        words = set(k.split())
+        if not words or (len(words) == 1 and len(k) < 6):
+            return None
+        pools = [self.by_token.get(w, set()) for w in words]
+        if not all(pools):
+            return None
+        cands = set.intersection(*sorted(pools, key=len))
+        if not cands:
+            return None
+        best = min(cands, key=lambda c: (len(c.split()) - len(words), len(c)))
+        extra = len(best.split()) - len(words)
+        if extra > max(3, len(words)):
+            return None
+        return pick_best(self.by_norm[best], stem)
+
+
+def _short(name: str) -> str:
+    """Title without its subtitle: 'Castlevania - Symphony of the Night' -> 'castlevania symphony...' is kept,
+    but used as a fallback key with punctuation-separated parts dropped beyond the first two words."""
+    t = strip_tags(name)
+    t = re.split(r"\s+[-:]\s+|: ", t)[0]
+    return norm(t)
+
+
+def fetch_thumb(repo_name: str, kind: str, name: str, _depth: int = 0) -> bytes | None:
+    """Download one libretro thumbnail: GitHub first, libretro's own server as a
+    fallback, retrying when throttled."""
+    # GitHub's CDN can keep serving a stale 404 for one spelling of a URL (left
+    # over from throttling during a big scrape), so try equivalent spellings.
+    plain = urllib.parse.quote(thumb_filename(name), safe="()!',&+;=@~")
+    strict = urllib.parse.quote(thumb_filename(name), safe="")
+    repo = repo_name.replace(" ", "_")
+    urls = [RAW_THUMB.format(repo=repo, kind=kind, name=plain),
+            RAW_THUMB.format(repo=repo, kind=kind, name=strict),
+            MIRROR_THUMB.format(system=urllib.parse.quote(repo_name), kind=kind, name=plain)]
+    for attempt in range(4):
+        for url in urls:
+            try:
+                r = http().get(url)
+            except httpx.HTTPError:
+                continue
+            if r.status_code == 200 and r.content[:4] == b"\x89PNG":
+                return r.content
+            # libretro-thumbnails stores alternate names as git symlinks: the "file"
+            # is just the name of the real image ("Bee 52 (USA) (Unl).png")
+            if r.status_code == 200 and len(r.content) < 400 and r.content.strip().lower().endswith(b".png") and _depth < 2:
+                target = r.content.strip().decode("utf-8", "replace").rsplit("/", 1)[-1][:-4]
+                if target and target != name:
+                    return fetch_thumb(repo_name, kind, target, _depth + 1)
+                return None
+            if r.status_code == 404:
+                continue
+        time.sleep(1.5 * (attempt + 1))  # throttled or flaky: back off and retry
+    return None
+
+
+def _save_image(data: bytes, dest, max_h: int) -> bool:
+    try:
+        im = Image.open(io.BytesIO(data))
+        im = im.convert("RGBA") if im.mode in ("P", "LA", "RGBA") else im.convert("RGB")
+        if im.height > max_h:
+            im = im.resize((max(1, round(im.width * max_h / im.height)), max_h), Image.LANCZOS)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        im.save(dest, "WEBP", quality=86, method=4)
+        return True
+    except Exception as e:
+        log.debug("bad image for %s: %s", dest, e)
+        return False
+
+
+_kind_matchers: dict[tuple, "Matcher"] = {}
+
+
+def _kind_matcher(repo_name: str, kind: str, names: list[str]) -> "Matcher":
+    key = (repo_name, kind, len(names))
+    m = _kind_matchers.get(key)
+    if m is None:
+        m = _kind_matchers[key] = Matcher(set(names))
+    return m
+
+
+def _find_art(name: str | None, stem: str, kind: str, thumb_sets: dict, repo_name: str, system_id: str):
+    """(repo, thumbnail name) for a game, or None. Tries the exact database name,
+    then any same-title name in this kind, then fuzzy matching, then sibling systems."""
+    names = thumb_sets.get(kind, set())
+    if name and name in names:
+        return repo_name, name
+    m = _kind_matcher(repo_name, kind, sorted(names))
+    for probe in ([name] if name else []) + [stem]:
+        hit = m.match(probe) if probe else None
+        if hit:
+            return repo_name, hit
+    for sib in SIBLINGS.get(system_id, []):
+        sname = BY_ID[sib].thumbs
+        sset = thumb_index(sname).get(kind, [])
+        sm = _kind_matcher(sname, kind, sset)
+        for probe in ([name] if name else []) + [stem]:
+            hit = sm.match(probe) if probe else None
+            if hit:
+                return sname, hit
+    return None
+
+
+def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool = False, progress=None) -> int:
+    sysd = BY_ID[system_id]
+    where = "system_id=?" + ("" if force else " AND scraped_at IS NULL")
+    args: list = [system_id]
+    if game_ids:
+        where += f" AND id IN ({','.join('?' * len(game_ids))})"
+        args += game_ids
+    games = db.q(f"SELECT id, file_name, rel_path, title FROM games WHERE {where}", tuple(args))
+    if not games:
+        return 0
+
+    thumbs = thumb_index(sysd.thumbs)
+    meta = metadata_index(sysd.thumbs) if system_id != "arcade" else {}
+    for k, v in full_metadata(sysd.thumbs).items():
+        meta.setdefault(k, {}).update({kk: vv for kk, vv in v.items() if kk not in meta.get(k, {})})
+    arcade = arcade_index() if system_id == "arcade" else {}
+    names = set(meta)
+    for lst in thumbs.values():
+        names.update(lst)
+    matcher = Matcher(names)
+    thumb_sets = {k: set(v) for k, v in thumbs.items()}
+    out_dir = MEDIA_DIR / system_id
+
+    def work(g):
+        stem = g["file_name"].rsplit(".", 1)[0]
+        upd = {"scraped_at": int(time.time())}
+        romset = stem
+        if system_id == "arcade":
+            a = arcade.get(stem.lower())
+            if a and a.get("name"):
+                upd["title"] = display_title(a["name"])
+                upd["sort_title"] = sort_key(upd["title"])
+                upd["year"] = a.get("year")
+                upd["publisher"] = a.get("publisher")
+                stem = a["name"]
+        name = matcher.match(stem)
+        if name:
+            upd["matched_name"] = name
+            for k, v in meta.get(name, {}).items():
+                upd[k] = v
+        if system_id == "arcade":   # genre, players, hardware and series from FBNeo itself
+            from .arcade_meta import fields
+            upd.update(fields(romset))
+        if name:
+            for col, (kind, max_h) in KINDS.items():
+                got = _find_art(name, stem, kind, thumb_sets, sysd.thumbs, system_id)
+                if got:
+                    repo_name, cand = got
+                    data = fetch_thumb(repo_name, kind, cand)
+                    if data:
+                        dest = out_dir / f"{g['id']}_{col}.webp"
+                        if _save_image(data, dest, max_h):
+                            upd[col] = f"{system_id}/{dest.name}?v={int(time.time())}"
+        else:
+            # no database match at all: try the box art lists directly (ours, then siblings)
+            got = _find_art(None, stem, "Named_Boxarts", thumb_sets, sysd.thumbs, system_id)
+            if got:
+                repo_name, cand = got
+                data = fetch_thumb(repo_name, "Named_Boxarts", cand)
+                if data:
+                    dest = out_dir / f"{g['id']}_cover.webp"
+                    if _save_image(data, dest, KINDS["cover"][1]):
+                        upd["cover"] = f"{system_id}/{dest.name}?v={int(time.time())}"
+                        upd["matched_name"] = cand
+        return g["id"], upd
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for gid, upd in ex.map(work, games):
+            cols = ", ".join(f"{k}=?" for k in upd)
+            db.run(f"UPDATE games SET {cols} WHERE id=?", (*upd.values(), gid))
+            done += 1
+            if progress is not None:
+                progress.folder = f"{sysd.short}: {done}/{len(games)}"
+    return done
+
+
+def refresh_metadata(progress=None) -> int:
+    """Re-match every game against the metadata databases (genre, year, developer,
+    publisher, players, description) without downloading any images."""
+    changed = 0
+    for sid in [r["system_id"] for r in db.q("SELECT DISTINCT system_id FROM games")]:
+        if sid not in BY_ID or sid == "arcade":
+            continue
+        sysd = BY_ID[sid]
+        meta = metadata_index(sysd.thumbs)
+        for k, v in full_metadata(sysd.thumbs).items():
+            meta.setdefault(k, {}).update({kk: vv for kk, vv in v.items() if kk not in meta.get(k, {})})
+        if not meta:
+            continue
+        thumbs = thumb_index(sysd.thumbs)
+        names = set(meta)
+        for lst in thumbs.values():
+            names.update(lst)
+        matcher = Matcher(names)
+        rows = db.q("SELECT id, file_name, matched_name FROM games WHERE system_id=?", (sid,))
+        updates = []
+        for i, g in enumerate(rows):
+            stem = g["file_name"].rsplit(".", 1)[0]
+            info = None
+            for probe in (stem, g["matched_name"]):
+                if probe and probe in meta:
+                    info = meta[probe]
+                    break
+            if info is None:
+                name = matcher.match(stem)
+                info = meta.get(name) if name else None
+            if info:
+                updates.append((info.get("genre"), info.get("year"), info.get("developer"), info.get("publisher"),
+                                info.get("players"), info.get("description"), g["id"]))
+            if progress is not None and i % 200 == 0:
+                progress.folder = f"{sysd.short}: details {i}/{len(rows)}"
+        with db.tx() as c:
+            c.executemany("UPDATE games SET genre=COALESCE(?,genre), year=COALESCE(?,year), developer=COALESCE(?,developer),"
+                          " publisher=COALESCE(?,publisher), players=COALESCE(?,players), description=COALESCE(?,description)"
+                          " WHERE id=?", updates)
+        changed += len(updates)
+    return changed
+
+
+def scrape_missing_art(progress=None) -> int:
+    """Retry every game that has no box art."""
+    fixed = 0
+    for r in db.q("SELECT system_id, GROUP_CONCAT(id) ids FROM games WHERE cover IS NULL GROUP BY system_id"):
+        if r["system_id"] not in BY_ID:
+            continue
+        ids = [int(x) for x in r["ids"].split(",")]
+        try:
+            scrape_system(r["system_id"], ids, force=True, progress=progress)
+        except Exception:
+            log.exception("art retry failed for %s", r["system_id"])
+    return fixed
+
+
+def scrape_missing(progress=None, force: bool = False):
+    systems = [r["system_id"] for r in db.q("SELECT DISTINCT system_id FROM games")]
+    for s in systems:
+        if s in BY_ID:
+            try:
+                scrape_system(s, force=force, progress=progress)
+            except Exception:
+                log.exception("scrape failed for %s", s)

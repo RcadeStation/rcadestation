@@ -1,0 +1,836 @@
+"""Library browsing, per-user data, and everything the player needs."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import json
+import posixpath
+import re
+import time
+import urllib.parse
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
+
+from .cores import certified, rollback_core, rollback_game, version as cores_version
+from .completeness import completeness
+from . import bios, db, ra, zipstream
+from .auth import require_user
+from .config import USER_DIR
+from .storage import LocalSource, get_source
+from .systems import BY_ID
+
+router = APIRouter(prefix="/api")
+log = logging.getLogger("rcade.library")
+
+LIST_COLS = ("g.id, g.system_id, g.title, g.sort_title, g.cover, g.snap, g.year, g.genre, g.players, g.region, "
+             "g.developer, g.publisher, g.board, g.series, g.famous")
+
+
+DEFAULT_STUN = ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]
+
+
+def ice_servers() -> list[dict]:
+    """WebRTC connection helpers for multiplayer: STUN finds a direct route,
+    TURN relays when a direct route is impossible."""
+    cfg = db.get_setting("ice", {}) or {}
+    stun = [u.strip() for u in (cfg.get("stun") or "\n".join(DEFAULT_STUN)).splitlines() if u.strip()]
+    out = [{"urls": stun}] if stun else []
+    if cfg.get("turn_url"):
+        out.append({"urls": [u.strip() for u in cfg["turn_url"].split(",") if u.strip()],
+                    "username": cfg.get("turn_user", ""), "credential": cfg.get("turn_pass", "")})
+    return out
+
+
+def _hide_dups() -> bool:
+    return db.get_setting("hide_duplicates", True)
+
+
+def _enabled() -> list[str]:
+    return db.get_setting("enabled_systems", [])
+
+
+def _game(gid: int) -> dict:
+    g = db.q1("SELECT * FROM games WHERE id=?", (gid,))
+    if not g or g["system_id"] not in _enabled():
+        raise HTTPException(404, "Game not found")
+    return g
+
+
+# ---------------------------------------------------------------- browse
+@router.get("/systems")
+def systems(user=Depends(require_user)):
+    en = _enabled()
+    dup = " WHERE dup_of IS NULL" if _hide_dups() else ""
+    counts = {r["system_id"]: r["n"] for r in db.q(f"SELECT system_id, COUNT(*) n FROM games{dup} GROUP BY system_id")}
+    out = []
+    for sid in en:
+        s = BY_ID.get(sid)
+        if s and counts.get(sid):
+            out.append({"id": s.id, "name": s.name, "short": s.short, "maker": s.maker, "year": s.year,
+                        "games": counts[sid], "threads": s.threads, "experimental": s.experimental, "disc": s.disc,
+                        # tested, patched core installed: rollback multiplayer + hardcore-safe settings
+                        "certified": certified(s.core, s.id),
+                        "bios_missing": bios.missing_required(s.id)})
+    out.sort(key=lambda s: (s["maker"].lower(), s["year"], s["name"]))
+    return out
+
+
+@router.get("/systems/{sid}/completeness")
+def system_completeness(sid: str, missing: bool = False, user=Depends(require_user)):
+    """How much of the system's official home-region library is here, and
+    (with missing=true) which titles aren't."""
+    c = completeness(sid, with_missing=missing)
+    if c is None:
+        raise HTTPException(404, "No release list for this system.")
+    return c
+
+
+@router.get("/games")
+def games(user=Depends(require_user), system: str | None = None, q: str | None = None,
+          favorites: bool = False, limit: int = 5000, offset: int = 0):
+    en = _enabled()
+    if not en:
+        return []
+    where = [f"g.system_id IN ({','.join('?' * len(en))})"]
+    args: list = list(en)
+    if system:
+        where.append("g.system_id=?")
+        args.append(system)
+    if _hide_dups() and not favorites:
+        where.append("g.dup_of IS NULL")
+    if q:
+        for word in q.split()[:6]:
+            where.append("g.title LIKE ?")
+            args.append(f"%{word}%")
+    join = "LEFT JOIN favorites f ON f.game_id=g.id AND f.user_id=?"
+    if favorites:
+        join = "JOIN favorites f ON f.game_id=g.id AND f.user_id=?"
+    args = [user["id"]] + args
+    # g.size and how many people have played each game: the library's Details view
+    rows = db.q(f"SELECT {LIST_COLS}, g.size, f.game_id IS NOT NULL fav, p.last_played, p.seconds, COALESCE(c.n, 0) played_by FROM games g {join}"
+                f" LEFT JOIN play_stats p ON p.game_id=g.id AND p.user_id={int(user['id'])}"
+                f" LEFT JOIN (SELECT game_id, COUNT(*) n FROM play_stats GROUP BY game_id) c ON c.game_id=g.id"
+                f" WHERE {' AND '.join(where)} ORDER BY g.sort_title LIMIT ? OFFSET ?",
+                (*args, min(limit, 20000), offset))
+    return rows
+
+
+@router.get("/home")
+def home(user=Depends(require_user), shuffle: int = 0):
+    """Everything the home page shows. Picks are seeded by user and day, so they
+    stay put for the day; `shuffle` gives another featured game."""
+    en = _enabled()
+    if not en:
+        return {"recent": [], "favorites": [], "stats": {}, "featured": None, "rows": []}
+    uid = int(user["id"])
+    ph = ",".join("?" * len(en))
+    today = int(time.time()) // 86400
+    seed = (uid * 7919 + today * 104729 + shuffle * 15485863) % 2147483647
+    # deterministic shuffle: mix the seed in before multiplying, so each user/day gets a different order
+    order = f"ORDER BY ((g.id + {seed}) * 1103515245 + 12345) % 2147483647"
+    base = f"g.system_id IN ({ph})" + (" AND g.dup_of IS NULL" if _hide_dups() else "")
+    # experimental systems (PSP) stay out of the featured game and discovery shelves
+    exp = [sid for sid in en if BY_ID.get(sid) and BY_ID[sid].experimental]
+    if exp:
+        base += " AND g.system_id NOT IN (" + ",".join(f"'{sid}'" for sid in exp) + ")"
+    played = f"g.id NOT IN (SELECT game_id FROM play_stats WHERE user_id={uid})"
+
+    recent = db.q(f"SELECT {LIST_COLS}, p.last_played, p.seconds, 1 fav_unknown FROM play_stats p JOIN games g ON g.id=p.game_id"
+                  f" WHERE p.user_id=? AND g.system_id IN ({ph}) ORDER BY p.last_played DESC LIMIT 20", (uid, *en))
+    favs = db.q(f"SELECT {LIST_COLS}, 1 fav FROM favorites f JOIN games g ON g.id=f.game_id"
+                f" WHERE f.user_id=? AND g.system_id IN ({ph}) ORDER BY f.added_at DESC LIMIT 40", (uid, *en))
+
+    # featured: an unplayed game with art and a description, preferably in a
+    # genre this person plays most (relax if none), with a line on why it's here
+    top = [r["genre"] for r in db.q(f"SELECT g.genre, SUM(p.seconds) s FROM play_stats p JOIN games g ON g.id=p.game_id"
+                                    f" WHERE p.user_id=? AND g.genre IS NOT NULL GROUP BY g.genre ORDER BY s DESC LIMIT 3", (uid,))]
+    featured = None
+    conds = [f"g.snap IS NOT NULL AND g.cover IS NOT NULL AND g.description IS NOT NULL AND {played}",
+             f"g.snap IS NOT NULL AND g.cover IS NOT NULL AND {played}", "g.cover IS NOT NULL"]
+    if top:
+        gq = "g.genre IN (" + ",".join("?" * len(top)) + ")"
+        conds.insert(0, f"g.snap IS NOT NULL AND g.cover IS NOT NULL AND g.description IS NOT NULL AND {played} AND {gq}")
+    for cond in conds:
+        args = tuple(en) + (tuple(top) if "g.genre IN" in cond else ())
+        featured = db.q1(f"SELECT {LIST_COLS}, g.description FROM games g WHERE {base} AND {cond} {order} LIMIT 1", args)
+        if featured:
+            break
+    if featured:
+        featured["system"] = BY_ID[featured["system_id"]].name if featured["system_id"] in BY_ID else ""
+        featured["reason"] = _why(uid, featured, top)
+    # discovery rows (the page shows two, rotating daily)
+    rows = []
+    year = time.gmtime().tm_year
+    for age in sorted((25, 30, 35, 40), key=lambda a: (a + today) % 4):
+        games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE {base} AND g.year=? AND g.cover IS NOT NULL {order} LIMIT 24",
+                      (*en, str(year - age)))
+        if len(games_) >= 6:
+            rows.append({"id": "anniversary", "title": f"Turning {age} this year", "subtitle": f"Released in {year - age}", "games": games_})
+            break
+    if top:
+        gq = " OR ".join("g.genre=?" for _ in top)
+        games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE {base} AND ({gq}) AND {played} AND g.cover IS NOT NULL {order} LIMIT 24",
+                      (*en, *top))
+        if len(games_) >= 6:
+            rows.append({"id": "gems", "title": "Hidden gems", "subtitle": "Unplayed, in genres you enjoy", "games": games_})
+    games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE {base} AND g.added_at > ? ORDER BY g.added_at DESC LIMIT 24",
+                  (*en, int(time.time()) - 30 * 86400))
+    if len(games_) >= 4:
+        rows.append({"id": "new", "title": "New in your library", "subtitle": "Added in the last 30 days", "games": games_})
+    if "arcade" in en:
+        games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE g.system_id='arcade'"
+                      f"{' AND g.dup_of IS NULL' if _hide_dups() else ''} AND g.cover IS NOT NULL {order} LIMIT 24")
+        if len(games_) >= 6:
+            rows.append({"id": "quick", "title": "Quick pick-up-and-play", "subtitle": "Arcade games: drop a coin, no saves needed", "games": games_})
+    if len(rows) > 2:                     # rotate which two appear
+        k = today % len(rows)
+        rows = [rows[k], rows[(k + 1) % len(rows)]]
+
+    # stats
+    total = db.q1("SELECT COALESCE(SUM(seconds),0) s, COUNT(*) n FROM play_stats WHERE user_id=?", (uid,))
+    log = {r["day"]: r["seconds"] for r in db.q("SELECT day, seconds FROM play_log WHERE user_id=? AND day>?", (uid, today - 7))}
+    days = [{"day": d, "seconds": log.get(d, 0)} for d in range(today - 6, today + 1)]
+    topsys = db.q1(f"SELECT g.system_id, SUM(p.seconds) s FROM play_stats p JOIN games g ON g.id=p.game_id"
+                   f" WHERE p.user_id=? GROUP BY g.system_id ORDER BY s DESC LIMIT 1", (uid,))
+    stats = {"seconds": total["s"], "games_played": total["n"], "week": sum(d["seconds"] for d in days), "days": days,
+             "favorites": db.q1("SELECT COUNT(*) n FROM favorites WHERE user_id=?", (uid,))["n"],
+             "top_system": (BY_ID[topsys["system_id"]].short if topsys and topsys["s"] and topsys["system_id"] in BY_ID else None)}
+    return {"recent": recent, "favorites": favs, "stats": stats, "featured": featured, "rows": rows,
+            "activity": _activity(en), "sessions": _sessions(en)}
+
+
+def _why(uid: int, g: dict, top: list[str]) -> str:
+    """One line on why today's pick suits this person, from what they play."""
+    dev = (g.get("developer") or "").strip()
+    if dev:
+        made = db.q1("SELECT g.title FROM play_stats p JOIN games g ON g.id=p.game_id WHERE p.user_id=? AND g.developer=?"
+                     " AND g.id<>? ORDER BY p.seconds DESC LIMIT 1", (uid, dev, g["id"]))
+        if made:
+            return f"From {dev}, the team behind {made['title']}, which you've played."
+    if g.get("genre") and g["genre"] in top:
+        return f"You play a lot of {g['genre'].lower()} games, and you haven't tried this one yet."
+    sys_secs = db.q1("SELECT SUM(p.seconds) s, COUNT(*) n FROM play_stats p JOIN games x ON x.id=p.game_id"
+                     " WHERE p.user_id=? AND x.system_id=?", (uid, g["system_id"]))
+    name = g.get("system") or "this system"
+    if sys_secs and sys_secs["n"]:
+        return f"Another {name} game for you: you've played {sys_secs['n']} on it so far."
+    try:
+        age = time.gmtime().tm_year - int(str(g.get("year") or "")[:4])
+        if age > 0 and age % 5 == 0:
+            return f"It turns {age} this year."
+    except ValueError:
+        pass
+    total = db.q1("SELECT COUNT(*) n FROM play_stats WHERE user_id=?", (uid,))["n"]
+    return f"Something different: you haven't played any {name} games yet." if total else "A good place to start."
+
+
+def _people() -> dict[int, dict]:
+    """Every user's public face, with whether they share their play history."""
+    from .lobby import privacy
+    out = {}
+    for u in db.q("SELECT id, username, avatar, prefs FROM users"):
+        out[u["id"]] = {"id": u["id"], "name": u["username"], "avatar": u["avatar"],
+                        "shares": privacy(u["prefs"]).get("showActivity", True) is not False}
+    return out
+
+
+def _activity(en: list[str]) -> list[dict]:
+    """What people have been playing lately (those who share it)."""
+    people = _people()
+    ph = ",".join("?" * len(en))
+    rows = db.q(f"SELECT p.user_id, p.last_played, p.seconds, g.id, g.title, g.cover, g.system_id FROM play_stats p"
+                f" JOIN games g ON g.id=p.game_id WHERE g.system_id IN ({ph}) AND p.last_played IS NOT NULL"
+                f" AND p.seconds >= 60 ORDER BY p.last_played DESC LIMIT 80", tuple(en))
+    out = []
+    for r in rows:
+        who = people.get(r["user_id"])
+        if not who or not who["shares"]:
+            continue
+        out.append({"user": {k: who[k] for k in ("id", "name", "avatar")}, "at": r["last_played"], "seconds": r["seconds"],
+                    "game": {"id": r["id"], "title": r["title"], "cover": r["cover"], "system_id": r["system_id"],
+                             "system": BY_ID[r["system_id"]].short if r["system_id"] in BY_ID else ""}})
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _sessions(en: list[str]) -> list[dict]:
+    """Recent multiplayer sessions; players who don't share their history show as "a player"."""
+    from .lobby import live_sessions
+    people, live = _people(), live_sessions()
+    ph = ",".join("?" * len(en))
+    rows = db.q(f"SELECT s.*, g.title, g.cover, g.system_id FROM mp_sessions s JOIN games g ON g.id=s.game_id"
+                f" WHERE g.system_id IN ({ph}) AND (s.ended_at IS NULL OR s.ended_at - s.started_at >= 60 OR s.id IN"
+                f" ({','.join(str(i) for i in live) or '0'})) ORDER BY s.started_at DESC LIMIT 8", tuple(en))
+    out = []
+    for r in rows:
+        players = []
+        for i in json.loads(r["players"] or "[]"):
+            p = people.get(i)
+            players.append({k: p[k] for k in ("id", "name", "avatar")} if p and p["shares"] else {"id": None, "name": "a player", "avatar": None})
+        is_live = r["id"] in live
+        out.append({"id": r["id"], "started": r["started_at"], "ended": None if is_live else r["ended_at"], "live": is_live,
+                    "rollback": bool(r["sync"]), "players": players,
+                    "game": {"id": r["game_id"], "title": r["title"], "cover": r["cover"], "system_id": r["system_id"],
+                             "system": BY_ID[r["system_id"]].short if r["system_id"] in BY_ID else ""}})
+    return out
+
+
+@router.get("/games/{gid}")
+def game(gid: int, user=Depends(require_user)):
+    g = _game(gid)
+    s = BY_ID[g["system_id"]]
+    stats = db.q1("SELECT seconds, launches, last_played FROM play_stats WHERE user_id=? AND game_id=?", (user["id"], gid))
+    fav = db.q1("SELECT 1 FROM favorites WHERE user_id=? AND game_id=?", (user["id"], gid))
+    extra = json.loads(g["extra_files"] or "{}")
+    return {
+        **{k: g[k] for k in ("id", "system_id", "title", "file_name", "size", "region", "matched_name", "cover",
+                             "snap", "title_img", "genre", "year", "developer", "publisher", "players", "description")},
+        "discs": len(extra.get("multi") or []) or None,
+        "system": {"id": s.id, "name": s.name, "short": s.short, "core": s.core, "threads": s.threads},
+        "fav": bool(fav),
+        "stats": stats or {"seconds": 0, "launches": 0, "last_played": None},
+        "states": _states(user["id"], gid),
+        "has_save": bool(db.q1("SELECT 1 FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))),
+        "bios_missing": bios.missing_required(s.id),
+    }
+
+
+@router.post("/games/{gid}/favorite")
+def fav_add(gid: int, user=Depends(require_user)):
+    _game(gid)
+    db.run("INSERT OR IGNORE INTO favorites(user_id, game_id, added_at) VALUES(?,?,?)", (user["id"], gid, int(time.time())))
+    return {"fav": True}
+
+
+@router.delete("/games/{gid}/favorite")
+def fav_del(gid: int, user=Depends(require_user)):
+    db.run("DELETE FROM favorites WHERE user_id=? AND game_id=?", (user["id"], gid))
+    return {"fav": False}
+
+
+# ---------------------------------------------------------------- rom delivery
+def _files_of(g: dict) -> list[str]:
+    extra = json.loads(g["extra_files"] or "{}")
+    return [g["rel_path"]] + list(extra.get("files") or [])
+
+
+def _folder_src(g: dict):
+    f = db.q1("SELECT * FROM folders WHERE id=?", (g["folder_id"],))
+    src_row = db.q1("SELECT * FROM sources WHERE id=?", (f["source_id"],))
+    return f, get_source(src_row)
+
+
+# ---- multi-file games -------------------------------------------------------
+# Inside the emulator every file gets a short, safe name (cores choke on long
+# names full of brackets and commas inside playlists), and cue sheets and
+# playlists are rewritten on the fly to point at those names.
+
+TEXT_MAIN = {"cue", "m3u", "ccd", "toc"}
+_CUE_FILE = re.compile(r'^(\s*FILE\s+)(?:"([^"]+)"|(\S+))(.*)$', re.I)
+
+
+def _ext(name: str) -> str:
+    return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def _layout(g: dict) -> dict:
+    """{main: name the emulator boots, kind: generated|text|single,
+        extern: [(dest, rel)], names: {basename.lower(): dest}}"""
+    extra = json.loads(g["extra_files"] or "{}")
+    files = list(extra.get("files") or [])
+    multi = extra.get("multi")
+    main_ext = _ext(g["rel_path"])
+    gid = g["id"]
+    if multi and main_ext != "m3u":
+        kind, main = "generated", f"{gid}.m3u"
+        rels = [g["rel_path"]] + files
+    elif main_ext in TEXT_MAIN and files:
+        kind, main = "text", f"{gid}.{main_ext}"
+        rels = files
+    else:
+        return {"main": g["file_name"], "kind": "single", "extern": [], "names": {}}
+    extern, names = [], {}
+    for i, rel in enumerate(rels):
+        e = _ext(rel)
+        # a .ccd needs its .img/.sub to share its name
+        dest = f"{gid}.{e}" if main_ext == "ccd" and e in ("img", "sub") else f"f{i}.{e}"
+        extern.append((dest, rel))
+        names[posixpath.basename(rel).lower()] = dest
+    return {"main": main, "kind": kind, "extern": extern, "names": names, "multi": multi}
+
+
+def _rewrite(text: str, ext: str, names: dict) -> str:
+    out = []
+    for line in text.splitlines():
+        if ext == "cue":
+            m = _CUE_FILE.match(line)
+            if m:
+                ref = (m.group(2) or m.group(3)).replace("\\", "/")
+                new = names.get(posixpath.basename(ref).lower())
+                if new:
+                    line = f'{m.group(1)}"{new}"{m.group(4)}'
+        elif ext == "m3u" and line.strip() and not line.startswith("#"):
+            new = names.get(posixpath.basename(line.strip().replace("\\", "/")).lower())
+            if new:
+                line = new
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def _rom_name(g: dict) -> str:
+    return _layout(g)["main"]
+
+
+def _external_files(g: dict) -> dict[str, str]:
+    """Files fetched alongside the booted file, keyed by their path in the emulator."""
+    lay = _layout(g)
+    return {f"/{dest}": f"/api/games/{g['id']}/file/{i}/{urllib.parse.quote(dest)}"
+            for i, (dest, _rel) in enumerate(lay["extern"])}
+
+
+def _full(folder: dict, rel: str) -> str:
+    return posixpath.join(folder["path"], rel) if folder["path"] else rel
+
+
+def _stream_file(src, rel: str, request: Request):
+    headers = {"Cache-Control": "private, max-age=0", "Cross-Origin-Resource-Policy": "same-origin"}
+    if isinstance(src, LocalSource):
+        return FileResponse(src.local_path(rel), headers=headers, media_type="application/octet-stream")
+    size = src.size(rel)
+    if request.method == "HEAD":
+        return Response(headers={**headers, "Content-Length": str(size)})
+
+    def gen():
+        with src.open(rel) as f:
+            while chunk := f.read(1 << 20):
+                yield chunk
+    return StreamingResponse(gen(), media_type="application/octet-stream",
+                             headers={**headers, "Content-Length": str(size)})
+
+
+def _text(body: str) -> Response:
+    return Response(body.encode(), media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/games/{gid}/rom/{name}")
+def rom(gid: int, name: str, request: Request, user=Depends(require_user)):
+    g = _game(gid)
+    folder, src = _folder_src(g)
+    lay = _layout(g)
+    if lay["kind"] == "generated":
+        return _text("".join(lay["names"][posixpath.basename(p).lower()] + "\n" for p in lay["multi"]))
+    if lay["kind"] == "text":
+        raw = src.read_text(_full(folder, g["rel_path"]))
+        return _text(_rewrite(raw, _ext(g["rel_path"]), lay["names"]))
+    return _stream_file(src, _full(folder, g["rel_path"]), request)
+
+
+@router.get("/games/{gid}/file/{idx}/{name}")
+def game_file(gid: int, idx: int, name: str, request: Request, user=Depends(require_user)):
+    g = _game(gid)
+    lay = _layout(g)
+    if not 0 <= idx < len(lay["extern"]):
+        raise HTTPException(404)
+    folder, src = _folder_src(g)
+    dest, rel = lay["extern"][idx]
+    if _ext(rel) in ("cue", "m3u"):  # discs of a playlist can be cue sheets too
+        return _text(_rewrite(src.read_text(_full(folder, rel)), _ext(rel), lay["names"]))
+    return _stream_file(src, _full(folder, rel), request)
+
+
+router.add_api_route("/games/{gid}/file/{idx}/{name}", game_file, methods=["HEAD"], include_in_schema=False)
+router.add_api_route("/games/{gid}/rom/{name}", rom, methods=["HEAD"], include_in_schema=False)
+
+
+@router.get("/bios/{system_id}.zip")
+def bios_zip(system_id: str, request: Request, user=Depends(require_user)):
+    if system_id not in BY_ID:
+        raise HTTPException(404)
+    files = bios.files_for(system_id)
+    if not files:
+        raise HTTPException(404, "No BIOS files for this system")
+    members = [zipstream.Member(name, p.read_bytes()) for name, p in files]
+    size = zipstream.total_size(members)
+    headers = {"Content-Length": str(size), "Cache-Control": "private, max-age=0"}
+    if request.method == "HEAD":
+        return Response(headers=headers)
+    return StreamingResponse(zipstream.stream(members), media_type="application/zip", headers=headers)
+
+
+router.add_api_route("/bios/{system_id}.zip", bios_zip, methods=["HEAD"], include_in_schema=False)
+
+
+# ---------------------------------------------------------------- play session
+@router.get("/games/{gid}/play")
+def play(gid: int, user=Depends(require_user)):
+    g = _game(gid)
+    s = BY_ID[g["system_id"]]
+    prefs = json.loads(user["prefs"] or "{}")
+    has_bios = bool(bios.files_for(s.id))
+    name = _rom_name(g)
+    return {
+        "game": {"id": g["id"], "title": g["title"], "system_id": s.id, "cover": g["cover"], "snap": g["snap"]},
+        "system": {"id": s.id, "name": s.name, "short": s.short},
+        "core": s.core,
+        "threads": s.threads,
+        "rollback": rollback_game(g["id"]),
+        "ejs_path": f"/ejsv/{cores_version()}/data/",
+        "rom_url": f"/api/games/{gid}/rom/{urllib.parse.quote(name)}",
+        "rom_name": name,
+        "external_files": _external_files(g),
+        "ice_servers": ice_servers(),
+        "user_id": user["id"],
+        "user_name": user["username"],
+        "bios_url": f"/api/bios/{s.id}.zip" if has_bios else None,
+        "bios_missing": bios.missing_required(s.id),
+        "prefs": prefs,
+        "states": _states(user["id"], gid),
+        "has_save": bool(db.q1("SELECT 1 FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))),
+    }
+
+
+class Playtime(BaseModel):
+    seconds: int = 0
+    launch: bool = False
+
+
+@router.post("/games/{gid}/playtime")
+def playtime(gid: int, body: Playtime, user=Depends(require_user)):
+    _game(gid)
+    secs = max(0, min(body.seconds, 600))  # heartbeats are small; cap abuse
+    now = int(time.time())
+    db.run("INSERT INTO play_stats(user_id, game_id, seconds, launches, last_played) VALUES(?,?,?,?,?)"
+           " ON CONFLICT(user_id, game_id) DO UPDATE SET seconds=seconds+excluded.seconds,"
+           " launches=launches+excluded.launches, last_played=excluded.last_played",
+           (user["id"], gid, secs, int(body.launch), now))
+    if secs:
+        db.run("INSERT INTO play_log(user_id, day, seconds) VALUES(?,?,?)"
+               " ON CONFLICT(user_id, day) DO UPDATE SET seconds=seconds+excluded.seconds", (user["id"], now // 86400, secs))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- saves (battery RAM)
+def _udir(uid: int, gid: int):
+    d = USER_DIR / str(uid) / str(gid)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@router.get("/games/{gid}/save")
+def get_save(gid: int, user=Depends(require_user)):
+    row = db.q1("SELECT * FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))
+    p = _udir(user["id"], gid) / "save.srm"
+    if not row or not p.exists():
+        raise HTTPException(404, "No save")
+    return FileResponse(p, media_type="application/octet-stream",
+                        headers={"X-Save-Name": urllib.parse.quote(row["file_name"]), "X-Save-Sha1": row["sha1"]})
+
+
+@router.put("/games/{gid}/save")
+async def put_save(gid: int, request: Request, user=Depends(require_user)):
+    _game(gid)
+    data = await request.body()
+    if not data or len(data) > 64 * 1024 * 1024:
+        raise HTTPException(400, "Bad save size")
+    sha = hashlib.sha1(data).hexdigest()
+    p = _udir(user["id"], gid) / "save.srm"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(p)
+    name = urllib.parse.unquote(request.headers.get("x-save-name", "save.srm"))[:255]
+    db.run("INSERT INTO saves(user_id, game_id, file_name, size, sha1, updated_at) VALUES(?,?,?,?,?,?)"
+           " ON CONFLICT(user_id, game_id) DO UPDATE SET file_name=excluded.file_name, size=excluded.size,"
+           " sha1=excluded.sha1, updated_at=excluded.updated_at",
+           (user["id"], gid, name, len(data), sha, int(time.time())))
+    return {"ok": True, "sha1": sha}
+
+
+# ---------------------------------------------------------------- save states
+def _states(uid: int, gid: int) -> list[dict]:
+    return db.q("SELECT slot, core, size, created_at FROM states WHERE user_id=? AND game_id=? ORDER BY slot", (uid, gid))
+
+
+@router.get("/games/{gid}/states")
+def list_states(gid: int, user=Depends(require_user)):
+    return _states(user["id"], gid)
+
+
+@router.get("/games/{gid}/states/{slot}")
+def get_state(gid: int, slot: int, user=Depends(require_user)):
+    p = _udir(user["id"], gid) / f"state{slot}.bin"
+    if not p.exists():
+        raise HTTPException(404, "Empty slot")
+    return FileResponse(p, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/games/{gid}/states/{slot}/shot")
+def get_state_shot(gid: int, slot: int, user=Depends(require_user)):
+    p = _udir(user["id"], gid) / f"state{slot}.png"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.put("/games/{gid}/states/{slot}")
+async def put_state(gid: int, slot: int, request: Request, user=Depends(require_user)):
+    g = _game(gid)
+    if not 0 <= slot <= 9:
+        raise HTTPException(400, "Slot must be 0-9")
+    data = await request.body()
+    if not data or len(data) > 256 * 1024 * 1024:
+        raise HTTPException(400, "Bad state size")
+    d = _udir(user["id"], gid)
+    (d / f"state{slot}.bin").write_bytes(data)
+    db.run("INSERT INTO states(user_id, game_id, slot, core, size, created_at) VALUES(?,?,?,?,?,?)"
+           " ON CONFLICT(user_id, game_id, slot) DO UPDATE SET core=excluded.core, size=excluded.size,"
+           " created_at=excluded.created_at",
+           (user["id"], gid, slot, BY_ID[g["system_id"]].core, len(data), int(time.time())))
+    return _states(user["id"], gid)
+
+
+@router.put("/games/{gid}/states/{slot}/shot")
+async def put_state_shot(gid: int, slot: int, request: Request, user=Depends(require_user)):
+    _game(gid)
+    if not 0 <= slot <= 9:
+        raise HTTPException(400, "Slot must be 0-9")
+    data = await request.body()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(400, "Screenshot too large")
+    (_udir(user["id"], gid) / f"state{slot}.png").write_bytes(data)
+    return {"ok": True}
+
+
+@router.delete("/games/{gid}/states/{slot}")
+def del_state(gid: int, slot: int, user=Depends(require_user)):
+    d = _udir(user["id"], gid)
+    for ext in ("bin", "png"):
+        (d / f"state{slot}.{ext}").unlink(missing_ok=True)
+    db.run("DELETE FROM states WHERE user_id=? AND game_id=? AND slot=?", (user["id"], gid, slot))
+    return _states(user["id"], gid)
+
+
+# ---------------------------------------------------------------- me
+@router.get("/me/prefs")
+def get_prefs(user=Depends(require_user)):
+    return json.loads(user["prefs"] or "{}")
+
+
+@router.put("/me/prefs")
+async def put_prefs(request: Request, user=Depends(require_user)):
+    body = await request.json()
+    if not isinstance(body, dict) or len(json.dumps(body)) > 256 * 1024:
+        raise HTTPException(400, "Bad preferences")
+    db.run("UPDATE users SET prefs=? WHERE id=?", (json.dumps(body), user["id"]))
+    from .lobby import hub   # "let others watch my games" shows in the player list right away
+    hub.presence_changed()
+    return body
+
+
+# ---------------------------------------------------------------- RetroAchievements (read-only)
+class RAIn(BaseModel):
+    username: str
+    api_key: str
+
+
+@router.get("/me/ra")
+def ra_status(user=Depends(require_user)):
+    c = ra.creds(user["id"])
+    if not c:
+        return {"linked": False}
+    try:
+        return {"linked": True, "profile": ra.profile(*c)}
+    except Exception as e:
+        return {"linked": True, "profile": None, "error": str(e)}
+
+
+@router.put("/me/ra")
+def ra_link(body: RAIn, user=Depends(require_user)):
+    name, key = body.username.strip(), body.api_key.strip()
+    if not name or not key:
+        raise HTTPException(400, "Enter your RetroAchievements username and Web API key")
+    try:
+        prof = ra.profile(name, key)
+    except ra.RAError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't reach RetroAchievements: {e}")
+    db.run("UPDATE users SET ra_username=?, ra_api_key=? WHERE id=?", (prof["user"], key, user["id"]))
+    return {"linked": True, "profile": prof}
+
+
+@router.delete("/me/ra")
+def ra_unlink(user=Depends(require_user)):
+    db.run("UPDATE users SET ra_username=NULL, ra_api_key=NULL WHERE id=?", (user["id"],))
+    return {"linked": False}
+
+
+@router.get("/games/{gid}/achievements")
+def achievements(gid: int, user=Depends(require_user)):
+    g = _game(gid)
+    c = ra.creds(user["id"])
+    if not c:
+        return {"status": "not_linked"}
+    console = ra.CONSOLE.get(g["system_id"])
+    if console is None:
+        return {"status": "no_console"}
+    h = g.get("ra_hash")
+    if not h:
+        if g["system_id"] not in ra.CART_HASH:
+            return {"status": "unsupported"}
+        folder, src = _folder_src(g)
+        try:
+            h = ra.hash_game(g, src, _full(folder, g["rel_path"]))
+        except Exception as e:
+            log.warning("hash failed for %s: %s", g["file_name"], e)
+            h = None
+        if not h:
+            return {"status": "unsupported"}
+        db.run("UPDATE games SET ra_hash=? WHERE id=?", (h, gid))
+    try:
+        info = ra.hash_index(console, *c).get(h)
+        if not info:
+            return {"status": "no_match", "hash": h}
+        if not info.get("achievements"):
+            return {"status": "no_achievements", "hash": h, "game": info}
+        return {"status": "ok", "hash": h, **ra.game_progress(info["id"], *c)}
+    except ra.RAError as e:
+        return {"status": "error", "error": str(e)}
+    except Exception as e:
+        return {"status": "error", "error": f"Couldn't reach RetroAchievements: {e}"}
+
+
+@router.get("/ra/media/{path:path}")
+def ra_media(path: str, user=Depends(require_user)):
+    got = ra.fetch_media("/" + path)
+    if not got:
+        raise HTTPException(404)
+    data, ctype = got
+    return Response(data, media_type=ctype, headers={"Cache-Control": "private, max-age=604800"})
+
+
+# ---------------------------------------------------------------- player profiles
+@router.get("/users/{uid}/profile")
+def user_profile(uid: int, user=Depends(require_user)):
+    """Public profile for the player list: totals, most played, recent history."""
+    u = db.q1("SELECT id, username, avatar, created_at, last_seen FROM users WHERE id=?", (uid,))
+    if not u:
+        raise HTTPException(404, "No such player")
+    en = _enabled()
+    ph = ",".join("?" * len(en)) or "''"
+    cols = ("g.id, g.title, g.system_id, g.cover, p.seconds, p.launches, p.last_played")
+    base = f"FROM play_stats p JOIN games g ON g.id=p.game_id WHERE p.user_id=? AND g.system_id IN ({ph})"
+    totals = db.q1(f"SELECT COALESCE(SUM(p.seconds),0) seconds, COUNT(*) games, COALESCE(SUM(p.launches),0) launches {base}", (uid, *en))
+    recent = db.q(f"SELECT {cols} {base} ORDER BY p.last_played DESC LIMIT 15", (uid, *en))
+    top = db.q(f"SELECT {cols} {base} AND p.seconds > 0 ORDER BY p.seconds DESC LIMIT 5", (uid, *en))
+    favs = db.q1("SELECT COUNT(*) n FROM favorites WHERE user_id=?", (uid,))["n"]
+    systems = db.q(f"SELECT g.system_id, SUM(p.seconds) seconds {base} GROUP BY g.system_id ORDER BY seconds DESC LIMIT 3", (uid, *en))
+    for r in recent + top:
+        s = BY_ID.get(r["system_id"])
+        r["system"] = s.short if s else r["system_id"]
+    return {**u, "totals": {**totals, "favorites": favs},
+            "top_systems": [{"id": r["system_id"], "short": BY_ID[r["system_id"]].short, "seconds": r["seconds"]}
+                            for r in systems if r["system_id"] in BY_ID],
+            "recent": recent, "top": top}
+
+
+# ---------------------------------------------------------------- manual artwork
+ART_KINDS = {"cover": "Named_Boxarts", "snap": "Named_Snaps", "title_img": "Named_Titles"}
+
+
+@router.get("/games/{gid}/art/search")
+def art_search(gid: int, q: str = "", system: str | None = None, target: str = "cover", user=Depends(require_user)):
+    """Search libretro's artwork set for a system by name."""
+    from . import scraper
+    from .names import norm
+    import difflib
+    g = _game(gid)
+    sid = system if system in BY_ID else g["system_id"]
+    kind = ART_KINDS.get(target, "Named_Boxarts")
+    repo = BY_ID[sid].thumbs
+    names = scraper.thumb_index(repo).get(kind, [])
+    query = norm(q or g["title"])
+    words = query.split()
+    scored = []
+    for n in names:
+        k = norm(n)
+        if not k:
+            continue
+        hits = sum(w in k.split() for w in words)
+        ratio = difflib.SequenceMatcher(None, query, k).quick_ratio()
+        if hits or ratio > 0.6:
+            scored.append((-(hits / max(1, len(words))) - ratio, n))
+    scored.sort()
+    out = []
+    for _, n in scored[:48]:
+        out.append({"name": n, "repo": repo, "kind": kind,
+                    "preview": f"/api/art/preview?repo={urllib.parse.quote(repo)}&kind={kind}&name={urllib.parse.quote(n)}"})
+    return {"system": sid, "results": out}
+
+
+@router.get("/art/preview")
+def art_preview(repo: str, kind: str, name: str, user=Depends(require_user)):
+    from . import scraper
+    import hashlib as _h
+    from .config import CACHE_DIR
+    if kind not in ART_KINDS.values() or repo not in {s.thumbs for s in BY_ID.values()}:
+        raise HTTPException(400)
+    p = CACHE_DIR / "previews" / (_h.sha1(f"{repo}|{kind}|{name}".encode()).hexdigest() + ".webp")
+    if not p.exists():
+        data = scraper.fetch_thumb(repo, kind, name)
+        if not data or not scraper._save_image(data, p, 300):
+            raise HTTPException(404)
+    return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "private, max-age=604800"})
+
+
+class ArtPick(BaseModel):
+    repo: str
+    kind: str
+    name: str
+    target: str = "cover"
+
+
+def _require_admin(user):
+    if not user["is_admin"]:
+        raise HTTPException(403, "Only admins can change a game's artwork")
+
+
+def _store_art(g: dict, target: str, data: bytes) -> str:
+    from . import scraper
+    from .config import MEDIA_DIR
+    col = target if target in ART_KINDS else "cover"
+    max_h = scraper.KINDS[col][1]
+    dest = MEDIA_DIR / g["system_id"] / f"{g['id']}_{col}.webp"
+    if not scraper._save_image(data, dest, max_h):
+        raise HTTPException(400, "That isn't an image I can use")
+    path = f"{g['system_id']}/{dest.name}?v={int(time.time())}"
+    db.run(f"UPDATE games SET {col}=? WHERE id=?", (path, g["id"]))
+    return path
+
+
+@router.post("/games/{gid}/art")
+def art_pick(gid: int, body: ArtPick, user=Depends(require_user)):
+    from . import scraper
+    _require_admin(user)
+    g = _game(gid)
+    if body.kind not in ART_KINDS.values() or body.repo not in {s.thumbs for s in BY_ID.values()}:
+        raise HTTPException(400, "Unknown artwork")
+    data = scraper.fetch_thumb(body.repo, body.kind, body.name)
+    if not data:
+        raise HTTPException(502, "Couldn't download that image; try again")
+    path = _store_art(g, body.target, data)
+    if body.target == "cover":
+        db.run("UPDATE games SET matched_name=COALESCE(matched_name, ?) WHERE id=?", (body.name, gid))
+    return {"path": path}
+
+
+@router.post("/games/{gid}/art/upload")
+async def art_upload(gid: int, request: Request, target: str = "cover", user=Depends(require_user)):
+    _require_admin(user)
+    g = _game(gid)
+    data = await request.body()
+    if not data or len(data) > 15 * 1024 * 1024:
+        raise HTTPException(400, "Pick an image up to 15 MB")
+    return {"path": _store_art(g, target, data)}

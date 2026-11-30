@@ -1,0 +1,117 @@
+"""Which systems can use input-sync (rollback) netplay: those whose core was
+rebuilt with RcadeStation's patch (cores/build.sh) and installed in CORES_DIR."""
+import json
+import os
+from functools import lru_cache
+from pathlib import Path
+
+from .config import CORES_DIR
+
+
+# Systems whose core is patched but which did not pass the two-player tests
+# yet (Sega CD: the CD drive's state is not fully captured in save states, so
+# the two machines drift apart while a disc loads).
+NOT_READY = {"segacd"}
+
+
+# Systems that use rollback netplay but don't get the RcadeStation Certified
+# star yet: most of their games are exact, some still drift a little and rely
+# on the automatic repair (arcade: Neo Geo games).
+NOT_CERTIFIED = {"arcade"}
+
+
+def certified(core: str, system_id: str) -> bool:
+    return system_id not in NOT_CERTIFIED and rollback_core(core, system_id)
+
+
+def rollback_core(core: str, system_id: str | None = None) -> bool:
+    if system_id in NOT_READY:
+        return False
+    try:
+        rep = json.loads((CORES_DIR / "reports" / f"{core}.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return bool(rep.get("rcade")) and (CORES_DIR / f"{core}-legacy-wasm.data").is_file() \
+        and (CORES_DIR / f"{core}-wasm.data").is_file()
+
+
+def version() -> str:
+    """Changes whenever a patched core is installed or rebuilt. It is part of
+    the URL the player loads EmulatorJS from, so no browser or proxy cache can
+    hand out an older core (both ends of a rollback game must run the same one)."""
+    import hashlib
+    h = hashlib.sha1(b"ejs-4.2.3")
+    try:
+        for f in sorted(CORES_DIR.rglob("*")):
+            if f.is_file():
+                st = f.stat()
+                h.update(f"{f.relative_to(CORES_DIR)}:{st.st_size}:{st.st_mtime_ns}".encode())
+    except OSError:
+        pass
+    return h.hexdigest()[:10]
+
+
+@lru_cache(maxsize=1)
+def _arcade_rollback() -> frozenset[str]:
+    """FBNeo romsets on arcade hardware verified exact in rollback netplay
+    (arcade_rollback.txt); other arcade boards drift, so they stream instead."""
+    p = Path(__file__).with_name("arcade_rollback.txt")
+    try:
+        return frozenset(l.strip() for l in p.read_text().splitlines() if l.strip() and not l.startswith("#"))
+    except OSError:
+        return frozenset()
+
+
+def rollback_game(game_id: int) -> bool:
+    """Rollback netplay for this particular game: its system's core is patched,
+    and for arcade games, its board is one that runs exactly."""
+    from . import db
+    from .systems import BY_ID
+    g = db.q1("SELECT system_id, file_name FROM games WHERE id=?", (game_id,))
+    s = BY_ID.get(g["system_id"]) if g else None
+    if not s or not rollback_core(s.core, s.id):
+        return False
+    if s.id == "arcade":
+        stem = str(g["file_name"]).rsplit(".", 1)[0].lower()
+        # developers can try more boards (RCADE_DEV=1 and the arcade_rollback_test setting)
+        if stem in _arcade_rollback():
+            return True
+        return bool(os.environ.get("RCADE_DEV")) and stem in (db.get_setting("arcade_rollback_test", []) or [])
+    return True
+
+
+def seed_bundled() -> list[str]:
+    """Copy the image's patched cores into CORES_DIR. A core is copied when
+    CORES_DIR doesn't have it, or when it came from an older image; cores an
+    admin built and installed themselves are left alone. Returns the cores copied."""
+    import shutil
+    from .config import BUNDLED_CORES_DIR
+    try:
+        manifest = json.loads((BUNDLED_CORES_DIR / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return []
+    bver = str(manifest.get("version", ""))
+    seeded_f = CORES_DIR / ".seeded.json"
+    try:
+        seeded = json.loads(seeded_f.read_text())
+    except (OSError, ValueError):
+        seeded = {}
+    CORES_DIR.mkdir(parents=True, exist_ok=True)
+    (CORES_DIR / "reports").mkdir(exist_ok=True)
+    copied = []
+    for core in manifest.get("cores", []):
+        files = [f"{core}-wasm.data", f"{core}-legacy-wasm.data", f"reports/{core}.json"]
+        have = all((CORES_DIR / f).is_file() for f in files)
+        if have and seeded.get(core) in (None, bver):
+            continue     # built locally (never seeded), or already this version
+        if not all((BUNDLED_CORES_DIR / f).is_file() for f in files):
+            continue
+        for f in files:
+            tmp = CORES_DIR / (f + ".tmp")
+            shutil.copyfile(BUNDLED_CORES_DIR / f, tmp)
+            tmp.replace(CORES_DIR / f)
+        seeded[core] = bver
+        copied.append(core)
+    if copied:
+        seeded_f.write_text(json.dumps(seeded, indent=1))
+    return copied

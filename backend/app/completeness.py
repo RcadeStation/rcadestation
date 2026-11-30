@@ -1,0 +1,143 @@
+"""How complete each system's library is, against the full list of official
+releases for the system's home region (No-Intro / Redump DATs from
+libretro-database, the same source the scraper uses for metadata).
+
+"Official" means retail releases: betas, prototypes, demos, kiosk/promo
+builds, unlicensed and pirate carts, homebrew ("aftermarket"), digital-only
+re-releases and later collections are left out. Revisions and multi-region
+dumps of the same game count once, by title.
+"""
+from __future__ import annotations
+
+import re
+import urllib.parse
+
+from . import db
+from .names import norm
+from .scraper import RAW_DB, _cached, http
+from .systems import BY_ID
+
+# The region whose releases a system's library is measured against. Systems
+# that were only sold in Japan use Japan; everything else uses North America.
+HOME_REGION = {"pce": "Japan", "pcecd": "Japan", "fds": "Japan", "sg1000": "Japan", "sgx": "Japan", "pcfx": "Japan", "ws": "Japan", "wsc": "Japan", "ngp": "Japan"}
+REGION_NAME = {"USA": "North American", "Japan": "Japanese"}
+# no meaningful release list (arcade boards, home computers)
+SKIP = {"arcade", "c64", "vic20", "plus4", "amiga", "ps2"}
+
+_EXCLUDE = re.compile(
+    r"\((?:[^)]*\b(?:Beta|Proto|Demo|Sample|Unl|Pirate|Kiosk|Promo|Program|Aftermarket|Homebrew|Test|Debug|Competition|BIOS|"
+    r"Enhancement Chip|Sega Channel|Virtual Console|Switch Online|Collection|Evercade|Steam|GameCube|Wii|Mini|Digital|Hack|"
+    r"Alt|Arcade)\b[^)]*)\)", re.I)
+# demo and sampler discs that Redump names without a "(Demo)" tag
+_DEMO_NAME = re.compile(r"\b(?:Demo (?:CD|Disc|Disk)|Sampler|Service Disc|Demo Disc|Playable Preview|Taster|Jampack|PlayStation Underground|Kiosk|Promotion|Pizza Hut|Collector's CD|PlayStation Picks|Boot Disc|Killer Demos|Wherever, Whenever)\b", re.I)
+_BLOCK = re.compile(r"^game \((.*?)^\)", re.M | re.S)
+_NAME = re.compile(r'^\s*name "(.*)"\s*$', re.M)
+_ROM = re.compile(r'rom \( name "([^"]*)"')
+
+
+def _base(name: str) -> str:
+    return re.sub(r"\s*[\(\[].*$", "", name).strip()
+
+
+def _keys(title: str) -> set[str]:
+    """Match keys for a title: the whole title and its main part (before " - "),
+    with spaces ignored, so "Abadox" finds "Abadox - The Deadly Inner War" and
+    "3-D WorldRunner" finds "3D World Runner"."""
+    t = re.sub(r"\bAD&D\b", "Advanced Dungeons & Dragons", title)
+    out = set()
+    for part in (t, t.split(" - ")[0]):
+        k = norm(part).replace(" ", "")
+        if k:
+            out.add(k)
+    return out
+
+
+_ROMLINE = re.compile(r'rom \( name "([^"]*)" size (\d+)[^)]*?\bsha1 ([0-9A-Fa-f]{40})')
+
+
+def _entries(system_id: str) -> list[tuple[str, list[tuple[str, int, str]]]] | None:
+    """The official home-region releases as (title, [(rom file name, size, sha1)]),
+    or None if there's no list for this system."""
+    s = BY_ID.get(system_id)
+    if not s or system_id in SKIP or not s.thumbs:
+        return None
+    region = HOME_REGION.get(system_id, "USA")
+
+    def fetch():
+        for folder in ("no-intro", "redump"):
+            r = http().get(RAW_DB + "metadat/" + folder + "/" + urllib.parse.quote(s.thumbs) + ".dat")
+            if r.status_code == 200:
+                return r.text
+        return ""
+
+    text = _cached(f"dat-{s.thumbs}", fetch) or ""
+    if not text:
+        return None
+    region_re = re.compile(rf"^\((?:[^)]*\b(?:{region}|World)\b[^)]*)\)")
+    out = []
+    for blk in _BLOCK.findall(text):
+        m = _NAME.search(blk)
+        if not m:
+            continue
+        name = m.group(1)
+        tags = name[len(_base(name)):].strip()
+        if not region_re.match(tags):
+            continue
+        if _EXCLUDE.search(name) or _DEMO_NAME.search(name) or _EXCLUDE.search(" ".join(_ROM.findall(blk))):
+            continue
+        out.append((_base(name), [(n, int(sz), h.lower()) for n, sz, h in _ROMLINE.findall(blk)]))
+    return out or None
+
+
+def releases(system_id: str) -> dict[str, str] | None:
+    """{match key: title} of the official home-region releases, or None if
+    there's no list for this system."""
+    ent = _entries(system_id)
+    if not ent:
+        return None
+    out: dict[str, str] = {}
+    for title, _ in ent:
+        out.setdefault(norm(title), title)
+    return out or None
+
+
+def release_files(system_id: str, title: str) -> list[tuple[str, int, str]]:
+    """Every known good single-file dump (name, size, sha1) of a release, by its title."""
+    key = norm(title)
+    out = []
+    for t, roms in _entries(system_id) or []:
+        if norm(t) == key and len(roms) == 1:
+            out.extend(roms)
+    return out
+
+
+def is_missing(system_id: str, title: str) -> bool:
+    rel = releases(system_id) or {}
+    return norm(title) in rel and not _owned(rel[norm(title)], _library_keys(system_id))
+
+
+def _owned(title: str, have: set[str]) -> bool:
+    return bool(_keys(title) & have)
+
+
+def _library_keys(system_id: str) -> set[str]:
+    keys = set()
+    for row in db.q("SELECT title FROM games WHERE system_id=?", (system_id,)):
+        # "Bare Knuckle ~ Streets of Rage": any of the alternate names may match
+        for part in str(row["title"]).split("~"):
+            keys |= _keys(part.strip())
+    return keys
+
+
+def completeness(system_id: str, with_missing: bool = False) -> dict | None:
+    rel = releases(system_id)
+    if not rel:
+        return None
+    have = _library_keys(system_id)
+    owned = sum(1 for t in rel.values() if _owned(t, have))
+    region = HOME_REGION.get(system_id, "USA")
+    out = {"region": region, "region_name": REGION_NAME.get(region, region), "total": len(rel), "owned": owned,
+           "percent": round(100 * owned / len(rel), 1)}
+    if with_missing:
+        out["missing"] = sorted((t for t in rel.values() if not _owned(t, have)), key=lambda t: norm(t))
+    return out

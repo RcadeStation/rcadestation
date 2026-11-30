@@ -1,0 +1,194 @@
+<script>
+  import { onMount } from "svelte";
+  import { api } from "../lib/api.js";
+  import { app } from "../lib/state.svelte.js";
+  import { autoFocus } from "../lib/gamepad.js";
+  import GameGrid from "../components/GameGrid.svelte";
+  import GameRow from "../components/GameRow.svelte";
+  import GameIcons from "../components/GameIcons.svelte";
+  import GameTable from "../components/GameTable.svelte";
+  import { savePrefs, applyTheme } from "../lib/state.svelte.js";
+  import SystemBanner from "../components/SystemBanner.svelte";
+  import CategoryRows from "../components/CategoryRows.svelte";
+  import { CATEGORIES, categoryOf } from "../lib/genres.js";
+  import { matchesCategory, categoryLabel } from "../components/CategoryRows.svelte";
+
+  let { systemId = null, favorites = false } = $props();
+  let games = $state(null);
+  let filter = $state("");
+  let sort = $state("az");
+  let favOnly = $state(false);
+  let genre = $state("");
+  let deal = $state(0);     // bumps on each category pick to replay the shuffle
+  // how games are shown: boxes (box art), icons (small squares) or details (one per line with stats)
+  let view = $derived(app.prefs.ui.libView || "boxes");
+  const VIEWS = [{ id: "boxes", label: "Boxes", icon: "grid" }, { id: "icons", label: "Icons", icon: "palette" }, { id: "details", label: "Details", icon: "folder" }];
+  function setView(v) { app.prefs.ui.libView = v; savePrefs(); }
+  function setSize(v) { app.prefs.ui.cardSize = v; applyTheme(); savePrefs(); }
+
+  let system = $derived(app.systems.find((s) => s.id === systemId));
+
+  onMount(() => {
+    load();
+    const onFav = (e) => { const g = games?.find((x) => x.id === e.detail.id); if (g) g.fav = e.detail.fav; };
+    const onPlayed = () => load(true);
+    const onArt = (e) => { const g = games?.find((x) => x.id === e.detail.id); if (g) g[e.detail.target] = e.detail.path; };
+    window.addEventListener("rcade:art", onArt);
+    window.addEventListener("rcade:fav", onFav);
+    window.addEventListener("rcade:played", onPlayed);
+    window.addEventListener("rcade:library-changed", onPlayed);   // a contributor added a game
+    return () => { window.removeEventListener("rcade:art", onArt); window.removeEventListener("rcade:fav", onFav); window.removeEventListener("rcade:played", onPlayed); window.removeEventListener("rcade:library-changed", onPlayed); };
+  });
+
+  async function load(keepFocus = false) {
+    const qs = new URLSearchParams();
+    if (systemId) qs.set("system", systemId);
+    if (favorites) qs.set("favorites", "true");
+    games = await api.get(`/api/games?${qs}`);
+    if (!keepFocus) setTimeout(() => autoFocus(document.querySelector("main .grid") || document.querySelector("main")), 60);
+  }
+
+  let genres = $derived(CATEGORIES.filter((c) => (games || []).some((g) => categoryOf(g.genre) === c.id)));
+
+  let shown = $derived.by(() => {
+    if (!games) return [];
+    let list = games;
+    const f = filter.trim().toLowerCase();
+    if (f) list = list.filter((g) => g.title.toLowerCase().includes(f));
+    if (favOnly) list = list.filter((g) => g.fav);
+    if (genre) list = list.filter((g) => matchesCategory(g, genre));
+    const t = (a, b) => a.sort_title.localeCompare(b.sort_title);
+    const SORTS = {
+      az: t,
+      recent: (a, b) => (b.last_played || 0) - (a.last_played || 0) || t(a, b),
+      most: (a, b) => (b.seconds || 0) - (a.seconds || 0) || t(a, b),
+      year: (a, b) => (a.year || "9999").localeCompare(b.year || "9999") || t(a, b),
+      size: (a, b) => (b.size || 0) - (a.size || 0) || t(a, b),
+      popular: (a, b) => (b.played_by || 0) - (a.played_by || 0) || t(a, b),
+    };
+    // Arcade Legends: most famous first (Pac-Man, Ms. Pac-Man, Galaga…) unless another order is picked
+    if (genre.startsWith("legend:") && sort === "az") return [...list].sort((a, b) => (a.famous || 999) - (b.famous || 999));
+    // "-rev" (from the Details view's column headers) flips the order
+    const rev = sort.endsWith("-rev");
+    const by = SORTS[sort.replace(/-rev$/, "")] || t;
+    return [...list].sort(rev ? (a, b) => by(b, a) : by);
+  });
+
+  // favorites: one group per system, in the sidebar's order
+  let groups = $derived.by(() => {
+    if (!favorites) return [];
+    const order = new Map(app.systems.map((sys, i) => [sys.id, i]));
+    const by = new Map();
+    for (const g of shown) {
+      if (!by.has(g.system_id)) by.set(g.system_id, []);
+      by.get(g.system_id).push(g);
+    }
+    return [...by.entries()]
+      .sort((x, y) => (order.get(x[0]) ?? 999) - (order.get(y[0]) ?? 999))
+      .map(([id, list]) => ({ id, name: app.systems.find((sys) => sys.id === id)?.name || id, games: list }));
+  });
+</script>
+
+<div class="page">
+  {#if system}<SystemBanner {system} count={games ? games.length : null} />{/if}
+  {#if system?.experimental}
+    <div class="warn" style="margin-top: 1rem">Experimental: {system.short} games may run slowly on most computers, because browsers can't run this emulator at full speed. Lighter 2D games work best.</div>
+  {/if}
+  {#if system && games}
+    <CategoryRows {games} selected={genre} onpick={(id) => { genre = id; deal++; }} />
+  {/if}
+  <header class="libhead">
+    <div>
+      {#if system}<div class="maker">{genre ? (categoryLabel(genre) || genres.find((g) => g.id === genre)?.name || "Category") : "All games"} · {genre.startsWith("legend:") && sort === "az" ? "most famous first" : "A – Z"}</div>{/if}
+      {#if !system}
+        <div class="maker">Your collection</div>
+        <h1>Favorites</h1>
+      {/if}
+      <div class="muted">{games ? `${shown.length.toLocaleString()} of ${games.length.toLocaleString()} games` : "Loading…"}</div>
+    </div>
+    <div class="tools">
+      <input class="input" placeholder="Filter…" bind:value={filter} />
+      <select class="input" bind:value={sort} aria-label="Sort">
+        <option value="az">A – Z</option>
+        <option value="recent">Recently played</option>
+        <option value="most">Most played</option>
+        <option value="year">Release year</option>
+        <option value="popular">Most popular here</option>
+        <option value="size">File size</option>
+        {#if sort.endsWith("-rev")}<option value={sort}>{sort.startsWith("az") ? "Z – A" : "Reversed"}</option>{/if}
+      </select>
+      {#if !favorites}
+        <div class="views" role="group" aria-label="View">
+          {#each VIEWS as v}
+            <button class="vbtn" class:on={view === v.id} aria-pressed={view === v.id} onclick={() => setView(v.id)} title={`${v.label} view`}>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                {#if v.id === "boxes"}<path d="M4 3h6v8H4zM14 3h6v8h-6zM4 14h6v7H4zM14 14h6v7h-6z" />
+                {:else if v.id === "icons"}<path d="M3 3h4v4H3zM10 3h4v4h-4zM17 3h4v4h-4zM3 10h4v4H3zM10 10h4v4h-4zM17 10h4v4h-4zM3 17h4v4H3zM10 17h4v4h-4zM17 17h4v4h-4z" />
+                {:else}<path d="M3 5h3M9 5h12M3 12h3M9 12h12M3 19h3M9 19h12" />{/if}
+              </svg>
+              <span>{v.label}</span>
+            </button>
+          {/each}
+        </div>
+        {#if view !== "details"}
+          <label class="size" title="Size">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 5h5v5H5z" /></svg>
+            <input type="range" min="110" max="280" step="10" value={app.prefs.ui.cardSize || 170} oninput={(e) => setSize(+e.currentTarget.value)} aria-label="Size" />
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3h18v18H3z" /></svg>
+          </label>
+        {/if}
+      {/if}
+      {#if !favorites}
+        <button class="btn" class:on={favOnly} onclick={() => (favOnly = !favOnly)}>★ {favOnly ? "Favorites" : "All"}</button>
+      {/if}
+    </div>
+  </header>
+
+  {#if system?.bios_missing?.length}
+    <div class="warn">Missing BIOS for {system.short}: {system.bios_missing.join(", ")}. Games may not start until an admin adds it.</div>
+  {/if}
+
+  {#if games === null}
+    <div class="empty"><div class="spinner" style="margin:auto"></div></div>
+  {:else if shown.length && favorites}
+    <div class="groups">
+    {#each groups as grp (grp.id)}
+      <section class="sysgroup">
+        <h2><span>{grp.name}</span> <span class="n">{grp.games.length}</span></h2>
+        <GameRow games={grp.games} />
+      </section>
+    {/each}
+    </div>
+  {:else if shown.length && view === "details"}
+    <GameTable games={shown} {sort} onsort={(v) => (sort = v)} />
+  {:else if shown.length && view === "icons"}
+    <GameIcons games={shown} />
+  {:else if shown.length}
+    {#key deal}<GameGrid games={shown} shuffle={deal > 0} />{/key}
+  {:else}
+    <div class="empty">{favorites ? "No favorites yet. Press ★ (or Y on a controller) on any game." : "No games match."}</div>
+  {/if}
+</div>
+
+<style>
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 1.5rem; flex-wrap: wrap; margin-bottom: 1.8rem; }
+  .maker { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-2); font-weight: 600; }
+  h1 { margin: 0.3rem 0; font-size: clamp(1.6rem, 3.5vw, 2.4rem); }
+  .tools { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+  .tools .input { width: auto; min-width: 150px; }
+  .tools { align-items: center; }
+  .views { display: flex; padding: 3px; gap: 2px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+  .vbtn { all: unset; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.7rem; border-radius: 9px; font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+  .vbtn:hover, .vbtn:focus-visible { color: var(--text); background: var(--surface-2); }
+  .vbtn.on { color: var(--text); background: var(--grad-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+  .size { display: flex; align-items: center; gap: 0.45rem; color: var(--muted); }
+  .size input { width: 110px; accent-color: var(--accent); }
+  @media (max-width: 1300px) { .vbtn span { display: none; } }
+  .btn.on { background: var(--grad-soft); border-color: var(--accent); }
+  /* one system per line, each a horizontal row like Recently played */
+  .groups { display: grid; gap: 1.4rem; }
+  .sysgroup { min-width: 0; width: 100%; }
+  .sysgroup h2 { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 0 0.2rem; font-size: 1.1rem; }
+  .sysgroup h2 .n { font-size: 0.85rem; font-weight: 500; color: var(--muted); }
+  .warn { margin-bottom: 1.5rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+</style>

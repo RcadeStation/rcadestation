@@ -1,0 +1,174 @@
+<script>
+  import { onMount } from "svelte";
+  import { app, route, navigate, match, refreshStatus, loadSystems, applyTheme } from "./lib/state.svelte.js";
+  import { startGamepadNav, autoFocus } from "./lib/gamepad.js";
+  import Sidebar from "./components/Sidebar.svelte";
+  import TopNav from "./components/TopNav.svelte";
+  import GameSheet from "./components/GameSheet.svelte";
+  import PlayerHost from "./components/PlayerHost.svelte";
+  import Toast from "./components/Toast.svelte";
+  import PadHints from "./components/PadHints.svelte";
+  import UserList from "./components/UserList.svelte";
+  import InviteCards from "./components/InviteCards.svelte";
+  import TvShell from "./components/TvShell.svelte";
+  import Icon from "./components/Icon.svelte";
+  import Home from "./views/Home.svelte";
+  import Library from "./views/Library.svelte";
+  import Search from "./views/Search.svelte";
+  import Settings from "./views/Settings.svelte";
+  import Setup from "./views/Setup.svelte";
+  import Login from "./views/Login.svelte";
+  import Help from "./views/Help.svelte";
+  import Multiplayer from "./views/Multiplayer.svelte";
+  import Lobby from "./views/Lobby.svelte";
+  import { connectLobby } from "./lib/lobby.svelte.js";
+
+  onMount(async () => {
+    applyTheme();
+    const s = await refreshStatus();
+    gate(s);
+    if (app.user) { loadSystems().catch(() => {}); connectLobby(); }
+    startGamepadNav({
+      isSuspended: () => app.playing !== null,
+      onConnectedCount: (n) => (app.gamepads = n),
+      onPadStyle: (st) => (app.padStyle = st),
+    });
+    window.addEventListener("rcade:back", onBack);
+    window.addEventListener("rcade:x", () => !app.sheet && navigate("/search"));
+    window.addEventListener("rcade:tab", onTab);
+    setTimeout(() => autoFocus(document.querySelector("main")), 300);
+  });
+
+  function gate(s) {
+    if (s.needs_admin || (s.user?.is_admin && !s.setup_complete)) return navigate("/setup", { replace: true });
+    if (!s.user) return navigate("/login", { replace: true });
+    if (["/setup", "/login"].includes(route.path)) navigate("/", { replace: true });
+  }
+
+  // B steps focus outward: game grid -> this system in the sidebar -> the
+  // first system at the top of the sidebar (and stays there).
+  function onBack() {
+    if (app.playing !== null) return;
+    if (app.sheet !== null) {
+      app.sheet = null;
+      return;
+    }
+    if (app.prefs.ui.tvMode) {
+      if (route.path !== "/") navigate("/");
+      return;
+    }
+    const first = document.querySelector("aside .systems a");
+    const el = document.activeElement;
+    const toFirst = () => {
+      if (!first) return document.querySelector(".topnav .links a[href='/']")?.focus();
+      first.focus();
+      first.closest("aside")?.scrollTo?.({ top: 0 });
+      first.scrollIntoView({ block: "nearest" });
+    };
+    const inSidebar = el && el.closest?.("aside");
+    if (!inSidebar && !el?.closest?.(".topnav")) {
+      const current = document.querySelector("aside a.on");
+      if (current && current !== el) {
+        current.focus();
+        current.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
+    toFirst();
+  }
+
+  // LB/RB: previous/next system
+  function onTab(e) {
+    if (app.sheet !== null || !app.systems.length) return;
+    const m = match("/system/:id");
+    const ids = app.systems.filter((s) => !s.experimental).map((s) => s.id);
+    let i = m ? ids.indexOf(m.id) : -1;
+    if (i < 0 && e.detail < 0) i = 0;
+    i = (i + e.detail + ids.length) % ids.length;
+    navigate(`/system/${ids[i]}`);
+    setTimeout(() => autoFocus(document.querySelector("main")), 250);
+  }
+
+  let page = $derived.by(() => {
+    const p = route.path;
+    let m;
+    if (p === "/setup") return { c: Setup, bare: true };
+    if (p === "/login") return { c: Login, bare: true };
+    if (p === "/") return { c: Home };
+    if (p === "/favorites") return { c: Library, props: { favorites: true } };
+    if (p === "/search") return { c: Search };
+    if (p === "/help") return { c: Help };
+    if (p === "/multiplayer") return { c: Multiplayer };
+    m = match("/multiplayer/:id");
+    if (m) return { c: Lobby, props: { id: m.id }, key: "lobby-" + m.id };
+    m = match("/system/:id");
+    if (m) return { c: Library, props: { systemId: m.id }, key: m.id };
+    m = match("/settings/:tab");
+    if (m || p === "/settings") return { c: Settings, props: { tab: m?.tab || "display" }, key: "settings" };
+    return { c: Home };
+  });
+</script>
+
+{#if !app.ready}
+  <div class="boot"><img src="/logo-full.png" alt="" /><div class="spinner"></div></div>
+{:else if page.bare}
+  <page.c {...page.props || {}} />
+{:else if app.user && app.prefs.ui.tvMode}
+  <!-- TV mode: the crossbar; other pages open over it -->
+  <div inert={app.playing !== null && !app.playing.watch}>
+    <TvShell />
+    {#if route.path !== "/"}
+      <div class="tv-panel">
+        <button class="btn tv-back" onclick={() => navigate("/")}><Icon name="back" /> Back</button>
+        <main>
+          {#key page.key}
+            <page.c {...page.props || {}} />
+          {/key}
+        </main>
+      </div>
+    {/if}
+  </div>
+  {#if app.sheet !== null}
+    <GameSheet id={app.sheet} />
+  {/if}
+{:else if app.user}
+  <div class="shell" class:with-users={app.prefs.ui.showUsers !== false} inert={app.playing !== null && !app.playing.watch}>
+    <TopNav />
+    <Sidebar />
+    <main>
+      {#key page.key}
+        <page.c {...page.props || {}} />
+      {/key}
+    </main>
+    {#if app.prefs.ui.showUsers !== false}<div class="userscol"><UserList /></div>{/if}
+  </div>
+  {#if app.sheet !== null}
+    <GameSheet id={app.sheet} />
+  {/if}
+  {#if app.gamepads && app.playing === null}
+    <PadHints />
+  {/if}
+{/if}
+
+{#if app.playing !== null}
+  <PlayerHost />
+{/if}
+{#if app.user}<InviteCards />{/if}
+<Toast />
+
+<style>
+  .boot { height: 100vh; display: grid; place-items: center; align-content: center; gap: 2rem; }
+  .boot img { height: 210px; margin: -30px 0; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(1.04); opacity: 0.85; } }
+  .shell { display: grid; grid-template-columns: 250px 1fr; grid-template-rows: auto 1fr; min-height: 100vh; --top-h: 78px; }
+  .shell > :global(.topnav) { grid-column: 1 / -1; }
+  .tv-panel { position: fixed; inset: 0; z-index: 50; overflow-y: auto; background: var(--backdrop); }
+  .tv-panel main { max-width: 1500px; margin: 0 auto; }
+  .tv-back { position: sticky; top: 1rem; left: 1rem; margin: 1rem; z-index: 2; }
+  .shell.with-users { grid-template-columns: 250px minmax(0, 1fr) 260px; }
+  @media (max-width: 1250px) { .shell.with-users { grid-template-columns: 250px 1fr; } .userscol { display: none; } }
+  main { min-width: 0; }
+  @media (max-width: 860px) {
+    .shell { grid-template-columns: 1fr; }
+  }
+</style>

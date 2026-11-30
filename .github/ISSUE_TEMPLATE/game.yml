@@ -1,0 +1,31 @@
+name: Game doesn't work
+description: A game won't start, crashes, looks or sounds wrong, or desyncs online
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: "Please don't attach or link to games or BIOS files."
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Super Nintendo
+    validations: { required: true }
+  - type: input
+    id: file
+    attributes:
+      label: Game file name
+      placeholder: "Super Mario World (USA).sfc"
+    validations: { required: true }
+  - type: dropdown
+    id: mode
+    attributes:
+      label: When does it happen?
+      options: [Playing alone, Online multiplayer, Watching someone]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What goes wrong?
+      description: Include the browser, and whether the system shows the ★ Certified badge.
+    validations: { required: true }

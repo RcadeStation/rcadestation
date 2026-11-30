@@ -1,0 +1,43 @@
+# Publishing a GitHub release builds the Docker image and pushes it to the
+# GitHub Container Registry as ghcr.io/<owner>/rcadestation:<tag> and :latest.
+#
+# Before publishing, attach the patched cores to the release as
+# rcade-cores.tar.gz (made with cores/package.sh); the image bakes them in.
+name: release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name (lowercase owner)
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rcadestation" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            CORES_URL=${{ github.event_name == 'release' && format('https://github.com/{0}/releases/download/{1}/rcade-cores.tar.gz', github.repository, github.event.release.tag_name) || '' }}
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:${{ github.event.release.tag_name || 'dev' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later

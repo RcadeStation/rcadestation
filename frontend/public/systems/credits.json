@@ -1,0 +1,230 @@
+{
+ "nes": {
+  "file": "NES-Console-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:NES-Console-Set.png"
+ },
+ "fds": {
+  "file": "Nintendo-Famicom-Disk-System.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Nintendo-Famicom-Disk-System.png"
+ },
+ "snes": {
+  "file": "SNES-Mod1-Console-Set.jpg",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:SNES-Mod1-Console-Set.jpg"
+ },
+ "n64": {
+  "file": "N64-Console-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:N64-Console-Set.png"
+ },
+ "gb": {
+  "file": "Game-Boy-FL.png",
+  "author": "Transfrom JPEG version and remove white background. Original by Evan-Amos.",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Game-Boy-FL.png"
+ },
+ "gbc": {
+  "file": "Game-Boy-Color-Purple.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Game-Boy-Color-Purple.png"
+ },
+ "gba": {
+  "file": "Nintendo-Game-Boy-Advance-Purple-FL.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-Purple-FL.png"
+ },
+ "nds": {
+  "file": "Nintendo-DS-Fat-Blue.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Nintendo-DS-Fat-Blue.png"
+ },
+ "vb": {
+  "file": "Virtual-Boy-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Virtual-Boy-Set.png"
+ },
+ "sg1000": {
+  "file": "Sega-SG-1000-Console-Set.jpg",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Sega-SG-1000-Console-Set.jpg"
+ },
+ "sms": {
+  "file": "Sega-Master-System-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Sega-Master-System-Set.png"
+ },
+ "md": {
+  "file": "Sega-Genesis-Mk2-6button.png",
+  "author": "Original by Evan-AmosDerivative version by ReneeWrites",
+  "license": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Sega-Genesis-Mk2-6button.png"
+ },
+ "gg": {
+  "file": "Game-Gear-Handheld.jpg",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Game-Gear-Handheld.jpg"
+ },
+ "segacd": {
+  "file": "Sega-CD-Model2-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Sega-CD-Model2-Set.png"
+ },
+ "32x": {
+  "file": "Sega-Genesis-Model2-32X.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Sega-Genesis-Model2-32X.png"
+ },
+ "saturn": {
+  "file": "Sega-Saturn-Console-Set-Mk1.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Sega-Saturn-Console-Set-Mk1.png"
+ },
+ "psx": {
+  "file": "PSX-Console-wController.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:PSX-Console-wController.png"
+ },
+ "psp": {
+  "file": "Psp-1000.jpg",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Psp-1000.jpg"
+ },
+ "pce": {
+  "file": "TurboGrafx16-Console-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:TurboGrafx16-Console-Set.png"
+ },
+ "pcecd": {
+  "file": "NEC-TurboGrafx-16-CD-FL.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:NEC-TurboGrafx-16-CD-FL.png"
+ },
+ "sgx": {
+  "file": "NEC-PC-Engine-SuperGrafx-Console.jpg",
+  "author": "Evan-Amos",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:NEC-PC-Engine-SuperGrafx-Console.jpg"
+ },
+ "pcfx": {
+  "file": "NEC-PC-FX-FR.jpg",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:NEC-PC-FX-FR.jpg"
+ },
+ "ngp": {
+  "file": "Neo-Geo-Pocket-Anthra-Left.png",
+  "author": "Evan-Amos",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Neo-Geo-Pocket-Anthra-Left.png"
+ },
+ "ngpc": {
+  "file": "Neo-Geo-Pocket-Color-Blue-Left.png",
+  "author": "Evan-Amos",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Neo-Geo-Pocket-Color-Blue-Left.png"
+ },
+ "ws": {
+  "file": "WonderSwan-Black-Left.png",
+  "author": "Evan-Amos",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:WonderSwan-Black-Left.png"
+ },
+ "wsc": {
+  "file": "WonderSwan-Color-Blue-Left.png",
+  "author": "Evan-Amos",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:WonderSwan-Color-Blue-Left.png"
+ },
+ "a2600": {
+  "file": "Atari-2600-Wood-4Sw-Set.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Atari-2600-Wood-4Sw-Set.png"
+ },
+ "a5200": {
+  "file": "Atari-5200-4-Port-wController-L.jpg",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Atari-5200-4-Port-wController-L.jpg"
+ },
+ "a7800": {
+  "file": "Atari-7800-Console-Set.png",
+  "author": "Evan-Amos",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Atari-7800-Console-Set.png"
+ },
+ "lynx": {
+  "file": "Atari-Lynx-I-Handheld.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Atari-Lynx-I-Handheld.png"
+ },
+ "jaguar": {
+  "file": "Atari-Jaguar-Console-Set.png",
+  "author": "Evan-Amos",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Atari-Jaguar-Console-Set.png"
+ },
+ "coleco": {
+  "file": "ColecoVision-wController-L.png",
+  "author": "OliverGalvin",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:ColecoVision-wController-L.png"
+ },
+ "3do": {
+  "file": "3DO-FZ1-Console-Set.png",
+  "author": "Evan-Amos",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:3DO-FZ1-Console-Set.png"
+ },
+ "c64": {
+  "file": "Commodore-64-Computer-FL.png",
+  "author": "Evan-Amos",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Commodore-64-Computer-FL.png"
+ },
+ "vic20": {
+  "file": "Commodore-VIC-20-FL.png",
+  "author": "OliverGalvin",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Commodore-VIC-20-FL.png"
+ },
+ "plus4": {
+  "file": "Commodore Plus-4.jpg",
+  "author": "Jumbo1435",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Commodore_Plus-4.jpg"
+ },
+ "amiga": {
+  "file": "Amiga500 system.jpg",
+  "author": "Bill Bertram",
+  "license": "CC BY-SA 2.5",
+  "source": "https://commons.wikimedia.org/wiki/File:Amiga500_system.jpg"
+ },
+ "arcade": {
+  "file": "FunspotMuseum3.JPG",
+  "author": "Found5dollar",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:FunspotMuseum3.JPG"
+ }
+}

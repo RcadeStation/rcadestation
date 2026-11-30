@@ -1,0 +1,199 @@
+<script>
+  // Guest side of a multiplayer game: shows the host's stream and sends this
+  // player's controller to the host as their port (Player 2, 3 or 4).
+  import { onMount, onDestroy } from "svelte";
+  import { api, media } from "../lib/api.js";
+  import { mergePrefs, playerMapping, KEYBOARD } from "../lib/prefs.js";
+  import { readLabel } from "../lib/padfix.js";
+  import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
+  import { guest } from "./netplay.js";
+  import PadButton from "../components/PadButton.svelte";
+  import Icon from "../components/Icon.svelte";
+  import ChatPopups from "./ChatPopups.svelte";
+  import QuickChat from "./QuickChat.svelte";
+
+  const gameId = Number(location.pathname.split("/")[2]);
+  const qs = new URLSearchParams(location.search);
+  const lobbyId = qs.get("lobby"), hostId = Number(qs.get("host")), slot = Number(qs.get("pslot"));
+
+  let cfg = $state(null);
+  let prefs = null;
+  let state = $state("connecting");
+  let videoEl;
+  let stream = $state(null);
+  let needClick = $state(false);
+  let menu = $state(false);
+  let padStyle = $state("xbox");
+  let volume = $state(1);
+  let conn, raf, keepalive;
+  let stats = $state(null), statsTimer;
+  function toggleStats() {
+    if (stats) { clearInterval(statsTimer); stats = null; return; }
+    stats = {};
+    statsTimer = setInterval(async () => { stats = (await conn?.stats?.()) || {}; }, 1000);
+  }
+  let mapping = {};
+  const keys = new Set();
+  let last = new Map();
+
+  onMount(async () => {
+    try {
+      cfg = await api.get(`/api/games/${gameId}/play`);
+      prefs = mergePrefs(cfg.prefs);
+      document.documentElement.dataset.theme = prefs.ui.theme;
+      document.title = `${cfg.game.title} · Multiplayer`;
+      window.parent.postMessage({ type: "rcade:title", title: `Playing ${cfg.game.title} (${cfg.system.short}) · RcadeStation` }, location.origin);
+      mapping = playerMapping(prefs.input, prefs.systems[cfg.system.id]?.controls, 0);
+      volume = prefs.audio.volume;
+    } catch {}
+    conn = guest({
+      lobbyId, hostId, slot, name: "", ice: cfg?.ice_servers,
+      onStream: (s) => { stream = s; attach(); },
+      onState: (s) => (state = s),
+    });
+    startGamepadNav({ isSuspended: () => !menu, onPadStyle: (st) => (padStyle = st) });
+    window.addEventListener("message", (e) => {
+      if (e.origin === location.origin && e.data?.type === "rcade:exit-request") leaveGame();
+    });
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    loop();
+    keepalive = setInterval(() => sendAll(true), 1000);
+  });
+
+  onDestroy(() => { cancelAnimationFrame(raf); clearInterval(keepalive); conn?.leave(); });
+
+  async function attach() {
+    if (!videoEl || !stream) return;
+    videoEl.srcObject = stream;
+    videoEl.volume = volume;
+    try { await videoEl.play(); needClick = false; }
+    catch { videoEl.muted = true; await videoEl.play().catch(() => {}); needClick = true; }
+  }
+  function unmute() { videoEl.muted = false; videoEl.play(); needClick = false; }
+
+  // ---- input: build RetroPad state from this player's own mapping
+  const KEYNAME = { ArrowUp: "up arrow", ArrowDown: "down arrow", ArrowLeft: "left arrow", ArrowRight: "right arrow", Enter: "enter", Tab: "tab", " ": "space" };
+  const keyName = (e) => KEYNAME[e.key] || e.key.toLowerCase();
+  function onKeyDown(e) {
+    if (e.key === "F2") { e.preventDefault(); toggleStats(); return; }
+    if (e.key === "Escape" || e.key === "F1") { e.preventDefault(); menu = !menu; if (menu) setTimeout(() => focusFirst(document.querySelector(".gmenu")), 30); return; }
+    if (!menu) { keys.add(keyName(e)); if (e.key.startsWith("Arrow") || e.key === " " || e.key === "Tab") e.preventDefault(); }
+  }
+  function onKeyUp(e) { keys.delete(keyName(e)); }
+
+  function current() {
+    const out = new Map();
+    const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+    const p = pads[0];
+    for (let i = 0; i < 24; i++) {
+      let v = 0;
+      const label = mapping[i];
+      if (p && label) {
+        const val = readLabel(p, label);
+        v = i >= 16 ? (label.includes(":") ? (val > 0.1 ? Math.round(val * 0x7fff) : 0) : (val ? 0x7fff : 0)) : (val > 0.5 ? 1 : 0);
+      }
+      if (!v && KEYBOARD[i] && keys.has(KEYBOARD[i])) v = i >= 16 ? 0x7fff : 1;
+      out.set(i, menu ? 0 : v);
+    }
+    return out;
+  }
+
+  function sendAll(force = false) {
+    const cur = current();
+    const diff = [];
+    for (const [i, v] of cur) if (force || last.get(i) !== v) diff.push([i, v]);
+    last = cur;
+    if (diff.length) conn?.sendState(diff);
+  }
+
+  let guideHeld = false;
+  function loop() {
+    raf = requestAnimationFrame(loop);
+    const p = Array.from(navigator.getGamepads?.() || []).filter(Boolean)[0];
+    const g = !!(p && (p.buttons[16]?.pressed || (p.buttons[8]?.pressed && p.buttons[9]?.pressed)));
+    if (g && !guideHeld) { menu = !menu; if (menu) setTimeout(() => focusFirst(document.querySelector(".gmenu")), 30); }
+    guideHeld = g;
+    sendAll();
+  }
+
+  function leaveGame() {
+    conn?.leave();
+    window.parent.postMessage({ type: "rcade:exit" }, location.origin);
+  }
+  function setVol(v) { volume = v; if (videoEl) videoEl.volume = v; }
+</script>
+
+<div class="stage">
+  <video bind:this={videoEl} playsinline autoplay class:on={!!stream}></video>
+
+  {#if state !== "connected" || !stream}
+    <div class="wait" style:--bg={cfg?.game.snap ? `url(${media(cfg.game.snap)})` : "none"}>
+      <div class="box">
+        {#if cfg?.game.cover}<img src={media(cfg.game.cover)} alt="" />{/if}
+        <div class="t">{cfg?.game.title || ""}</div>
+        <div class="muted">You're Player {slot + 1}</div>
+        {#if state === "host-left"}
+          <div class="muted">The host left the game.</div>
+          <button class="btn primary" onclick={leaveGame}>Back to lobby</button>
+        {:else}
+          <div class="spinner"></div>
+          <div class="muted small">{state === "failed" ? "Connection failed, retrying…" : "Connecting to the host's game…"}</div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if needClick}
+    <button class="unmute btn primary" onclick={unmute}><Icon name="volume" /> Click for sound</button>
+  {/if}
+
+  <div class="badge">P{slot + 1}</div>
+  {#if stats}
+    <div class="stats">
+      <div>ping <b>{stats.rtt ?? "?"}</b> ms · <b>{stats.fps ?? "?"}</b> fps {stats.w ? `@ ${stats.w}×${stats.h}` : ""}</div>
+      <div>buffer <b>{stats.buffer ?? "?"}</b> ms · dropped <b>{stats.dropped ?? 0}</b></div>
+    </div>
+  {/if}
+  <ChatPopups myId={cfg?.user_id} />
+
+  {#if menu}
+    <div class="menu-wrap">
+      <div class="gmenu card" data-nav-scope>
+        <div class="title">{cfg?.game.title}</div>
+        <div class="muted small">Multiplayer · you're Player {slot + 1}</div>
+        <button class="item" data-autofocus onclick={() => (menu = false)}><Icon name="play" /> Resume</button>
+        <div class="item vol"><Icon name="volume" /> <input type="range" min="0" max="1" step="0.05" value={volume} oninput={(e) => setVol(Number(e.currentTarget.value))} aria-label="Volume" /></div>
+        <button class="item" onclick={toggleStats}><Icon name="bolt" /> Performance stats {stats ? "(on)" : ""}</button>
+        <button class="item exit" onclick={leaveGame}><Icon name="exit" /> Leave game</button>
+        <QuickChat onsend={() => (menu = false)} />
+        <div class="hint muted"><PadButton btn="east" style={padStyle} /> Back · The host controls saving and settings</div>
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .stage { position: fixed; inset: 0; background: #000; display: grid; place-items: center; }
+  /* pinned to the viewport: sized from the screen, never from the video's
+     aspect ratio (which overflowed tall on wide windows and cut off the bottom) */
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; background: #000; }
+  video.on { opacity: 1; }
+  .wait { position: fixed; inset: 0; display: grid; place-items: center;
+    background: linear-gradient(rgba(5,4,18,.85), rgba(5,4,18,.95)), var(--bg); background-size: cover; background-position: center; }
+  .box { display: grid; gap: 0.6rem; justify-items: center; text-align: center; }
+  .box img { width: 150px; border-radius: 12px; box-shadow: 0 25px 60px -10px #000; }
+  .t { font-size: 1.5rem; font-weight: 700; }
+  .small { font-size: 0.85rem; }
+  .unmute { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); }
+  .stats { position: fixed; top: 1rem; left: 1rem; padding: 0.5rem 0.75rem; border-radius: 10px; background: rgba(0,0,0,.7); color: #fff; font: 12px/1.5 ui-monospace, monospace; pointer-events: none; }
+  .badge { position: fixed; top: 1rem; right: 1rem; padding: 0.2rem 0.6rem; border-radius: 8px; background: rgba(0,0,0,.55); color: #fff; font-weight: 800; font-size: 0.8rem; opacity: 0.7; }
+  .menu-wrap { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(4,3,14,.6); backdrop-filter: blur(4px); }
+  .gmenu { width: min(380px, 92vw); display: grid; gap: 0.4rem; background: var(--surface-solid); }
+  .title { font-weight: 700; font-size: 1.15rem; }
+  .item { display: flex; gap: 0.8rem; align-items: center; padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid transparent; background: none; cursor: pointer; color: var(--text); font-size: 1rem; text-align: left; }
+  .item:focus, .item:hover { background: var(--grad-soft); outline: none; }
+  .vol input { flex: 1; accent-color: var(--accent); }
+  .exit { color: var(--danger); }
+  .hint { display: flex; gap: 0.4rem; align-items: center; font-size: 0.78rem; margin-top: 0.4rem; }
+</style>

@@ -1,0 +1,10 @@
+html, body.player { background: #000; overflow: hidden; height: 100%; }
+body.player { background-image: none; }
+/* EmulatorJS chrome we never show */
+.ejs_menu_bar, .ejs_context_menu, .ejs_virtualGamepad_open, .ejs_message { display: none !important; }
+#game .ejs_start_button { display: none !important; }
+#game { background: #000; }
+#game canvas { image-rendering: auto; }
+/* EmulatorJS draws a coloured frame around its container; we don't want it */
+#game, #game .ejs_canvas_parent, #game canvas { border: 0 !important; box-shadow: none !important; outline: none !important; }
+#game :focus, #game :focus-visible, .pad-mode #game :focus { outline: none !important; box-shadow: none !important; }

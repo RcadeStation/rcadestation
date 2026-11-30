@@ -1,0 +1,149 @@
+// Controller compatibility layer.
+//
+// Browsers only guarantee a fixed layout for pads they recognise ("standard"
+// mapping). Others come through raw: the D-pad is often a single "hat" axis
+// whose value encodes 8 directions, and sticks/triggers land on other axes.
+// We wrap navigator.getGamepads() so a hat D-pad also appears as four extra
+// buttons (up, down, left, right) that menus, remapping and the emulator can
+// all use like normal buttons.
+
+const HAT = [ // value the hat axis reports for each direction (Chrome/Firefox on Linux/Windows)
+  [-1.0, ["up"]], [-0.714, ["up", "right"]], [-0.428, ["right"]], [-0.143, ["down", "right"]],
+  [0.143, ["down"]], [0.428, ["down", "left"]], [0.714, ["left"]], [1.0, ["up", "left"]],
+];
+const DIRS = ["up", "down", "left", "right"];
+
+function hatDirs(v) {
+  if (v > 1.1 || v < -1.1) return [];           // neutral is ~1.286
+  for (const [val, dirs] of HAT) if (Math.abs(v - val) < 0.08) return dirs;
+  return [];
+}
+
+const hatAxis = new Map(); // pad index -> axis index used as a hat (once seen at rest)
+
+function detectHat(p) {
+  if (hatAxis.has(p.index)) return hatAxis.get(p.index);
+  // a hat rests at ~1.286, which no stick or trigger ever reports
+  const i = p.axes.findIndex((v) => v > 1.2 && v < 1.4);
+  if (i >= 0) hatAxis.set(p.index, i);
+  return i >= 0 ? i : -1;
+}
+
+/** Index of the first virtual hat button (up), or -1 if this pad has no hat. */
+export function hatBase(p) {
+  if (p && p.__hatBase !== undefined) return p.__hatBase; // already wrapped
+  const h = p && p.mapping !== "standard" ? detectHat(p) : -1;
+  return h >= 0 ? p.buttons.length : -1;
+}
+
+// ---- Xbox-style pads in their raw driver layout (Linux xpad/XInput order):
+// A B X Y LB RB Back Start Guide LS RS, triggers on axes 2/5, D-pad on axes 6/7
+// (or a hat). Face buttons and bumpers line up with the standard layout but
+// Start/Select/Guide/triggers don't, which is why "Start does nothing".
+const XBOX_ID = /xbox|x-box|xinput|045e|2dc8|8bitdo|0e6f|24c6|046d.*c21|gamesir|microsoft/i;
+
+function looksXboxRaw(p) {
+  return p.mapping !== "standard" && XBOX_ID.test(p.id || "") && p.buttons.length >= 11 && p.buttons.length <= 15 && p.axes.length >= 6;
+}
+
+function btn(on, value = on ? 1 : 0) {
+  return { pressed: !!on, touched: !!on, value };
+}
+
+// Each pad's axes as first seen at rest. Raw layouts differ: on some receivers
+// axes 6/7 are a D-pad (rest 0), on others triggers (rest -1), and triggers
+// rest at -1 on some drivers and 0 on others. Reading an axis against its own
+// rest keeps a resting trigger from looking like "up held forever".
+const rest = new Map(); // pad index -> axis values at rest
+function restOf(p) {
+  if (!rest.has(p.index)) rest.set(p.index, Array.from(p.axes || []));
+  return rest.get(p.index);
+}
+
+function standardizeXbox(p) {
+  const b = (i) => p.buttons[i]?.pressed;
+  const ax = p.axes;
+  const r0 = restOf(p);
+  // a trigger: 0 at its rest value, 1 fully pressed (rest -1 -> range 2, rest 0 -> range 1)
+  const trig = (i) => {
+    const v = ax[i];
+    if (v == null) return 0;
+    const r = r0[i] ?? -1;
+    return r < -0.5 ? Math.max(0, (v + 1) / 2) : Math.max(0, v);
+  };
+  const centred = (i) => ax.length > i && Math.abs(r0[i] ?? 0) < 0.3;
+  const h = detectHat(p);
+  const hat = h >= 0 ? hatDirs(ax[h]) : [];
+  const dx = h < 0 && centred(6) ? ax[6] : 0, dy = h < 0 && centred(7) ? ax[7] : 0;
+  const lt = trig(2), rt = trig(5);
+  const buttons = [
+    btn(b(0)), btn(b(1)), btn(b(2)), btn(b(3)), btn(b(4)), btn(b(5)),
+    btn(lt > 0.5, lt), btn(rt > 0.5, rt),
+    btn(b(6)), btn(b(7)), btn(b(9)), btn(b(10)),
+    btn(hat.includes("up") || dy < -0.5), btn(hat.includes("down") || dy > 0.5),
+    btn(hat.includes("left") || dx < -0.5), btn(hat.includes("right") || dx > 0.5),
+    btn(b(8)),
+  ];
+  const axes = [ax[0] || 0, ax[1] || 0, ax[3] || 0, ax[4] || 0];
+  return new Proxy(p, {
+    get(t, k) {
+      if (k === "buttons") return buttons;
+      if (k === "axes") return axes;
+      if (k === "mapping") return "standard";
+      if (k === "__normalized") return true;
+      const v = Reflect.get(t, k);
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+}
+
+function wrap(p) {
+  if (!p || p.mapping === "standard") return p;
+  if (looksXboxRaw(p)) return standardizeXbox(p);
+  const h = detectHat(p);
+  if (h < 0) return p;
+  const dirs = hatDirs(p.axes[h]);
+  const extra = DIRS.map((d) => {
+    const on = dirs.includes(d);
+    return { pressed: on, touched: on, value: on ? 1 : 0 };
+  });
+  return new Proxy(p, {
+    get(t, k) {
+      if (k === "buttons") return [...t.buttons, ...extra];
+      if (k === "__hatBase") return t.buttons.length;
+      const v = Reflect.get(t, k);
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+}
+
+export function installPadFix() {
+  if (!navigator.getGamepads || navigator.__rcadePadFix) return;
+  const orig = navigator.getGamepads.bind(navigator);
+  navigator.getGamepads = () => Array.from(orig() || [], wrap);
+  navigator.__rcadePadFix = true;
+}
+
+const STICKS = ["LEFT_STICK_X", "LEFT_STICK_Y", "RIGHT_STICK_X", "RIGHT_STICK_Y"];
+import { BUTTON_INDEX_LABEL } from "./prefs.js";
+
+/** EmulatorJS label for a button / axis index. */
+export function buttonLabel(i) {
+  return i < 16 ? BUTTON_INDEX_LABEL[i] : `GAMEPAD_${i}`;
+}
+export function axisName(i) {
+  return STICKS[i] || `EXTRA_STICK_${i}`;
+}
+
+/** Current value (0..1) of an EmulatorJS label on a pad. */
+export function readLabel(p, label) {
+  if (!p || !label) return 0;
+  if (label.includes(":")) {
+    const [name, dir] = label.split(":");
+    const ai = STICKS.indexOf(name) >= 0 ? STICKS.indexOf(name) : Number(name.replace("EXTRA_STICK_", ""));
+    const v = (p.axes[ai] || 0) * (dir === "+1" ? 1 : -1);
+    return v > 0 ? Math.min(1, v) : 0;
+  }
+  const bi = BUTTON_INDEX_LABEL.indexOf(label) >= 0 ? BUTTON_INDEX_LABEL.indexOf(label) : Number(label.replace("GAMEPAD_", ""));
+  return p.buttons[bi]?.pressed ? 1 : 0;
+}

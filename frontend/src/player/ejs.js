@@ -1,0 +1,318 @@
+import { registerGbShader } from "./gbShader.js";
+import * as romCache from "./romCache.js";
+// Bridge between RcadeStation and EmulatorJS.
+//
+// EmulatorJS is configured through window.EJS_* globals and then driven
+// through its public objects (EJS_emulator / gameManager). Its own menus and
+// buttons are all hidden: RcadeStation draws the UI. Nothing here can modify
+// game memory; there is no cheat or memory-editing path.
+
+const EJS_DATA = "/ejs/data/";
+
+const HIDDEN_BUTTONS = [
+  "playPause", "play", "pause", "restart", "mute", "unmute", "settings", "fullscreen", "enterFullscreen",
+  "exitFullscreen", "saveState", "loadState", "screenRecord", "gamepad", "cheat", "volume", "volumeSlider",
+  "saveSavFiles", "loadSavFiles", "quickSave", "quickLoad", "screenshot", "cacheManager", "exitEmulation",
+  "netplay", "diskButton", "contextMenu",
+];
+
+/** Extra lines for RetroArch's config: aspect is handled by sizing the canvas,
+ *  so RetroArch always fills it. */
+/** Measure the display's refresh rate (Hz) from animation frames. */
+export function measureRefresh(ms = 600) {
+  // Browsers pause animation frames for hidden or background tabs, so never wait
+  // on them for long: fall back to a standard 60 Hz display.
+  return new Promise((resolve) => {
+    const t = [];
+    let done = false;
+    const finish = (hz) => { if (!done) { done = true; resolve(hz); } };
+    const step = (now) => {
+      if (done) return;
+      t.push(now);
+      if (now - t[0] < ms) requestAnimationFrame(step);
+      else {
+        const d = t.slice(1).map((v, i) => v - t[i]).sort((a, b) => a - b);
+        const mid = d[Math.floor(d.length / 2)] || 16.67;
+        finish(Math.round(1000 / mid));
+      }
+    };
+    requestAnimationFrame(step);
+    setTimeout(() => finish(t.length > 10 ? Math.round(1000 / ((t[t.length - 1] - t[0]) / (t.length - 1))) : 60), ms + 500);
+  });
+}
+
+/** How RetroArch should pace frames on this display. Browsers drive the
+ *  emulator at the monitor's rate, so on 120/180/240 Hz screens we run one
+ *  game frame every 2/3/4 refreshes (smooth scrolling); on refresh rates that
+ *  aren't a multiple of 60 (e.g. 144) we pace by timer instead of vsync. */
+export function pacingFor(hz) {
+  if (!hz || hz < 75) return { swap: 1, vsync: true, hz };
+  const n = Math.round(hz / 60);
+  if (Math.abs(hz / n - 60) <= 3) return { swap: n, vsync: true, hz };
+  return { swap: 1, vsync: false, hz };
+}
+
+// A bigger audio buffer for heavy systems: a slow frame (a busy scene, a disc
+// read) no longer runs the sound dry. Sound only: the emulation is unchanged.
+const AUDIO_LATENCY = { psx: 128, psp: 128 };
+
+function retroarchExtra(video, pacing = { swap: 1, vsync: true }, systemId = "") {
+  return [
+    ...(AUDIO_LATENCY[systemId] ? [`audio_latency = "${AUDIO_LATENCY[systemId]}"`] : []),
+    `video_vsync = "${pacing.vsync ? "true" : "false"}"`,
+    `video_swap_interval = "${pacing.swap}"`,
+    `video_smooth = "${video.smooth ? "true" : "false"}"`,
+    `video_aspect_ratio_auto = "false"`,
+    `aspect_ratio_index = "24"`, // ASPECT_RATIO_FULL: fill the canvas we size ourselves
+    `video_scale_integer = "false"`,
+    `savestate_auto_save = "false"`,
+    `savestate_auto_load = "false"`,
+    `menu_driver = "null"`, // never show RetroArch's own menu, even if a game fails to load
+    `netplay_ping_show = "false"`, // RetroArch netplay is unused (ours is input-sync); hide its stale counter
+  ].join("\n") + "\n" + (window.RCADE_EXTRA_RA_CFG || "");
+}
+
+function patchGameManager(extraCfg) {
+  // Wrap the GameManager class as soon as EmulatorJS defines it, to append our
+  // RetroArch settings to the generated retroarch.cfg.
+  let GM;
+  Object.defineProperty(window, "EJS_GameManager", {
+    configurable: true,
+    get: () => GM,
+    set: (cls) => {
+      GM = cls;
+      // EmulatorJS bug: externalFiles arrive as ArrayBuffers, which its
+      // filesystem writes as empty files. Hand it bytes instead.
+      const origWrite = cls.prototype.writeFile;
+      cls.prototype.writeFile = function (path, data) {
+        return origWrite.call(this, path, data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+      };
+      const orig = cls.prototype.getRetroArchCfg;
+      cls.prototype.getRetroArchCfg = function () {
+        let cfg = orig.call(this);
+        // drop keys we redefine, then append ours
+        const keys = extraCfg.split("\n").map((l) => l.split("=")[0].trim()).filter(Boolean);
+        cfg = cfg.split("\n").filter((l) => !keys.includes(l.split("=")[0].trim())).join("\n");
+        return cfg + "\n" + extraCfg;
+      };
+    },
+  });
+}
+
+function patchMultiDisc() {
+  // Our multi-disc bundles put a playlist (.m3u) first in the zip. EmulatorJS
+  // would otherwise boot the first .chd it sees and lose disc switching, so we
+  // write the disc images ourselves and only report the playlist to it.
+  let Cls;
+  Object.defineProperty(window, "EmulatorJS", {
+    configurable: true,
+    get: () => Cls,
+    set: (cls) => {
+      Cls = cls;
+      // run our hooks for internal events that fire before EJS_ready
+      const origCall = cls.prototype.callEvent;
+      cls.prototype.callEvent = function (event, data) {
+        try { window.__rcadeHooks?.[event]?.(data, this); } catch (e) { console.warn(e); }
+        return origCall.call(this, event, data);
+      };
+      // EmulatorJS bug: its disc menu (multi-disc games) can run before its
+      // settings store exists. Make sure it's there.
+      const origOpt = cls.prototype.menuOptionChanged;
+      cls.prototype.menuOptionChanged = function (option, value) {
+        this.allSettings ||= {};
+        this.settings ||= {};
+        return origOpt.call(this, option, value);
+      };
+      // Game files come from our on-device cache when we have them (see
+      // romCache.js), and are stored after downloading. Extra discs also get a
+      // progress readout, which EmulatorJS doesn't give them.
+      const origDl = cls.prototype.downloadFile;
+      cls.prototype.downloadFile = function (path, progressCB, notWithPath, opts = {}) {
+        if (!(notWithPath && opts.method === "GET" && opts.responseType === "arraybuffer" && romCache.cacheable(path)))
+          return origDl.call(this, path, progressCB, notWithPath, opts);
+        return (async () => {
+          const hit = await romCache.get(path);
+          if (hit) return { data: hit.data, headers: { "content-length": String(hit.size) } };
+          const label = this.localization?.("Download Game Data") || "Downloading";
+          const progress = progressCB || ((pct) => { if (this.textElem) this.textElem.innerText = label + pct; });
+          const res = await origDl.call(this, path, progress, notWithPath, opts);
+          if (res !== -1 && res?.data instanceof ArrayBuffer) romCache.put(path, res.data);
+          return res;
+        })();
+      };
+      // surface EmulatorJS's own start-up errors (download failed, bad file…)
+      const origErr = cls.prototype.startGameError;
+      cls.prototype.startGameError = function (message) {
+        try { window.__rcadeHooks?.error?.(message); } catch {}
+        return origErr.call(this, message);
+      };
+      const orig = cls.prototype.checkCompression;
+      cls.prototype.checkCompression = function (data, msg, cb) {
+        if (typeof cb !== "function") return orig.call(this, data, msg, cb);
+        let m3u = null;
+        const wrapped = (name, fileData) => {
+          if (m3u === null) m3u = /\.m3u$/i.test(name);
+          if (m3u && !/\.m3u$/i.test(name) && !name.endsWith("/") && name !== "!!notCompressedData") {
+            this.gameManager.FS.writeFile(`/${name}`, fileData);
+            return;
+          }
+          cb(name, fileData);
+        };
+        return orig.call(this, data, msg, wrapped);
+      };
+    },
+  });
+}
+
+// EmulatorJS picks a control scheme by looking the core up in its system
+// table, and keeps only the buttons that scheme lists. genesis_plus_gx and
+// picodrive are listed first under Master System, so without this every Sega
+// system got the Master System pad (1, 2, D-pad): no Start, A, X, Y, Z or Mode.
+const CONTROL_SCHEME = { md: "segaMD", segacd: "segaCD", "32x": "sega32x", gg: "segaGG", sms: "segaMS", sg1000: "segaMS" };
+
+export function loadEmulator({ cfg, element, controls, options, volume, color, threads, saveBytes, saveName, hooks = {}, pacing, netplay = false }) {
+  patchGameManager(retroarchExtra(cfg.prefs_video, pacing, cfg.system?.id));
+  patchMultiDisc();
+  romCache.dropOldEjsCache();
+
+  const buttons = Object.fromEntries(HIDDEN_BUTTONS.map((b) => [b, false]));
+
+  Object.assign(window, {
+    EJS_player: element,
+    EJS_core: cfg.core,
+    EJS_controlScheme: CONTROL_SCHEME[cfg.system?.id] || "",
+    EJS_gameUrl: cfg.rom_url,
+    EJS_gameName: cfg.rom_name.replace(/\.[^.]+$/, ""),
+    EJS_gameID: cfg.game.id,
+    EJS_biosUrl: cfg.bios_url || "",
+    // bins of a cue sheet / discs of a playlist, placed next to the main file
+    EJS_externalFiles: cfg.external_files || {},
+    EJS_pathtodata: cfg.ejs_path || EJS_DATA,
+    EJS_startOnLoaded: true,
+    EJS_threads: !!threads,
+    EJS_defaultControls: controls,
+    EJS_defaultOptions: options,
+    EJS_disableLocalStorage: true,
+    EJS_CacheLimit: 0,   // game files are cached by romCache.js instead
+    EJS_Buttons: buttons,
+    EJS_volume: volume,
+    EJS_color: color,
+    EJS_backgroundColor: "#000000",
+    EJS_noAutoFocus: false,
+    EJS_disableAutoLang: false,
+    EJS_language: "en-US",
+    EJS_DEBUG_XX: window.RCADE_DEBUG === true,   // set window.RCADE_DEBUG = true to see RetroArch's log
+  });
+
+  return new Promise((resolve, reject) => {
+    window.__rcadeHooks = {
+      // battery save from the server goes in before the core boots
+      saveDatabaseLoaded: (FS) => {
+        // a sync game: patched cores that read their own clock or files at
+        // boot (arcade clock chips, random seeds, high-score tables) use fixed
+        // values instead, so every player's machine starts out identical
+        if (netplay) try { FS.writeFile("/rcade_netplay", "1"); } catch (e) { console.warn(e); }
+        if (!saveBytes || !saveName) return;
+        try {
+          let cur = "";
+          for (const part of `/data/saves/${saveName}`.split("/").slice(1, -1)) {
+            cur += "/" + part;
+            try { FS.mkdir(cur); } catch {}
+          }
+          FS.writeFile(`/data/saves/${saveName}`, saveBytes);
+        } catch (e) { console.warn("could not pre-load save", e); }
+      },
+      ...hooks,
+    };
+    window.EJS_ready = () => resolve(window.EJS_emulator);
+    const s = document.createElement("script");
+    s.src = (cfg.ejs_path || EJS_DATA) + "loader.js";
+    s.onerror = () => reject(new Error("Could not load the emulator"));
+    document.body.appendChild(s);
+  });
+}
+
+/** Parse EmulatorJS's core option dump: "key|default; v1|v2|v3" per line. */
+export function parseCoreOptions(text) {
+  if (!text) return [];
+  const out = [];
+  for (const line of text.split("\n")) {
+    const [head, vals] = line.split("; ");
+    if (!vals) continue;
+    const [key, def] = head.split("|");
+    const values = vals.split("|").map((v) => v.replace("(Default) ", ""));
+    if (values.length < 2) continue;
+    out.push({ key, def: def ?? values[0], values });
+  }
+  return out;
+}
+
+// Core options never shown or applied: cheat devices, menu-only toggles that
+// just reveal other options, and the settings RetroAchievements forbids in
+// hardcore (rcheevos rc_libretro): hiding SNES layers, clipping or
+// transparency (see-through walls), forcing a region (changes game speed)
+// and Genesis lock-on cartridges (Game Genie, Action Replay).
+// RcadeStation exposes no way to alter game memory.
+export const BLOCKED_OPTION = /(game_?genie|_genie$|cheat|show_adv|advanced_options|show_.*options|^snes9x_layer_|^snes9x_gfx_(clip|transp)$|^snes9x_region$|^fceumm_region$|^genesis_plus_gx(_wide)?_(lock_on|region_detect)$|^fbneo-neogeo-mode$|^fbneo-allow-patched-romsets$)/i;
+
+/** Drop blocked keys from a set of core options (saved prefs, or a host's). */
+export const allowedOptions = (opts) => Object.fromEntries(Object.entries(opts || {}).filter(([k]) => !BLOCKED_OPTION.test(k)));
+
+// Highlights shown first in the in-game menu (if the running core has them).
+export const HIGHLIGHTS = {
+  fceumm_overclocking: "Overclock (removes slowdown)",
+  fceumm_nospritelimit: "No sprite limit (less flicker)",
+  fceumm_palette: "Color palette",
+  nestopia_overclock: "Overclock (removes slowdown)",
+  nestopia_nospritelimit: "No sprite limit (less flicker)",
+  snes9x_overclock_cycles: "CPU overclock (less slowdown)",
+  snes9x_overclock_superfx: "SuperFX overclock",
+  snes9x_reduce_sprite_flicker: "Reduce sprite flicker",
+  snes9x_blargg: "NTSC filter",
+  genesis_plus_gx_overclock: "CPU overclock (less slowdown)",
+  genesis_plus_gx_no_sprite_limit: "No sprite limit (less flicker)",
+  genesis_plus_gx_blargg_ntsc_filter: "NTSC filter",
+  genesis_plus_gx_lcd_filter: "LCD ghosting",
+  picodrive_overclk68k: "68K overclock",
+  picodrive_sprlim: "No sprite limit",
+  pce_nospritelimit: "No sprite limit (less flicker)",
+  pce_ocmultiplier: "CPU overclock",
+  mgba_color_correction: "Color correction",
+  mgba_interframe_blending: "LCD ghosting",
+  gambatte_gb_colorization: "Game Boy colorization",
+  gambatte_gb_internal_palette: "Game Boy palette",
+  gambatte_mix_frames: "LCD ghosting",
+  pcsx_rearmed_psxclock: "CPU clock (higher = less slowdown)",
+  pcsx_rearmed_dithering: "Dithering",
+  pcsx_rearmed_frameskip_type: "Frame skip",
+  "mupen64plus-43screensize": "Internal resolution",
+  "mupen64plus-aspect": "Aspect (widescreen hack)",
+  "mupen64plus-CountPerOp": "CPU speed (CountPerOp, lower = faster)",
+  "mupen64plus-Framerate": "Framerate",
+  "fbneo-cpu-speed-adjust": "CPU overclock",
+  "fbneo-frameskip": "Frame skip",
+  melonds_screen_layout: "Screen layout",
+  melonds_swapscreen_mode: "Swap screens",
+  desmume_screens_layout: "Screen layout",
+  opera_cpu_overclock: "CPU overclock",
+  yabause_frameskip: "Frame skip",
+  ppsspp_internal_resolution: "Internal resolution",
+  ppsspp_frameskip: "Frame skip",
+  handy_rot: "Screen rotation",
+};
+
+export function optionLabel(key) {
+  if (HIGHLIGHTS[key]) return HIGHLIGHTS[key];
+  const k = key.replace(/^[a-z0-9]+(_plus_gx|64plus|_rearmed|_next)?[-_]/i, "");
+  return k.replace(/[_-]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/** Cheap content hash (no WebCrypto: it isn't available over plain http). */
+export function fnv(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16) + ":" + bytes.length;
+}

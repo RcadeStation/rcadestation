@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <!-- RcadeStation's default watch scene (original artwork, GPL-3.0 like the
+       rest of the project): a wood-cabinet CRT on a stand in a dim game room.
+       The screen opening (x 483, y 193, 953 x 698) is transparent; the game
+       plays behind it. A custom scene must keep its opening in the same place. -->
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1430"/>
+      <stop offset="0.7" stop-color="#120d22"/>
+      <stop offset="1" stop-color="#0b0816"/>
+    </linearGradient>
+    <pattern id="stripes" width="48" height="1080" patternUnits="userSpaceOnUse">
+      <rect width="24" height="1080" fill="#ffffff" opacity="0.018"/>
+    </pattern>
+    <radialGradient id="lamp" cx="0.12" cy="0.18" r="0.55">
+      <stop offset="0" stop-color="#ff9f5a" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ff9f5a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#6b8cff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#6b8cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="1" y2="0.15">
+      <stop offset="0" stop-color="#4a2c19"/>
+      <stop offset="0.25" stop-color="#5e3820"/>
+      <stop offset="0.5" stop-color="#4f2f1b"/>
+      <stop offset="0.75" stop-color="#633b22"/>
+      <stop offset="1" stop-color="#42271a"/>
+    </linearGradient>
+    <pattern id="grain" width="1200" height="14" patternUnits="userSpaceOnUse">
+      <path d="M0 4 C200 2 400 7 600 4 S1000 1 1200 5" stroke="#2a170c" stroke-width="1.4" fill="none" opacity="0.35"/>
+      <path d="M0 10 C300 12 500 8 800 11 S1100 13 1200 10" stroke="#7a4a2b" stroke-width="1" fill="none" opacity="0.25"/>
+    </pattern>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2a30"/>
+      <stop offset="1" stop-color="#151418"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bfb7a6"/>
+      <stop offset="1" stop-color="#8f8778"/>
+    </linearGradient>
+    <linearGradient id="stand" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e1d13"/>
+      <stop offset="1" stop-color="#160d08"/>
+    </linearGradient>
+    <!-- glass: dark edges and a soft diagonal reflection, drawn over the game -->
+    <radialGradient id="vignette" cx="0.5" cy="0.5" r="0.72">
+      <stop offset="0.62" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.55"/>
+    </radialGradient>
+    <linearGradient id="glare" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.10"/>
+      <stop offset="0.35" stop-color="#fff" stop-opacity="0.03"/>
+      <stop offset="0.36" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="hole">
+      <rect width="1920" height="1080" fill="#fff"/>
+      <rect x="483" y="193" width="953" height="698" rx="29" ry="28" fill="#000"/>
+    </mask>
+  </defs>
+
+  <g mask="url(#hole)">
+    <!-- room -->
+    <rect width="1920" height="1080" fill="url(#wall)"/>
+    <rect width="1920" height="1080" fill="url(#stripes)"/>
+    <rect width="1920" height="1080" fill="url(#lamp)"/>
+    <rect x="200" y="60" width="1520" height="980" fill="url(#glow)"/>
+
+    <!-- poster frames on the wall, left and right -->
+    <g opacity="0.85">
+      <rect x="96" y="150" width="210" height="290" rx="6" fill="#0d0a18" stroke="#3a2f55" stroke-width="6"/>
+      <rect x="118" y="172" width="166" height="246" fill="#2a1f48"/>
+      <path d="M118 360 L170 300 L210 340 L250 290 L284 330 L284 418 L118 418Z" fill="#ff4d8b" opacity="0.55"/>
+      <circle cx="235" cy="225" r="24" fill="#ffd166" opacity="0.8"/>
+      <rect x="1614" y="190" width="210" height="270" rx="6" fill="#0d0a18" stroke="#3a2f55" stroke-width="6"/>
+      <rect x="1636" y="212" width="166" height="226" fill="#16314a"/>
+      <g fill="#5ce1e6" opacity="0.75">
+        <rect x="1660" y="250" width="22" height="22"/><rect x="1690" y="250" width="22" height="22"/>
+        <rect x="1720" y="280" width="22" height="22"/><rect x="1750" y="250" width="22" height="22"/>
+        <rect x="1690" y="310" width="22" height="22"/><rect x="1720" y="340" width="22" height="22"/>
+      </g>
+      <rect x="1660" y="390" width="118" height="14" rx="3" fill="#5ce1e6" opacity="0.5"/>
+    </g>
+
+    <!-- stand under the TV -->
+    <rect x="300" y="1004" width="1320" height="76" fill="url(#stand)"/>
+    <rect x="300" y="1004" width="1320" height="10" fill="#4a2f1f"/>
+    <!-- a little console and its pad, beside the TV -->
+    <rect x="1578" y="956" width="104" height="48" rx="7" fill="#1d1a22"/>
+    <rect x="1590" y="965" width="62" height="9" rx="3" fill="#3a3544"/>
+    <circle cx="1664" cy="989" r="5" fill="#e8445a"/>
+    <path d="M1580 1004 C1560 1030 1520 1040 1480 1046" stroke="#111" stroke-width="5" fill="none"/>
+
+    <!-- TV cabinet -->
+    <rect x="365" y="92" width="1190" height="918" rx="46" fill="#000" opacity="0.45" transform="translate(10 14)"/>
+    <rect x="365" y="92" width="1190" height="918" rx="46" fill="url(#wood)"/>
+    <rect x="365" y="92" width="1190" height="918" rx="46" fill="url(#grain)"/>
+    <rect x="365" y="92" width="1190" height="918" rx="46" fill="none" stroke="#2a170c" stroke-width="4"/>
+    <!-- bezel -->
+    <rect x="430" y="146" width="1060" height="792" rx="64" fill="url(#bezel)"/>
+    <rect x="452" y="166" width="1015" height="752" rx="52" fill="#0c0b0e"/>
+    <!-- control strip -->
+    <rect x="430" y="952" width="1060" height="44" rx="10" fill="url(#panel)"/>
+    <rect x="448" y="963" width="300" height="22" rx="4" fill="#6f6859"/>
+    <text x="462" y="980" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#e9e3d4" letter-spacing="3">RCADE · COLOR</text>
+    <g fill="#3b372f">
+      <circle cx="1270" cy="974" r="12"/><circle cx="1318" cy="974" r="12"/><circle cx="1366" cy="974" r="12"/>
+    </g>
+    <rect x="1400" y="964" width="70" height="20" rx="4" fill="#3b372f"/>
+    <circle cx="1240" cy="974" r="5" fill="#59f28a"/>
+    <!-- speaker grille -->
+    <g fill="#2a170c" opacity="0.55">
+      <rect x="780" y="962" width="420" height="4" rx="2"/><rect x="780" y="972" width="420" height="4" rx="2"/>
+      <rect x="780" y="982" width="420" height="4" rx="2"/>
+    </g>
+  </g>
+
+  <!-- glass over the game (semi-transparent, so the picture shows through) -->
+  <rect x="483" y="193" width="953" height="698" rx="29" ry="28" fill="url(#vignette)"/>
+  <rect x="483" y="193" width="953" height="698" rx="29" ry="28" fill="url(#glare)"/>
+  <rect x="483" y="193" width="953" height="698" rx="29" ry="28" fill="none" stroke="#000" stroke-opacity="0.6" stroke-width="6"/>
+</svg>

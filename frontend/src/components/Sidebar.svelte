@@ -1,0 +1,66 @@
+<script>
+  // The systems, grouped by maker (the main menu is in TopNav).
+  import { app, route, navigate } from "../lib/state.svelte.js";
+
+  let groups = $derived.by(() => {
+    const g = new Map();
+    for (const s of app.systems.filter((x) => !x.experimental)) {   // experimental ones: search or a direct link
+      if (!g.has(s.maker)) g.set(s.maker, []);
+      g.get(s.maker).push(s);
+    }
+    return [...g.entries()];
+  });
+
+  function go(e, to) {
+    e.preventDefault();
+    navigate(to);
+  }
+  const active = (p) => route.path === p;
+</script>
+
+<aside>
+  <div class="systems">
+    {#each groups as [maker, systems]}
+      <div class="maker">{maker}</div>
+      {#each systems as s}
+        <a href={`/system/${s.id}`} class:on={route.path === `/system/${s.id}`} onclick={(e) => go(e, `/system/${s.id}`)}>
+          <span class="ico" style:--icon={`url(/sys-icons/${s.id}.png)`}></span>
+          <span class="name">{s.name}</span>
+          {#if s.certified}<span class="cert" title="RcadeStation Certified: lag-free multiplayer, watch mode, RetroAchievements-ready"><svg viewBox="0 0 24 24" aria-label="Certified"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" /></svg></span>{/if}
+          <span class="n">{s.games}</span>
+        </a>
+      {/each}
+    {:else}
+      <div class="none muted">No systems yet</div>
+    {/each}
+  </div>
+
+</aside>
+
+<style>
+  aside {
+    position: sticky; top: var(--top-h, 78px); height: calc(100vh - var(--top-h, 78px)); display: flex; flex-direction: column;
+    padding: 0.6rem 0.9rem 1.2rem; border-right: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 70%, transparent); backdrop-filter: blur(20px);
+  }
+  .systems { position: relative; z-index: 1; flex: 1; overflow-y: auto; margin: 0 -0.4rem; padding: 0 0.4rem; }
+  .systems a {
+    display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.75rem; border-radius: 10px; font-size: 0.93rem;
+    color: var(--muted); font-weight: 500; transition: background 0.15s, color 0.15s;
+  }
+  .systems a:hover { background: var(--surface); color: var(--text); }
+  a.on { background: var(--grad-soft); color: var(--text); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .maker { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); opacity: 0.7; padding: 1rem 0.75rem 0.35rem; }
+  .systems .ico { width: 22px; height: 18px; flex: none; background: currentColor; opacity: 0.8;
+    -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+  .systems a.on .ico { opacity: 1; color: var(--sky); }
+  .systems .name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .systems .n { font-size: 0.75rem; opacity: 0.6; }
+  .systems .cert { display: inline-flex; flex: none; margin-left: -0.3rem; }
+  .systems .cert svg { width: 13px; height: 13px; fill: var(--gold, #ffc940); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--gold, #ffc940) 55%, transparent)); }
+  .none { padding: 1rem 0.75rem; font-size: 0.9rem; }
+  @media (max-width: 860px) {
+    aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    .systems { display: none; }
+  }
+</style>
