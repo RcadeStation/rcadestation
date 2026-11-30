@@ -285,6 +285,8 @@ class SettingsIn(BaseModel):
     github_token: str | None = None
     setup_complete: bool | None = None
     ranks: dict | None = None
+    update_check: bool | None = None
+    support_link: bool | None = None       # show "Support RcadeStation" (Ko-fi) links
 
 
 def registration_mode() -> str:
@@ -305,7 +307,8 @@ def get_settings():
             "site_name": db.get_setting("site_name", "RcadeStation"),
             "github_token": "••••••" if db.get_setting("github_token") else "",
             "setup_complete": db.get_setting("setup_complete", False),
-            "ranks": get_ranks()}
+            "ranks": get_ranks(),
+            "support_link": db.get_setting("support_link", True) is not False}
 
 
 @router.put("/settings")
@@ -387,3 +390,41 @@ def delete_user(uid: int, me: dict = Depends(require_admin)):
     db.run("DELETE FROM play_log WHERE user_id=?", (uid,))   # not tied to users by a foreign key
     db.run("DELETE FROM users WHERE id=?", (uid,))
     return users()
+
+
+# ---------------------------------------------------------------- updates
+@router.get("/update")
+def update_status():
+    from . import updates
+    return updates.status()
+
+
+@router.post("/update/check")
+def update_check_now():
+    from . import updates
+    updates.check(force=True)
+    return updates.status()
+
+
+class DismissIn(BaseModel):
+    version: str
+
+
+@router.post("/update/dismiss")
+def update_dismiss(body: DismissIn):
+    """"Later": hide this version's notice (a newer one shows again)."""
+    db.set_setting("update_dismissed", body.version)
+    from . import updates
+    return updates.status()
+
+
+@router.post("/update/install")
+def update_install():
+    from . import updates
+    st = updates.status()
+    if not st["available"]:
+        raise HTTPException(400, "Already up to date")
+    r = updates.install()
+    if r is None:
+        raise HTTPException(503, "The updater helper isn't running. Update with: docker compose pull && docker compose up -d")
+    return {**updates.status(), "started": r}

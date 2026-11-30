@@ -1,4 +1,5 @@
 <script>
+  import { SUPPORT_URL } from "../lib/support.js";
   // "How to play": a quick guide for new players. Button icons follow the
   // controller that's plugged in.
   import { app, navigate } from "../lib/state.svelte.js";
@@ -83,10 +84,18 @@
       <li><b>PSP games need a secure (https://) address.</b></li>
     </ul>
   </section>
+  {#if app.status?.support_link !== false}
+    <section class="card support">
+      <h2><Icon name="star" /> Support RcadeStation</h2>
+      <p>RcadeStation is free and open source, made in spare time. If you enjoy it, you can help keep it going.</p>
+      <a class="btn primary" href={SUPPORT_URL} target="_blank" rel="noopener">♥ Support on Ko-fi</a>
+    </section>
+  {/if}
 </div>
 
 <style>
   .help { max-width: 900px; }
+  .support .btn { display: inline-flex; margin-top: 0.8rem; text-decoration: none; }
   h1 { margin: 0.4rem 0 0.4rem; font-size: clamp(1.7rem, 3.5vw, 2.4rem); }
   .lead { margin: 0 0 1.5rem; line-height: 1.5; }
   section { margin-bottom: 1rem; line-height: 1.6; }

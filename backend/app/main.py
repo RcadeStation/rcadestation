@@ -34,6 +34,8 @@ app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", opena
 def resume_scraping():
     """Finish artwork/metadata for games left unscraped by an interrupted run."""
     from . import scanner
+    from . import updates
+    updates.start_background()  # "Update available" for admins
     from .cores import seed_bundled
     copied = seed_bundled()     # patched cores shipped in the image
     if copied:
@@ -68,6 +70,7 @@ def status(request: Request):
         "version": VERSION,
         "site_name": db.get_setting("site_name", "RcadeStation"),
         "ranks": get_ranks(),   # names and colours of the ranks
+        "support_link": db.get_setting("support_link", True) is not False,
         "needs_admin": not has_users,
         "setup_complete": db.get_setting("setup_complete", False),
         "registration_open": registration_mode() != "closed",

@@ -58,6 +58,20 @@ services:
     volumes:
       - ./data:/data                      # database, art, saves, states, BIOS, cores
       # - /path/to/roms:/roms:ro          # optional; SMB shares can be added in the web setup instead
+
+  # optional: one-click updates from the app (see "Updating" below)
+  rcadestation-updater:
+    image: ghcr.io/rcadestation/rcadestation:latest
+    container_name: rcadestation-updater
+    restart: unless-stopped
+    command: ["python", "-m", "app.updater"]
+    environment:
+      - RCADE_TARGET=rcadestation
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data:ro
+    healthcheck:
+      disable: true
 ```
 
 ```sh
@@ -73,6 +87,14 @@ Open `http://<your-server>:8686` and follow the setup wizard:
 5. Scan. Games appear as soon as the scan finishes; artwork keeps loading in the background.
 
 The image includes the RcadeStation-patched cores; they're installed into `data/cores` on first start.
+
+### Updating
+
+When a new version is released, admins see **Update available** in the app with the release notes. **Install update** downloads the new image and restarts RcadeStation on it, keeping everything; the page reloads when it's back (games pause for about a minute). **Later** hides the notice until the next version. Settings → Site has the same controls and a switch for the automatic check.
+
+One-click install needs the small `rcadestation-updater` helper from the compose file above. It has access to Docker, so it publishes no ports, only answers RcadeStation (with a secret kept in the data folder) and can only update the RcadeStation container; if the new version doesn't start, it restores the old one. Prefer to do it yourself? Leave the helper out and run `docker compose pull && docker compose up -d`.
+
+The update check is the only request RcadeStation makes on its own (to `api.github.com`, every few hours); you can turn it off in Settings → Site.
 
 ### Build from source
 
@@ -118,6 +140,10 @@ Link your account in **Settings → RetroAchievements** with your username and W
 - PSP is too slow in browsers for most games.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 - Discord rich presence is planned.
+
+## Support RcadeStation
+
+RcadeStation is free and open source, made in spare time. If you enjoy it, you can help keep it going on **[Ko-fi](https://ko-fi.com/rcadestation)** ♥
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to help, and [SECURITY.md](SECURITY.md) to report a security problem.
 

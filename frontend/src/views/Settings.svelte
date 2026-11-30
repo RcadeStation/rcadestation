@@ -19,7 +19,9 @@
   import BiosPanel from "./admin/BiosPanel.svelte";
   import ScanPanel from "./admin/ScanPanel.svelte";
   import ContributorsPanel from "./admin/ContributorsPanel.svelte";
+  import { SUPPORT_URL } from "../lib/support.js";
   import { rank, DEFAULT_RANKS } from "../lib/ranks.js";
+  import { upd, loadUpdate, checkNow, installUpdate, notesHtml } from "../lib/updates.svelte.js";
 
   let { tab = "display" } = $props();
 
@@ -112,6 +114,7 @@
   function saveIce(patch) {
     return saveSite({ ice: { ...(admin.settings.ice || {}), ...patch } });
   }
+  $effect(() => { if (tab === "site" && app.user?.is_admin) loadUpdate(); });
   let rankEdit = $state(structuredClone(DEFAULT_RANKS));
   $effect(() => { if (admin.settings?.ranks) rankEdit = structuredClone($state.snapshot(admin.settings.ranks)); });
   async function saveRanks() {
@@ -475,6 +478,32 @@
         <div><b>Re-run setup wizard</b></div>
         <button class="btn" onclick={async () => { await saveSite({ setup_complete: false }); navigate("/setup"); }}>Open wizard</button>
       </div>
+      <h3 style="margin-top:2rem">Updates</h3>
+      <div class="opt">
+        <div>
+          <b>RcadeStation {upd.status?.current || app.status?.version}</b>
+          <div class="muted">
+            {#if upd.status?.available}Version {upd.status.latest.version} is available.
+            {:else if upd.status?.latest}You have the newest version.
+            {:else}Not checked yet.{/if}
+            {#if upd.status?.checked_at} Last checked {fmtAgo(upd.status.checked_at)}.{/if}
+            {#if upd.status?.error} <span style="color: var(--warn)">Couldn't reach GitHub: {upd.status.error}</span>{/if}
+          </div>
+        </div>
+        <div class="row" style="gap:0.5rem">
+          <button class="btn" onclick={async () => { try { await checkNow(); toast("Checked for updates"); } catch (e) { toast(e.message, "error"); } }}>Check now</button>
+          {#if upd.status?.available}<button class="btn primary" onclick={installUpdate}>Install {upd.status.latest.version}</button>{/if}
+        </div>
+      </div>
+      {#if upd.status?.available && upd.status.latest.notes}
+        <div class="card relnotes">{@html notesHtml(upd.status.latest.notes)}</div>
+      {/if}
+      <div class="opt">
+        <div><b>Check for updates automatically</b><div class="muted">Every few hours the server asks GitHub for the latest release, and admins get a notice when there's a new one. This is the only outside request RcadeStation makes on its own.</div></div>
+        <span class="toggle"><input type="checkbox" checked={upd.status?.check_enabled ?? true} onchange={async (e) => { await saveSite({ update_check: e.currentTarget.checked }); await loadUpdate(); }} /><span></span></span>
+      </div>
+      <p class="muted small">{upd.status?.updater ? "One-click updates are on (the updater helper is running)." : "One-click updates need the updater helper from the standard docker-compose.yml; without it, update with: docker compose pull && docker compose up -d"}</p>
+
       <h3 style="margin-top:2rem">Ranks</h3>
       <p class="muted">What each rank is called and its colour in the player list. What a rank can do stays the same:
         {rank("contributor").plural.toLowerCase()} upload missing games, {rank("curator").plural.toLowerCase()} also hand out the {rank("contributor").name} rank, admins run the site.</p>
@@ -494,13 +523,20 @@
         <button class="btn primary" onclick={saveRanks}>Save ranks</button>
         <button class="btn" onclick={() => (rankEdit = structuredClone(DEFAULT_RANKS))}>Reset to defaults</button>
       </div>
-      <p class="muted small">RcadeStation {app.status?.version} · open source (GPL-3.0) · emulation by EmulatorJS and libretro cores.</p>
+      <div class="opt">
+        <div><b>Show "Support RcadeStation" links</b><div class="muted">A Ko-fi link on the How to play page and here, for anyone who'd like to support the project's development.</div></div>
+        <span class="toggle"><input type="checkbox" checked={admin.settings.support_link ?? true} onchange={(e) => saveSite({ support_link: e.currentTarget.checked })} /><span></span></span>
+      </div>
+      <p class="muted small">RcadeStation {app.status?.version} · open source (GPL-3.0) · emulation by EmulatorJS and libretro cores{#if app.status?.support_link !== false} · <a href={SUPPORT_URL} target="_blank" rel="noopener">♥ Support on Ko-fi</a>{/if}</p>
     {/if}
   </section>
 </div>
 
 <style>
   .settings { display: grid; grid-template-columns: 220px 1fr; gap: 2rem; align-items: start; }
+  .relnotes { font-size: 0.88rem; line-height: 1.5; max-height: 18rem; overflow-y: auto; margin-bottom: 0.8rem; }
+  .relnotes :global(h4) { margin: 0.5rem 0 0.2rem; }
+  .relnotes :global(ul) { margin: 0.2rem 0; padding-left: 1.2rem; }
   .ranks { display: grid; gap: 0.5rem; max-width: 52rem; }
   .rank-row { display: grid; grid-template-columns: 8.5rem 1fr 1fr 44px 8rem; gap: 0.6rem; align-items: center; }
   .rank-row input[type="color"] { width: 44px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: none; cursor: pointer; }

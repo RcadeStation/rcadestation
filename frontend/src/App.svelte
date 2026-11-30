@@ -7,6 +7,7 @@
   import GameSheet from "./components/GameSheet.svelte";
   import PlayerHost from "./components/PlayerHost.svelte";
   import Toast from "./components/Toast.svelte";
+  import UpdateNotice from "./components/UpdateNotice.svelte";
   import PadHints from "./components/PadHints.svelte";
   import UserList from "./components/UserList.svelte";
   import InviteCards from "./components/InviteCards.svelte";
@@ -155,6 +156,7 @@
 {/if}
 {#if app.user}<InviteCards />{/if}
 <Toast />
+{#if app.user}<UpdateNotice />{/if}
 
 <style>
   .boot { height: 100vh; display: grid; place-items: center; align-content: center; gap: 2rem; }
