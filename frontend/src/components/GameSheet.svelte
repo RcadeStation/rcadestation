@@ -138,7 +138,7 @@
               <div class="bsrc">
                 {#if beat.status === "ok"}
                   {@const srcs = ["ra", "igdb"].map((src) => Object.values(beat.tiles).filter((t) => t.src === src)).filter((l) => l.length)}
-                  <span class="muted">From {#each srcs as l, i}{#if i} · {/if}<a href={l[0].url} target="_blank" rel="noopener">{l[0].src === "ra" ? "RetroAchievements" : "IGDB"}</a>{#if l[0].src === "ra"}{" "}({Math.max(...l.map((t) => t.players || 0)).toLocaleString()} players){/if}{/each}</span>
+                  <span class="muted">From {#each srcs as l, i}{#if i}{" · "}{/if}<a href={l[0].url} target="_blank" rel="noopener">{l[0].src === "ra" ? "RetroAchievements" : "IGDB"}</a>{#if l[0].src === "ra"}{" "}({Math.max(...l.map((t) => t.players || 0)).toLocaleString()} players){/if}{/each}</span>
                 {/if}
                 <a class="btn small" href={beat.hltb_url} target="_blank" rel="noopener"><Icon name="clock" size={14} /> {beat.status === "ok" ? "View on HowLongToBeat" : "How long to beat?"} ↗</a>
               </div>

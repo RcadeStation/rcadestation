@@ -5,7 +5,7 @@
 <p align="center"><b>Your own retro game library, in the browser, with friends.</b><br>
 Self-hosted. Point it at your own game folders (local or on a network share) and play from any browser, with a controller, alone or online with lag-free rollback netplay.</p>
 
-<p align="center"><i>Public beta (0.1.0-beta). Feedback and bug reports welcome.</i></p>
+<p align="center"><i>Public beta (0.2.0-beta). Feedback and bug reports welcome.</i></p>
 
 <p align="center"><img src="docs/screenshots/home.webp" width="900" alt="The home page: a daily pick with why it was chosen, live rooms and discovery shelves"></p>
 
@@ -13,18 +13,25 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 
 - **Lag-free online multiplayer.** Every player runs the game on their own machine; inputs are exchanged and late ones are fixed with *rollback*, so playing together feels like playing alone. Systems marked ★ are **RcadeStation Certified**: their cores are patched and tested so both machines stay frame-for-frame identical.
 - **Watch anyone's game.** Spectate from the player list on a CRT in a little game room, and chat with the player while they play.
-- **TV mode.** A couch-friendly crossbar interface, driven entirely by a controller: categories by maker, search with an on-screen keyboard, triggers jump letter to letter.
+- **TV mode (beta).** A couch-friendly crossbar interface, driven entirely by a controller: categories by maker, search with an on-screen keyboard, triggers jump letter to letter.
+- **CRT and LCD looks.** TV and monitor consoles start on **CRT – Easymode**; **CRT – Hyllian** (a one-pass port of libretro's crt-hyllian with its Sony Wega colour LUT), zFast and others are a click away, per system or for everything. Handhelds get LCD shaders, including a Game Boy dot-matrix screen, and can play inside a picture of the console ([handheld borders](#handheld-console-borders)).
+- **How long to beat.** Every game card shows *Main story*, *Main + extra* and *Completionist* times from RetroAchievements' tracked play sessions and IGDB, with a link to HowLongToBeat.
+- **Controls your way.** Remap any console button per system, and give a console button several controller buttons at once (A **and** Y as Genesis B).
 - **Your folders, your names.** Add an SMB share or a mounted folder and tell RcadeStation which folder is which system. Nothing has to be renamed. Box art, screenshots and details come from the open libretro databases: no API keys.
 - **A library you can explore.** A daily pick with a reason it suits you, discovery shelves, favorites by system, Boxes / Icons / Details views, genre bubbles, and for arcade: **Arcade Legends** (Pac-Man, Galaga, Street Fighter II…), series and decades.
 - **Library completeness.** Each system shows how much of its official home-region library you have, and what's missing.
 - **Contributors.** People you trust can add a missing game by uploading their own dump; it's only accepted if it matches No-Intro's checksum for that exact release.
-- **Accounts and ranks.** Per-player saves, save states with screenshots, play time and settings. Admins, curators and contributors, with rank names and colours you choose.
+- **Accounts and ranks.** Per-player saves, save states with screenshots, play time and settings. Admins, curators and contributors, with rank names and colours you choose. The player list groups everyone by rank, and admins change a rank right from a player's card.
 - **Hardcore-safe.** No cheats, no memory editors, no code patching. Built with [RetroAchievements](https://retroachievements.org) hardcore mode in mind.
 
 <table>
 <tr>
 <td><img src="docs/screenshots/watch.webp" alt="Watching a friend's game on a CRT, with chat"></td>
 <td><img src="docs/screenshots/tv-mode.webp" alt="TV mode crossbar"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/crt-hyllian.webp" alt="Castlevania: Bloodlines through the CRT – Hyllian shader"></td>
+<td><img src="docs/screenshots/time-to-beat.webp" alt="A game card with Main story, Main + extra and Completionist times"></td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/arcade-legends.webp" alt="Arcade page with genre, Arcade Legends, series and decade bubbles"></td>
@@ -36,10 +43,9 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 
 | Status | Systems |
 |---|---|
-| ★ **Certified**: lag-free online multiplayer, watch mode | NES, Famicom Disk System, SNES, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System, Genesis / Mega Drive, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, Neo Geo Pocket / Color, Atari 2600, 5200 and 7800, ColecoVision |
+| ★ **Certified**: lag-free online multiplayer, watch mode | NES, Famicom Disk System, SNES, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System, Genesis / Mega Drive, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, Neo Geo Pocket / Color, Atari 2600, 5200 and 7800, ColecoVision |
 | **Arcade** (FinalBurn Neo) | Rollback multiplayer on Capcom CPS-1 / CPS-2 and Konami boards; other boards play online by streaming |
-| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, N64, Nintendo DS, Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga |
-| **Experimental** | PSP: playable, but most games are too slow in a browser. Needs HTTPS. Hidden from menus by default. |
+| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga, PSP (needs HTTPS and a fast PC) |
 
 Some systems need BIOS files dumped from your own hardware. **RcadeStation includes no games or BIOS files and never downloads them.**
 
@@ -134,10 +140,31 @@ Host a room from **Multiplayer**, pick a game and invite people from the player 
 
 Link your account in **Settings → RetroAchievements** with your username and Web API key (retroachievements.org → Settings → Keys). Each game's page then shows its achievement set and your progress, matched by ROM hash (cartridge systems for now). Unlocking achievements in RcadeStation will come once the integration is approved by the RetroAchievements team.
 
+## Time to beat
+
+Game cards show how long a game takes, from official APIs only, each game looked up once and cached:
+
+- **RetroAchievements** (Main story, Completionist): median times from players' tracked sessions. Uses the viewer's linked account, or a site-wide account an admin sets in **Settings → Site** so everyone gets times. A free RetroAchievements account works.
+- **IGDB** (fills Main + extra and gaps, only when its numbers look trustworthy): create a free app at [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) (OAuth redirect `http://localhost`, confidential client) and paste its Client ID and Secret in **Settings → Site**.
+
+Every card also links to HowLongToBeat's search for the game. Without either key, only that link is shown.
+
+## Handheld console borders
+
+Game Boy, Game Boy Color, Game Boy Advance, Game Gear, Neo Geo Pocket Color, WonderSwan / Color, Lynx, Virtual Boy and PSP games can play inside a picture of the console, at a whole-number scale that keeps LCD shaders sharp. The pictures carry the console makers' logos, so **RcadeStation doesn't include them**: put the ones you want in `data/media/overlays/handheld/` and they're used automatically (turn them off per system in the in-game Display menu).
+
+| File | Where it comes from |
+|---|---|
+| `dmg-border-square-4x.png`, `color-border-square-4x.png`, `gba-border-square-4x.png`, `gg-border-square-4x.png`, `ngpc-border-square-4x.png` | libretro [slang-shaders](https://github.com/libretro/slang-shaders), `handheld/console-border/resources/` |
+| `Bandai-WonderSwan-{Horizontal,Vertical}-Bezel-16x9-2560x1440.webp`, `Bandai-WonderSwan-Color-{Horizontal,Vertical}-Bezel-16x9-2560x1440.webp`, `Atari-Lynx-Horizontal-Bezel-16x9-2560x1440.webp`, `Nintendo-Virtual-Boy-Bezel-16x9-2560x1440.webp` | libretro [overlay-borders](https://github.com/libretro/overlay-borders), Nosh01 1440 Plain set, converted to WebP under these names |
+| `psp-border-clean.webp` | slang-shaders' PSP console border (same folder as above), converted to WebP under this name |
+
+Without a picture, the game simply plays full size.
+
 ## Known issues and roadmap
 
-- Certification for Lynx, WonderSwan, 32X (some games), Neo Geo (arcade) and N64 is in progress.
-- PSP is too slow in browsers for most games.
+- Certification for Lynx, WonderSwan, 32X (some games) and Neo Geo (arcade) is in progress.
+- PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 - Discord rich presence is planned.
 
@@ -172,6 +199,8 @@ backend/app/
   api_library.py  browsing, ROM streaming, saves, states, play time
   api_admin.py    setup wizard + admin endpoints
   api_contrib.py  ranks and contributor uploads (verified against No-Intro)
+  beat.py         time to beat (RetroAchievements medians, IGDB via igdb.py)
+  psp.py          PSP disc IDs, to find a game's memory-stick saves
   lobby.py        live connection: presence, lobbies, chat, watch
   cores.py        which systems have RcadeStation-patched (rollback) cores
   arcade_meta.py  arcade genre / series / Arcade Legends from FBNeo's driver list
@@ -185,12 +214,13 @@ frontend/src/
 
 ## Credits and licenses
 
+- **CRT – Hyllian**: a single-pass port of Hyllian's crt-hyllian (libretro, MIT) with its Sony Wega 29FA310 colour LUT. See `frontend/public/shaders/crt-hyllian/README.md`.
 - **Game Boy dot matrix shader**: a single-pass port of Harlequin's "Gameboy Classic Shader" (libretro glsl-shaders, GPL-3+), with its background texture. See `frontend/public/shaders/gameboy/README.md`.
 
 RcadeStation is released under the **GPL-3.0**.
 
 - [EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) (GPL-3.0) and the [libretro](https://github.com/libretro) cores it ships; each core keeps its own license.
-- Patched cores in `cores/` keep their own licenses: FCEUmm, Genesis Plus GX, Beetle PCE/NGP/VB, Gambatte, mGBA, PCSX ReARMed, Stella 2014, ProSystem, a5200 and Gearcoleco are GPL; **FinalBurn Neo and Snes9x are free for non-commercial use only**. RcadeStation's changes to them are listed in `cores/patches/`.
+- Patched cores in `cores/` keep their own licenses: FCEUmm, Genesis Plus GX, Beetle PCE/NGP/VB, Gambatte, mGBA, PCSX ReARMed, Mupen64Plus-Next, PPSSPP, Stella 2014, ProSystem, a5200 and Gearcoleco are GPL; **FinalBurn Neo and Snes9x are free for non-commercial use only**. RcadeStation's changes to them are listed in `cores/patches/`.
 - Arcade genres, series and boards come from FinalBurn Neo's own driver list (`backend/app/fbneo_meta.json`, made by `cores/tools/fbneo_meta.py`).
 - The default watch scene (`frontend/public/overlays/crt-default.svg`) is original artwork, GPL-3.0 like the rest of the project.
 - Artwork from [libretro-thumbnails](https://github.com/libretro-thumbnails), metadata from [libretro-database](https://github.com/libretro/libretro-database).
