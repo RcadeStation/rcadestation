@@ -25,6 +25,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Faster slow cores:** profiling and tuning the cores that struggle in the browser, starting with the heaviest systems.
 - **Automatic quality settings:** measure the device on first play and choose sensible frame skip, shader and resolution settings, with a clear note when a game is too heavy for the device.
 - **Instant loading:** cache cores and BIOS files in the browser, and start fetching a game's core as soon as its card opens.
+- **Stream disc games on demand:** PlayStation, PSP, Sega CD, Saturn, PC Engine CD, PC-FX, 3DO and future disc systems start in seconds instead of downloading the whole disc first. Only the parts of the disc a game reads are fetched (with read-ahead, and compressed CHDs where possible), and recently used parts stay cached for faster repeat loads.
 - **Device speed check:** a built-in test showing what a browser or device supports (graphics acceleration, WebAssembly features, threads).
 
 ### Easier for newcomers
@@ -49,6 +50,10 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Run-ahead:** lower input latency on capable systems, with a latency and frame-time stats overlay.
 - **ROM patches:** apply IPS/BPS patches at load time (fan translations, bug fixes, quality-of-life hacks) without touching the original game file.
 - **Weekly challenge:** a featured game with the same starting point for everyone and a score or time leaderboard.
+
+### More systems
+- **PlayStation 2 (experimental):** a test of the Play! emulator's browser build on a handful of games. If enough run at full speed in Chrome on a fast PC, PS2 arrives as an experimental system that needs HTTPS, using disc streaming for its large games.
+- **Dreamcast**, if a browser core proves fast and stable enough.
 
 ### RcadeStation for Android and Android TV
 - **Android TV / Android app:** asks for your server's address and login, remote- and controller-friendly, using the system's Chrome engine.
