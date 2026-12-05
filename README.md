@@ -170,7 +170,8 @@ Without a picture, the game simply plays full size.
 - Certification for Lynx, WonderSwan, 32X (some games) and Neo Geo (arcade) is in progress.
 - PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
-- Discord rich presence is planned.
+
+See **[ROADMAP.md](ROADMAP.md)** for what's planned: save safety, a full mobile layout, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
 
 ## Support RcadeStation
 
