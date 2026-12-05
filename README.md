@@ -26,11 +26,15 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 
 <table>
 <tr>
-<td><img src="docs/screenshots/watch.webp" alt="Watching a friend's game on a CRT, with chat"></td>
+<td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a CRT in a wood-panelled room, with chat"></td>
 <td><img src="docs/screenshots/tv-mode.webp" alt="TV mode crossbar"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/crt-hyllian.webp" alt="Castlevania: Bloodlines through the CRT – Hyllian shader"></td>
+<td><img src="docs/screenshots/crt-hyllian.webp" alt="Castlevania: Bloodlines title screen through the CRT – Hyllian shader, at 4:3"></td>
+<td><img src="docs/screenshots/gameboy-dmg.webp" alt="Link's Awakening on the Game Boy dot-matrix LCD shader"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/system-page.webp" alt="Super Nintendo page with collection progress, console facts and the player list grouped by rank"></td>
 <td><img src="docs/screenshots/time-to-beat.webp" alt="A game card with Main story, Main + extra and Completionist times"></td>
 </tr>
 <tr>
@@ -222,7 +226,7 @@ RcadeStation is released under the **GPL-3.0**.
 - [EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) (GPL-3.0) and the [libretro](https://github.com/libretro) cores it ships; each core keeps its own license.
 - Patched cores in `cores/` keep their own licenses: FCEUmm, Genesis Plus GX, Beetle PCE/NGP/VB, Gambatte, mGBA, PCSX ReARMed, Mupen64Plus-Next, PPSSPP, Stella 2014, ProSystem, a5200 and Gearcoleco are GPL; **FinalBurn Neo and Snes9x are free for non-commercial use only**. RcadeStation's changes to them are listed in `cores/patches/`.
 - Arcade genres, series and boards come from FinalBurn Neo's own driver list (`backend/app/fbneo_meta.json`, made by `cores/tools/fbneo_meta.py`).
-- The default watch scene (`frontend/public/overlays/crt-default.svg`) is original artwork, GPL-3.0 like the rest of the project.
+- The default watch scene (`frontend/public/overlays/crt-room.webp`) is based on **TreyM**'s "JCPenney Bedroom" photorealistic CRT overlay for RetroArch (classic-crt-collection, also used in libretro's retroarch-assets), with the wall posters and the TV's brand name removed. The fallback scene (`crt-default.svg`) is original artwork, GPL-3.0 like the rest of the project.
 - Artwork from [libretro-thumbnails](https://github.com/libretro-thumbnails), metadata from [libretro-database](https://github.com/libretro/libretro-database).
 - System icons: [retroarch-assets](https://github.com/libretro/retroarch-assets) XMB "monochrome" set by the libretro team (CC BY 4.0).
 - Hardware photos: Wikimedia Commons, mostly by Evan Amos (public domain). Per-image credits are below and in `frontend/public/systems/credits.json`.

@@ -74,8 +74,9 @@
   let tvMode = $derived(!!p.watch && !big);
   // The watch scene: the site's own picture if an admin added one
   // (data/media/overlays/scene.webp, screen opening in the same place as the
-  // default's), else RcadeStation's original CRT scene.
-  const SCENES = ["/media/overlays/scene.webp", "/overlays/crt-default.svg"];
+  // default's), else the CRT room (based on TreyM's "JCPenney Bedroom"
+  // RetroArch overlay), else the drawn CRT scene.
+  const SCENES = ["/media/overlays/scene.webp", "/overlays/crt-room.webp", "/overlays/crt-default.svg"];
   let sceneIdx = $state(0);
   let SCENE = $derived(SCENES[sceneIdx]);
   let sceneOk = $state(true);   // without any scene image, the game fills the frame
