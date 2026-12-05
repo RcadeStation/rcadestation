@@ -330,6 +330,31 @@ function move(dir) {
       }
     }
   }
+  // past the top or bottom of a menu, dialog or side column: wrap around
+  // (up from the first item reaches the last, e.g. "Exit game"). Not in the
+  // main page, where wrapping would jump through the whole library.
+  if (!best && vertical && (root !== document.body || (zone && !zone.matches(".shell > main, .topnav")))) {
+    best = wrapTarget(root, zone, dir, a);
+  }
   if (best) focusEl(best);
   else fire("rcade:edge", dir);
+}
+
+/** The control at the other end of the current column: the lowest when going
+ *  up past the top, the highest when going down past the bottom. Prefers
+ *  controls in line with the current one. */
+function wrapTarget(root, zone, dir, a) {
+  let best = null, bestKey = null;
+  for (const el of root.querySelectorAll(SELECTOR)) {
+    if (el === document.activeElement || !visible(el)) continue;
+    if (zone && zoneOf(el) !== zone) continue;
+    const b = el.getBoundingClientRect();
+    const inLine = Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0;
+    const edge = dir === "up" ? -b.bottom : b.top;           // smaller is further
+    const key = [inLine ? 0 : 1, edge, Math.abs(b.left - a.left)];
+    if (!bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] - 1 || (Math.abs(key[1] - bestKey[1]) <= 1 && key[2] < bestKey[2])))) {
+      best = el; bestKey = key;
+    }
+  }
+  return best;
 }

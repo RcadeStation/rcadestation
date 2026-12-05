@@ -63,6 +63,27 @@ function fnv(bytes) {
   return h >>> 0;
 }
 
+/** Fingerprint of a saved state in the core's memory. Big states (N64: 8 MB)
+ * are hashed a 32-bit word at a time, 4x faster than byte by byte, so the
+ * check once a second doesn't drop a frame. Smaller states keep the byte
+ * hash, so their fingerprints are unchanged. */
+const BIG_STATE = 6 << 20;
+const ZIP_MIN = 2 << 20;        // states this big are sent deflated (see sendState)
+
+/** Deflate or inflate bytes with the browser's own (de)compression streams. */
+async function squeeze(bytes, kind) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new globalThis[kind]("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function stateHash(M, p, n) {
+  if (n < BIG_STATE || p & 3) return fnv(M.HEAPU8.subarray(p, p + n));
+  const w = new Uint32Array(M.HEAPU8.buffer, p, n >> 2);
+  let h = 2166136261;
+  for (let i = 0; i < w.length; i++) h = Math.imul(h ^ w[i], 16777619);
+  for (let i = n & ~3; i < n; i++) h = Math.imul(h ^ M.HEAPU8[p + i], 16777619);
+  return h >>> 0;
+}
+
 // ------------------------------------------------------------------ session
 /**
  * @param o.gm        EmulatorJS game manager (patched core loaded)
@@ -296,7 +317,7 @@ export function syncSession(o) {
     for (; traceNext <= Math.min(minKnown, ran - 2); traceNext++) {
       const p = M._rcade_snapshot_ptr(traceNext + 1);
       if (!p) continue;
-      t.set(traceNext, fnv(M.HEAPU8.subarray(p, p + M._rcade_serialize_size())));
+      t.set(traceNext, stateHash(M, p, M._rcade_serialize_size()));
     }
   }
 
@@ -310,7 +331,7 @@ export function syncSession(o) {
     if (c <= 0 || hashes.has(c) || rollbackTo !== null || c + 1 < ran - SNAPS + 2) return;
     const p = M._rcade_snapshot_ptr(c + 1);
     if (!p) return;
-    const h = fnv(M.HEAPU8.subarray(p, p + M._rcade_serialize_size()));
+    const h = stateHash(M, p, M._rcade_serialize_size());
     hashes.set(c, h);
     for (const k of hashes.keys()) if (k < c - 600) hashes.delete(k);
     if (isHost) compareHashes(c);
@@ -595,13 +616,20 @@ export function syncSession(o) {
       bytes = both;
     }
     const targets = only ? [only] : [...peers.values()].filter((p) => p.ready);
-    for (const p of targets) {
-      p.loaded = false;
-      sendCtl({ t: "state", kind, frame: F, size: bytes.length, stateSize, slots, delay: DELAY, options: o.getOptions?.() || {}, fps }, p);
-      for (let i = 0; i < bytes.length; i += CHUNK) sendCtl(bytes.slice(i, i + CHUNK).buffer, p);
-      // inputs everyone has confirmed since F, so they can replay up to now
-      for (const s of slots) resendInputs(s, F, p);
-    }
+    for (const p of targets) p.loaded = false;
+    const send = (data, z) => {
+      for (const p of targets) {
+        sendCtl({ t: "state", kind, frame: F, size: data.length, z, stateSize, slots, delay: DELAY, options: o.getOptions?.() || {}, fps }, p);
+        for (let i = 0; i < data.length; i += CHUNK) sendCtl(data.slice(i, i + CHUNK).buffer, p);
+        // inputs everyone has confirmed since F, so they can replay up to now
+        for (const s of slots) resendInputs(s, F, p);
+      }
+    };
+    // big states (N64: 8 MB, mostly empty) go compressed: a fraction of the
+    // time on a home upload
+    if (bytes.length >= ZIP_MIN && typeof CompressionStream === "function")
+      squeeze(bytes, "CompressionStream").then((d) => send(d, 1), () => send(bytes, 0));
+    else send(bytes, 0);
     if (kind === "start") phase = "syncing";
     stats.resyncs += kind === "resync" ? 1 : 0;
   }
@@ -610,6 +638,11 @@ export function syncSession(o) {
     const m = incoming; incoming = null;
     const bytes = new Uint8Array(m.size);
     let o2 = 0; for (const part of m.parts) { bytes.set(part, o2); o2 += part.length; }
+    if (m.z) squeeze(bytes, "DecompressionStream").then((b) => loadState(m, b), (e) => console.warn("[sync] state did not unpack", e));
+    else loadState(m, bytes);
+  }
+
+  function loadState(m, bytes) {
     if (m.kind === "start" || !running) {
       o.setOptions?.(m.options || {});
       DELAY = m.delay ?? DELAY;
@@ -733,6 +766,10 @@ export function syncSession(o) {
 
   // ---- go -----------------------------------------------------------------
   M._rcade_step_mode(1);           // freeze until everyone is in
+  // ...after one frame: some cores (N64) start their emulation on the first
+  // frame and can't save or load before it. The frame count is reset when the
+  // game starts, so this frame doesn't count.
+  M._rcade_grant_frames(1);
   track(mySlot);
   for (const s of slots) track(s);
   if (!isHost) knock();

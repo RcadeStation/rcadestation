@@ -36,6 +36,7 @@
         : { id: "mk:" + maker, name: maker, sys: FLAGSHIP[maker] && list.some((x) => x.id === FLAGSHIP[maker]) ? FLAGSHIP[maker] : list[0].id, systems: list });
   });
   let cats = $derived([
+    { id: "exit", name: "Exit TV mode", icon: "exit" },   // first, so leaving is easy to find (◀ from Home)
     { id: "home", name: "Home", icon: "home" },
     { id: "fav", name: "Favorites", icon: "star" },
     { id: "search", name: "Search", icon: "search" },
@@ -43,7 +44,7 @@
     { id: "mp", name: "Multiplayer", icon: "users" },
     { id: "settings", name: "Settings", icon: "settings" },
   ]);
-  let ci = $state(0);                       // selected category
+  let ci = $state(1);                       // selected category (0 = Exit TV mode, 1 = Home)
   let cat = $derived(cats[Math.min(ci, cats.length - 1)]);
   let opened = $state({});                  // maker category id -> system opened in it
   let openSys = $derived(cat?.systems ? cat.systems.find((x) => x.id === opened[cat.id]) : null);
@@ -55,7 +56,7 @@
   const gameItem = (g) => ({ kind: "game", key: "g" + g.id, game: g });
 
   async function loadList(id) {
-    if (!id || lists[id] || id === "mp" || id === "settings" || id === "search" || id.startsWith("mk:")) return;
+    if (!id || lists[id] || id === "exit" || id === "mp" || id === "settings" || id === "search" || id.startsWith("mk:")) return;
     lists[id] = "loading";
     const c = { id };
     try {
@@ -86,15 +87,21 @@
     { kind: "action", key: "mp-open", icon: "users", title: "Host or join a game", sub: "Open the multiplayer lobby", run: () => navigate("/multiplayer") },
   ]);
   let themeName = $derived(THEMES.find((t) => t.id === app.prefs.ui.theme)?.name || "Chrome Sunset");
+  const leaveTv = () => { app.prefs.ui.tvMode = false; savePrefs(); };
+  const exitItems = [
+    { kind: "action", key: "x-leave", icon: "exit", title: "Leave TV mode", sub: "Press A to go back to the desktop layout", run: leaveTv },
+    { kind: "action", key: "x-how", icon: "monitor", title: "Coming back later?", sub: "The TV mode button sits at the top of the desktop layout", run: leaveTv },
+  ];
   let setItems = $derived([
+    { kind: "action", key: "s-classic", icon: "exit", title: "Leave TV mode", sub: "Back to the desktop layout", run: leaveTv },
     { kind: "action", key: "s-theme", icon: "palette", title: `Theme: ${themeName}`, sub: "Press A for the next theme", run: nextTheme },
     { kind: "action", key: "s-search", icon: "search", title: "Search", sub: "Find any game", run: () => navigate("/search") },
     { kind: "action", key: "s-open", icon: "settings", title: "All settings", sub: "Controllers, video, sound, account", run: () => navigate("/settings") },
-    { kind: "action", key: "s-classic", icon: "monitor", title: "Leave TV mode", sub: "Back to the desktop layout", run: () => { app.prefs.ui.tvMode = false; savePrefs(); } },
   ]);
 
   let items = $derived.by(() => {
     if (!cat) return [];
+    if (cat.id === "exit") return exitItems;
     if (cat.id === "mp") return mpItems;
     if (cat.id === "settings") return setItems;
     if (cat.id === "search") return [queryItem, ...results];
@@ -271,6 +278,9 @@
 
   const KEYS = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Enter: "a", PageUp: "lb", PageDown: "rb", Home: "b", f: "y", i: "x", "[": "lt", "]": "rt", "/": "search" };
   let clock = $state("");
+  // every time TV mode opens: say how to get out again (the most asked question)
+  let intro = $state(true);
+  setTimeout(() => (intro = false), 9000);
   onMount(() => {
     setPadOverride(press);
     const onKey = (e) => {
@@ -310,10 +320,19 @@
   <header class="top">
     <Logo height={60} />
     <div class="status">
+      <span class="beta">TV mode · Beta</span>
+      <button class="exit" onclick={leaveTv} title="Back to the desktop layout"><Icon name="exit" size={20} /> Exit TV mode</button>
       <span class="clock">{clock}</span>
       <Avatar avatar={app.user?.avatar} name={app.user?.username} size={34} />
     </div>
   </header>
+
+  {#if intro}
+    <div class="intro" role="status">
+      <b>Welcome to TV mode</b> <span class="beta">Beta</span>
+      <div>To leave, press <kbd>◀</kbd> from Home and pick <b>Exit TV mode</b>, or click <b>Exit TV mode</b> at the top right.</div>
+    </div>
+  {/if}
 
   <!-- the crossbar: the selected category sits at a fixed spot, the rest slide past it -->
   <nav class="bar" aria-label="Categories">
@@ -416,6 +435,7 @@
     {#if openSys}<span><b>B</b> {cat.name} systems</span>{/if}
     {#if game}<span><b>X</b> Details</span><span><b>Y</b> {game.fav ? "Unfavorite" : "Favorite"}</span>{/if}
     <span><b>◀ ▶</b> Categories</span>
+    {#if cat?.id === "home"}<span class="exit-hint"><b>◀</b> Exit TV mode</span>{/if}
     <span><b>LB RB</b> Page</span>
     <span><b>LT RT</b> Letter</span>
     {#if countNow}<span class="count">{(ii + 1).toLocaleString()} / {countNow.toLocaleString()}</span>{/if}
@@ -436,6 +456,18 @@
   .w3 { fill: none; stroke: color-mix(in srgb, var(--sky) 35%, transparent); stroke-width: 1.5; animation: drift 20s ease-in-out infinite alternate; }
   @keyframes drift { from { transform: translateX(-4%) scaleY(0.92); } to { transform: translateX(4%) scaleY(1.08); } }
 
+  .beta { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; padding: 0.2rem 0.5rem; border-radius: 6px; background: var(--accent-2); color: #fff; }
+  .exit { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.45rem 0.9rem; border-radius: 999px; font-weight: 600; font-size: 0.95rem;
+    background: var(--surface); border: 1px solid var(--line); color: var(--text); }
+  .exit:hover, .exit:focus-visible { background: var(--surface-2); border-color: var(--accent); }
+  .intro { position: absolute; top: 12vh; left: 50%; transform: translateX(-50%); z-index: 5; max-width: min(760px, 90vw); padding: 1rem 1.5rem; border-radius: 16px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 20px 60px -20px var(--accent);
+    font-size: 1.1rem; text-align: center; animation: intro 9s ease forwards; pointer-events: none; }
+  .intro div { margin-top: 0.4rem; color: var(--muted); }
+  .intro b { color: var(--text); }
+  .intro kbd { display: inline-grid; place-items: center; min-width: 1.8rem; height: 1.8rem; border-radius: 999px; background: var(--surface-2); color: var(--text); font: inherit; font-size: 0.85rem; }
+  @keyframes intro { 0% { opacity: 0; transform: translate(-50%, -8px); } 6%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
+  .exit-hint { color: var(--text); }
   .top { position: absolute; top: 2.2vh; left: 3vw; right: 3vw; display: flex; justify-content: space-between; align-items: center; z-index: 2; }
   .status { display: flex; gap: 1.2rem; align-items: center; font-size: 1.4rem; font-weight: 600; }
 

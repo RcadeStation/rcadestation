@@ -4,15 +4,26 @@
   let { game, showSystem = false, wide = false } = $props();
   let loaded = $state(false);
   let failed = $state(false);
+  let fill = $state(false);
+  // The box takes the system's typical cover shape (SNES landscape, GB square,
+  // NES portrait). Covers within 8% of it fill the box edge to edge; odd ones
+  // out are shown whole inside it.
+  const TOLERANCE = 0.08;
+  let ar = $derived(app.systems.find((s) => s.id === game.system_id)?.cover_ar || 0.75);
+  function onload(e) {
+    const im = e.currentTarget;
+    if (im.naturalHeight) fill = Math.abs(im.naturalWidth / im.naturalHeight / ar - 1) <= TOLERANCE;
+    loaded = true;
+  }
   const short = (id) => app.systems.find((s) => s.id === id)?.short || id;
   const sysName = (id) => app.systems.find((s) => s.id === id)?.name || id;
 </script>
 
-<button class="card-g" class:wide data-game-id={game.id} onclick={() => (app.sheet = game.id)} title={game.title}>
+<button class="card-g" class:wide style:--ar={ar} data-game-id={game.id} onclick={() => (app.sheet = game.id)} title={game.title}>
   <div class="art">
     {#if game.cover && !failed}
       <img src={media(wide && game.snap ? game.snap : game.cover)} alt="" loading="lazy" decoding="async"
-        class:loaded onload={() => (loaded = true)} onerror={() => (failed = true)} />
+        class:loaded class:fill onload={onload} onerror={() => (failed = true)} />
     {:else}
       <div class="ph">
         <span class="ph-sys display">{short(game.system_id)}</span>
@@ -42,7 +53,7 @@
     width: 100%;
   }
   .art {
-    position: relative; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden;
+    position: relative; aspect-ratio: var(--ar, 0.75); border-radius: 12px; overflow: hidden;
     background: linear-gradient(160deg, var(--surface-2), var(--surface));
     border: 1px solid var(--line);
     display: grid; place-items: center;
@@ -50,7 +61,7 @@
   }
   .wide .art { aspect-ratio: 4 / 3; }
   img { width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 0.3s; padding: 6px; }
-  .wide img { object-fit: cover; padding: 0; }
+  img.fill, .wide img { object-fit: cover; padding: 0; }
   img.loaded { opacity: 1; }
   .card-g:hover, .card-g:focus-visible, :global(.pad-mode) .card-g:focus { transform: translateY(-4px) scale(1.035); }
   .card-g:hover .art { border-color: color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: 0 14px 40px -14px var(--accent-2); }

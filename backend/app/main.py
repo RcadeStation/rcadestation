@@ -26,7 +26,7 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.1.1-beta"
+VERSION = "0.2.0-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
@@ -45,6 +45,10 @@ def resume_scraping():
     # arcade genres/hardware/series from FBNeo's driver list (fills games that predate it)
     from .arcade_meta import backfill
     backfill()
+    # measure cover shapes now so the first library page doesn't wait for it
+    import threading
+    from .api_library import _cover_aspects
+    threading.Thread(target=_cover_aspects, daemon=True).start()
     if db.q1("SELECT 1 FROM games WHERE scraped_at IS NULL LIMIT 1"):
         scanner.run_scrape_only()
 
@@ -235,6 +239,15 @@ app.include_router(lobby_router)
 app.include_router(admin_router)
 app.include_router(library_router)
 app.include_router(contrib_router)
+
+# Site-local extensions: modules in app/local/ (kept out of releases) get setup(app).
+import importlib
+import importlib.util
+import pkgutil
+if importlib.util.find_spec(".local", __package__):
+    _local = importlib.import_module(".local", __package__)
+    for _m in sorted(pkgutil.iter_modules(_local.__path__), key=lambda m: m.name):
+        importlib.import_module(f"{_local.__name__}.{_m.name}").setup(app)
 
 
 # ---------------------------------------------------------------- static

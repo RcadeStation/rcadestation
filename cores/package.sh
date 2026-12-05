@@ -20,7 +20,17 @@ for f in "$SRC"/*-legacy-wasm.data; do
   cp "$SRC/reports/$core.json" "$STAGE/reports/"
   cores="$cores \"$core\","
 done
-printf '{"version": "%s", "cores": [%s]}\n' "$VER" "$(echo "$cores" | sed 's/,$//')" > "$STAGE/manifest.json"
+# threads-only cores built with RcadeStation's fixes but no rollback (PSP:
+# cores/build_ppsspp.sh); their reports say "fixes": "rcade"
+extra=""
+for f in "$SRC"/*-thread-wasm.data; do
+  [ -f "$f" ] || continue
+  core=$(basename "$f" -thread-wasm.data)
+  [ -f "$SRC/reports/$core.json" ] && grep -q '"fixes": *"rcade"' "$SRC/reports/$core.json" || continue
+  cp "$f" "$STAGE/" && cp "$SRC/reports/$core.json" "$STAGE/reports/"
+  extra="$extra \"$core\","
+done
+printf '{"version": "%s", "cores": [%s], "thread_cores": [%s]}\n' "$VER" "$(echo "$cores" | sed 's/,$//')" "$(echo "$extra" | sed 's/,$//')" > "$STAGE/manifest.json"
 tar -C "$STAGE" -czf "$OUT/rcade-cores.tar.gz" .
 ( cd "$OUT" && sha256sum rcade-cores.tar.gz > rcade-cores.tar.gz.sha256 )
 rm -rf "$STAGE"

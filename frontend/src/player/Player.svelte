@@ -1,15 +1,18 @@
 <script>
   import { onMount, onDestroy } from "svelte";
   import { api, media, fmtAgo } from "../lib/api.js";
-  import { SYSTEM_VIDEO_DEFAULTS, SYSTEM_CORE_DEFAULTS } from "../lib/prefs.js";
+  import { SYSTEM_CORE_DEFAULTS, SHELLS, resolveVideo } from "../lib/prefs.js";
   import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, FF_KEYS, FF_SPEEDS } from "../lib/prefs.js";
   import { STYLES, ffKeyName } from "../lib/padstyle.js";
   import RemapGrid from "../components/RemapGrid.svelte";
   import PadButton from "../components/PadButton.svelte";
   import AchievementPopups from "./AchievementPopups.svelte";
   import { host as startHost, tapAudio } from "./netplay.js";
+  import { packName, packSaves } from "./memstick.js";
   import { syncSession } from "./sync.js";
   import { registerGbShader, writeShaderTextures } from "./gbShader.js";
+  import { registerLcdShaders, GRID_SHADERS, LCD_SYSTEMS } from "./lcdShader.js";
+  import { registerCrtHyllian, writeCrtTextures } from "./crtHyllian.js";
   import { watchSession } from "./watch.js";
   import { signalling } from "./netplay.js";
   import ChatPopups from "./ChatPopups.svelte";
@@ -146,6 +149,9 @@
   let discs = $state({ count: 0, current: 0 });
   let busy = $state("");
   let box = $state({ w: 0, h: 0 });
+  let shellMissing = $state([]);     // shell pictures this server doesn't have
+  let portrait = false;      // WonderSwan game held upright
+  let shell = $state(null);   // console shell around a handheld game: {src, x, y, w, h, lcd, hole}
   let vw = $state(innerWidth), vh = $state(innerHeight);
   let sysPrefs = $state({});
   let exiting = false;
@@ -175,14 +181,16 @@
         saveBytes = new Uint8Array(await r.arrayBuffer());
         saveName = decodeURIComponent(r.headers.get("X-Save-Name") || "");
         lastSaveHash = fnv(saveBytes);
+        saveName = carryOverSave(saveName, cfg.core);
       }
+      if (cfg.psp_disc_id) saveName = packName(cfg.psp_disc_id);
 
       if (netLobby) tapAudio(); // send game sound to the other players
       const threads = cfg.threads && window.crossOriginIsolated;
       if (cfg.threads && !threads) throw new Error("This system needs the site to be opened over HTTPS.");
       if (cfg.bios_missing.length) status = `Missing BIOS (${cfg.bios_missing.join(", ")}); trying anyway…`;
 
-      const video = { ...prefs.video, ...(SYSTEM_VIDEO_DEFAULTS[cfg.system.id] || {}), ...pick(sysPrefs, ["shader", "aspect", "smooth", "integer"]) };
+      const video = resolveVideo(prefs.video, cfg.system.id, sysPrefs, ["shader", "aspect", "smooth", "integer"]);
       if (watchMode) video.shader = watchShader;   // spectators see the game through a CRT shader
       cfg.prefs_video = video;
       const options = { ...(SYSTEM_CORE_DEFAULTS[cfg.system.id] || {}), ...allowedOptions(sysPrefs.coreOptions) };
@@ -191,6 +199,8 @@
       hookDownloads();
       watchLoading();
       if (isGB) await registerGbShader();      // Game Boy shaders (their textures are ~300 KB)
+      if (LCD_SYSTEMS.has(cfg.system.id)) registerLcdShaders();   // handheld LCD shaders (small text)
+      await registerCrtHyllian();              // CRT – Hyllian (shader + a 15 KB colour LUT)
       emu = await loadEmulator({
         pacing,
         cfg, element: "#game", controls: buildControls(prefs.input, sysPrefs.controls), options,
@@ -275,10 +285,12 @@
     // apply visual prefs
     const v = cfg.prefs_video;
     if (isGB) writeShaderTextures(gm.FS);
+    writeCrtTextures(gm.FS);
+    if (cfg.system.id === "ws" || cfg.system.id === "wsc") orientWonderSwan(gm);
     if (v.shader && v.shader !== "disabled") emu.enableShader(v.shader);
     layout();
     // server save landed under the wrong name? (first run of a game) fix it up
-    try {
+    if (!cfg.psp_disc_id) try {   // (PSP saves are memory-stick folders: see memstick.js)
       const path = gm.getSaveFilePath();
       const want = path.replace(/^\/data\/saves\//, "");
       if (saveName && want && saveName !== want && cfg.has_save) {
@@ -422,23 +434,70 @@
 
   // ------------------------------------------------------------ layout / aspect
   function layout() {
+    shell = null;
     if (!emu?.gameManager || !started) { box = { w: vw, h: vh }; return; }
+    const S0 = SHELLS[cfg?.system?.id];
+    const S = portrait && S0?.portrait ? S0.portrait : S0;
+    if (S && curVideo.border && !watchMode && !shellMissing.includes(S.src)) { layoutShell(S); return; }
     const v = { ...prefs.video, ...pick(sysPrefs, ["aspect", "integer"]) };
     let ar;
     const gm = emu.gameManager;
-    const coreAr = gm.getVideoDimensions("aspect") || 4 / 3;
+    // a core reporting no aspect (0, e.g. DeSmuME) means its picture's own width/height
+    const dw = gm.getVideoDimensions("width"), dh = gm.getVideoDimensions("height");
+    const coreAr = gm.getVideoDimensions("aspect") || (dw > 0 && dh > 0 ? dw / dh : 4 / 3);
     if (v.aspect === "4:3") ar = 4 / 3;
     else if (v.aspect === "16:9") ar = 16 / 9;
     else if (v.aspect === "full") ar = vw / vh;
     else ar = coreAr;
     let w = vw, h = vw / ar;
     if (h > vh) { h = vh; w = vh * ar; }
-    if (v.integer && v.aspect !== "full") {
+    // LCD-grid shaders need a whole-number scale or the grid beats unevenly
+    if ((v.integer || GRID_SHADERS.includes(curVideo.shader)) && v.aspect !== "full") {
       const bh = gm.getVideoDimensions("height") || 224;
       const n = Math.max(1, Math.floor(h / bh));
       h = bh * n; w = h * ar;
     }
     box = { w: Math.round(w), h: Math.round(h) };
+  }
+
+  /** A battery save made by a system's previous core, renamed to where the
+   *  current core looks for it before the game boots (the core reads it only
+   *  then). DS: melonDS kept a raw "melonDS/<game>.sav"; DeSmuME reads
+   *  "DeSmuME/<game>.dsv", which is the same raw data (it adds its footer the
+   *  next time it writes). */
+  function carryOverSave(name, core) {
+    const m = /^melonDS\/(.+)\.sav$/i.exec(name || "");
+    if (core === "desmume" && m) return `DeSmuME/${m[1]}.dsv`;
+    return name;
+  }
+
+  /** WonderSwan games made to be held upright say so in the cartridge footer
+   *  (flags byte, 4th from the end, bit 0). Turn the picture (and, through
+   *  the core, the controls) to match, unless the player chose a rotation. */
+  function orientWonderSwan(gm) {
+    let vertical = false;
+    try {
+      const rom = gm.FS.readFile(emu.fileName.startsWith("/") ? emu.fileName : "/" + emu.fileName);
+      vertical = (rom[rom.length - 4] & 1) === 1;
+    } catch (e) { console.warn("[wswan] couldn't read the cartridge flags", e); }
+    if (!(sysPrefs.coreOptions || {}).wswan_rotate_display) gm.setVariable("wswan_rotate_display", vertical ? "portrait" : "landscape");
+    portrait = vertical;
+  }
+
+  /** Handheld with its console shell: fit the shell's framing to the window
+   *  and put the game exactly in the shell's screen hole. */
+  function layoutShell(S) {
+    // game rows on screen: a game turned upright (WonderSwan) shows its width as rows
+    const R = S.view, gh = emu.gameManager.getVideoDimensions(portrait ? "width" : "height") || S.screen.h;
+    let k = Math.min(vw / R.w, vh / R.h);
+    // whole-number scale when that costs little (crisp, even grid); else keep the fit
+    const fit = (S.screen.h * k) / gh, n = Math.floor(fit);
+    if (!S.fill && n >= 2 && (S.integer || n / fit > 0.9)) k = (n * gh) / S.screen.h;
+    const x0 = vw / 2 - (R.x + R.w / 2) * k, y0 = vh / 2 - (R.y + R.h / 2) * k;
+    const r = (v) => Math.round(v);
+    box = { w: r(S.screen.w * k), h: r(S.screen.h * k), x: r(x0 + S.screen.x * k), y: r(y0 + S.screen.y * k) };
+    shell = { src: S.src, x: r(x0), y: r(y0), w: r(S.w * k), h: r(S.h * k), lcd: S.lcd[curVideo.shader] || S.lcd["*"],
+      hole: { x: r(x0 + S.hole.x * k), y: r(y0 + S.hole.y * k), w: r(S.hole.w * k), h: r(S.hole.h * k) } };
   }
 
   // ------------------------------------------------------------ menu trigger
@@ -478,6 +537,7 @@
 
   function onKey(e) {
     if (e.key === "F2") { e.preventDefault(); toggleStats(); return; }
+    if (e.key === "F3" && hasShell) { e.preventDefault(); toggleBorder(); return; }
     if (e.key === "Escape" || e.key === "F1") {
       e.preventDefault();
       e.stopPropagation();
@@ -547,7 +607,7 @@
     if ((syncMode && !isLobbyHost) || watchMode) return;
     if (!started || !emu?.gameManager) return;
     try {
-      const data = emu.gameManager.getSaveFile(true);
+      const data = cfg.psp_disc_id ? packSaves(emu.gameManager.FS, cfg.psp_disc_id) : emu.gameManager.getSaveFile(true);
       if (!data || !data.length) return;
       const h = fnv(data);
       if (h === lastSaveHash) return;
@@ -581,7 +641,15 @@
     } finally { busy = ""; }
   }
 
+  /** A state made by a different core (the system's emulator changed since):
+   *  its contents mean nothing to the current one. */
+  const oldCore = (st) => !!st?.core && st.core !== cfg.core;
+
   async function loadState(slot, silent = false) {
+    if (oldCore(slotInfo(slot) || cfg.states?.find((s) => s.slot === slot))) {
+      flash("This save state is from an earlier emulator for this system and can't be loaded. In-game saves carry over.");
+      return;
+    }
     busy = "Loading…";
     try {
       const r = await api.get(`/api/games/${gameId}/states/${slot}`, { raw: true });
@@ -598,6 +666,11 @@
   function saveSysPrefs() {
     prefs.systems[cfg.system.id] = $state.snapshot(sysPrefs);
     api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
+  }
+  /** Console border on/off, from the menu or F3 (saved for the system). */
+  function toggleBorder() {
+    setVideo("border", !curVideo.border);
+    flash(curVideo.border ? "Console border on" : "Console border off · F3 to bring it back");
   }
   function setVideo(key, val) {
     // watching: a shader picked here is for this session only, not your own games
@@ -708,15 +781,26 @@
 
   let highlights = $derived(coreOpts.filter((o) => HIGHLIGHTS[o.key]));
   let others = $derived(coreOpts.filter((o) => !HIGHLIGHTS[o.key]));
-  let curVideo = $derived(prefs ? { ...prefs.video, ...(SYSTEM_VIDEO_DEFAULTS[cfg?.system?.id] || {}), ...pick(sysPrefs, ["shader", "aspect", "smooth", "integer"]), ...(watchMode ? { shader: watchShader } : {}) } : {});
+  let hasShell = $derived(!!SHELLS[cfg?.system?.id] && !watchMode && !shellMissing.includes(SHELLS[cfg?.system?.id]?.src));
+  let curVideo = $derived(prefs ? { ...resolveVideo(prefs.video, cfg?.system?.id, sysPrefs, ["shader", "aspect", "smooth", "integer", "border"]), ...(watchMode ? { shader: watchShader } : {}) } : {});
 </script>
 
 <svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />
 
 <div class="stage">
-  <div class="box" style:width={`${box.w || vw}px`} style:height={`${box.h || vh}px`}>
+  {#if shell}
+    <div class="lcd" aria-hidden="true" style:left={`${shell.hole.x}px`} style:top={`${shell.hole.y}px`}
+      style:width={`${shell.hole.w}px`} style:height={`${shell.hole.h}px`} style:background={shell.lcd}></div>
+  {/if}
+  <div class="box" class:placed={shell} style:width={`${box.w || vw}px`} style:height={`${box.h || vh}px`}
+    style:left={shell ? `${box.x}px` : null} style:top={shell ? `${box.y}px` : null}>
     <div id="game"></div>
   </div>
+  {#if shell}
+    <img class="shell" src={shell.src} alt="" aria-hidden="true" style:left={`${shell.x}px`} style:top={`${shell.y}px`}
+      style:width={`${shell.w}px`} style:height={`${shell.h}px`}
+      onerror={() => { shellMissing.push(shell.src); layout(); }} />
+  {/if}
 
   {#if !started && !error}
     <div class="loading" style:--bg={cfg?.game.snap ? `url(${media(cfg.game.snap)})` : "none"}>
@@ -762,6 +846,7 @@
               <button onclick={() => (panel = "load")} disabled={!states.length}><Icon name="folder" /> Load state</button>
             {/if}
             <button onclick={() => (panel = "display")}><Icon name="monitor" /> Display & shaders</button>
+            {#if hasShell}<button onclick={toggleBorder}><Icon name="monitor" /> Console border <span class="v">{curVideo.border ? "On" : "Off"} · F3</span></button>{/if}
             {#if coreOpts.length && !watchMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
             {#if discs.count > 1 && !watchMode}<button onclick={() => (panel = "disc")}><Icon name="disc" /> Swap disc <span class="v">Disc {discs.current + 1} of {discs.count}</span></button>{/if}
             {#if !syncMode && !watchMode}<button onclick={() => (panel = "ff")}><Icon name="bolt" /> Fast forward <span class="v">{ff ? "On" : "Off"}</span></button>{/if}
@@ -785,7 +870,7 @@
                     <div class="shot">
                       {#if s}<img src={`/api/games/${gameId}/states/${n}/shot?t=${s.created_at}`} alt="" onerror={(e) => (e.currentTarget.style.opacity = 0)} />{/if}
                     </div>
-                    <div class="sl"><b>{n ? `Slot ${n}` : "Auto save"}</b> <span class="muted">{s ? fmtAgo(s.created_at) : "Empty"}</span></div>
+                    <div class="sl"><b>{n ? `Slot ${n}` : "Auto save"}</b> <span class="muted">{s ? (oldCore(s) ? "Earlier emulator: can't load" : fmtAgo(s.created_at)) : "Empty"}</span></div>
                   </button>
                 {/if}
               {/each}
@@ -798,12 +883,18 @@
             <div class="opts">
               <label class="o"><span>Shader</span>
                 <select class="input" value={curVideo.shader} onchange={(e) => setVideo("shader", e.currentTarget.value)}>
-                  {#each SHADERS.filter((s) => !s.gb || isGB) as s}<option value={s.id}>{s.name}</option>{/each}
+                  {#each SHADERS.filter((s) => (!s.gb || isGB) && (!s.systems || s.systems.includes(cfg.system.id))) as s}<option value={s.id}>{s.name}</option>{/each}
                 </select></label>
               <label class="o"><span>Aspect ratio</span>
                 <select class="input" value={curVideo.aspect} onchange={(e) => setVideo("aspect", e.currentTarget.value)}>
                   {#each ASPECTS as a}<option value={a.id}>{a.name}</option>{/each}
                 </select></label>
+              {#if SHELLS[cfg.system.id]}
+                <label class="o"><span>Console border</span>
+                  <select class="input" value={curVideo.border ? "1" : ""} onchange={(e) => setVideo("border", !!e.currentTarget.value)}>
+                    <option value="1">On</option><option value="">Off</option>
+                  </select></label>
+              {/if}
               <label class="o"><span>Integer scaling</span>
                 <select class="input" value={curVideo.integer ? "1" : ""} onchange={(e) => setVideo("integer", !!e.currentTarget.value)}>
                   <option value="">Off</option><option value="1">On</option>
@@ -855,7 +946,7 @@
               <span class="grow"></span>
               <button class="btn small" onclick={resetRemap}>Reset</button>
             </div>
-            <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it. Saved for every {cfg.system.short} game.</p>
+            <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it; + adds a second one. Saved for every {cfg.system.short} game.</p>
             <div class="scroll">
               <RemapGrid compact buttons={buttonsFor(cfg.system.id)} mapping={playerMapping(prefs.input, sysPrefs.controls, remapPlayer)}
                 style={padStyle} onassign={remap} />
@@ -905,6 +996,7 @@
   {/if}
   {#if started && !menu && prefs}
     <!-- tabindex -1 and blur after use: the keyboard keeps going to the game, not the slider -->
+    <div class="hud">
     <div class="volbar" class:shown={volShown} role="group" aria-label="Volume"
       onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
       <button tabindex="-1" onclick={(e) => { toggleMute(); e.currentTarget.blur(); }} aria-label={prefs.audio.volume > 0 ? "Mute" : "Unmute"} title={prefs.audio.volume > 0 ? "Mute" : "Unmute"}>
@@ -914,6 +1006,17 @@
         oninput={(e) => setVolume(Number(e.currentTarget.value))} onpointerup={(e) => e.currentTarget.blur()} onchange={(e) => e.currentTarget.blur()} aria-label="Volume" />
       <span class="pct">{Math.round(prefs.audio.volume * 100)}</span>
     </div>
+    </div>
+    {#if hasShell}
+      <!-- handhelds: console border on/off, bottom right, shown with the volume bar on mouse movement -->
+      <div class="volbar shellbar" class:shown={volShown} role="group" aria-label="Console border"
+        onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
+        <button class="wide" tabindex="-1" onclick={(e) => { toggleBorder(); e.currentTarget.blur(); }} title={curVideo.border ? "Full screen: hide the console (F3)" : "Show the console around the game (F3)"}>
+          <Icon name={curVideo.border ? "expand" : "shrink"} size={20} />
+          <span>{curVideo.border ? "Full screen" : "Console view"}</span>
+        </button>
+      </div>
+    {/if}
   {/if}
   {#if watchMode && started}
     {#if watchStatus?.phase !== "running"}
@@ -935,6 +1038,10 @@
 <style>
   .stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; }
   .box { position: relative; }
+  .box.placed { position: fixed; }
+  /* console shell: drawn over the game (its screen is a hole), clicks pass through */
+  .shell { position: fixed; z-index: 1; pointer-events: none; max-width: none; user-select: none; }
+  .lcd { position: fixed; }
   #game { width: 100%; height: 100%; }
   .loading {
     position: fixed; inset: 0; display: grid; place-items: center; z-index: 5;
@@ -999,10 +1106,14 @@
   .stats .muted { color: #aab; }
   .hosting { position: fixed; top: 1rem; right: 1rem; z-index: 15; display: flex; gap: 0.5rem; align-items: center; padding: 0.25rem 0.7rem;
     border-radius: 99px; background: rgba(0,0,0,.55); color: #fff; font-size: 0.78rem; font-weight: 600; opacity: 0.8; }
-  .volbar { position: fixed; left: 1rem; bottom: 1rem; z-index: 16; display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem 0.35rem 0.4rem;
+  /* bottom-left volume control, shown on mouse movement */
+  .hud { position: fixed; left: 1rem; bottom: 1rem; z-index: 16; display: flex; gap: 0.6rem; pointer-events: none; }
+  .volbar { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem 0.35rem 0.4rem;
     border-radius: 99px; background: rgba(8, 6, 24, 0.72); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px); color: #fff;
     opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.3s, transform 0.3s; }
   .volbar.shown { opacity: 1; transform: none; pointer-events: auto; }
+  .shellbar { position: fixed; right: 1rem; bottom: 1rem; z-index: 16; padding: 0.35rem; }
+  .volbar button.wide { width: auto; height: 34px; padding: 0 0.9rem 0 0.6rem; border-radius: 99px; display: flex; gap: 0.5rem; font-size: 0.85rem; font-weight: 600; }
   .volbar button { all: unset; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
   .volbar button:hover { background: rgba(255,255,255,.12); }
   .volbar input { appearance: none; width: 140px; height: 6px; border-radius: 99px; cursor: pointer;

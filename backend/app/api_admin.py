@@ -287,6 +287,8 @@ class SettingsIn(BaseModel):
     ranks: dict | None = None
     update_check: bool | None = None
     support_link: bool | None = None       # show "Support RcadeStation" (Ko-fi) links
+    igdb: dict | None = None               # {client_id, client_secret}: time to beat (igdb.py)
+    ra_site: dict | None = None            # {username, key}: RetroAchievements times for viewers without their own key (beat.py)
 
 
 def registration_mode() -> str:
@@ -306,6 +308,10 @@ def get_settings():
             "duplicates_hidden": db.q1("SELECT COUNT(*) n FROM games WHERE dup_of IS NOT NULL")["n"],
             "site_name": db.get_setting("site_name", "RcadeStation"),
             "github_token": "••••••" if db.get_setting("github_token") else "",
+            "igdb": {"client_id": (db.get_setting("igdb", {}) or {}).get("client_id", ""),
+                     "client_secret": "••••••" if (db.get_setting("igdb", {}) or {}).get("client_secret") else ""},
+            "ra_site": {"username": (db.get_setting("ra_site", {}) or {}).get("username", ""),
+                        "key": "••••••" if (db.get_setting("ra_site", {}) or {}).get("key") else ""},
             "setup_complete": db.get_setting("setup_complete", False),
             "ranks": get_ranks(),
             "support_link": db.get_setting("support_link", True) is not False}
@@ -326,6 +332,24 @@ def put_settings(body: SettingsIn):
             if str(v.get("turn_pass", "")).startswith("•"):
                 v["turn_pass"] = old.get("turn_pass", "")
             v = {kk: str(v.get(kk, ""))[:2000] for kk in ("stun", "turn_url", "turn_user", "turn_pass")}
+        if k == "igdb":
+            old = db.get_setting("igdb", {}) or {}
+            sec = str(v.get("client_secret", old.get("client_secret", ""))).strip()
+            if sec.startswith("•"):
+                sec = old.get("client_secret", "")
+            v = {"client_id": str(v.get("client_id", old.get("client_id", ""))).strip()[:200], "client_secret": sec[:200]}
+            from . import igdb
+            igdb.reset()
+            if v != old:   # new credentials: look games up again
+                db.run("DELETE FROM beat_times WHERE igdb_id IS NULL")
+        if k == "ra_site":
+            old = db.get_setting("ra_site", {}) or {}
+            key = str(v.get("key", old.get("key", ""))).strip()
+            if key.startswith("•"):
+                key = old.get("key", "")
+            v = {"username": str(v.get("username", old.get("username", ""))).strip()[:100], "key": key[:200]}
+            if v != old:   # games with no times yet: try again with the new key
+                db.run("DELETE FROM ra_progress WHERE ra_id IS NULL")
         if k == "ranks":
             from .ranks import clean
             try:

@@ -1,6 +1,8 @@
 <script>
   import { onMount } from "svelte";
   import { api, fmtAgo } from "../lib/api.js";
+  // site-local admin panels (src/local/, kept out of releases)
+  const localPanels = Object.values(import.meta.glob("../local/*Panel.svelte", { eager: true })).map((m) => m.default);
   import { app, navigate, savePrefs, toast, refreshStatus, loadSystems } from "../lib/state.svelte.js";
   import { THEMES, SHADERS, ASPECTS } from "../lib/prefs.js";
   import Icon from "../components/Icon.svelte";
@@ -195,7 +197,7 @@
         <input type="range" min="120" max="260" step="10" bind:value={p.ui.cardSize} oninput={savePrefs} />
       </div>
       <div class="opt">
-        <div><b>TV mode</b><div class="muted">A crossbar interface for the couch, made for a controller: systems run left to right, games top to bottom.</div></div>
+        <div><b>TV mode</b> <span class="tag-beta">Beta</span><div class="muted">A crossbar interface for the couch, made for a controller: systems run left to right, games top to bottom. To leave it, pick Exit TV mode at the far left of the bar (or the Exit button at the top right).</div></div>
         <label class="toggle"><input type="checkbox" checked={!!p.ui.tvMode} onchange={(e) => { p.ui.tvMode = e.currentTarget.checked; savePrefs(); }} /><span></span></label>
       </div>
       <div class="opt">
@@ -211,9 +213,10 @@
       <h2>Video</h2>
       <p class="muted">Defaults for every game. You can change them per game from the in-game menu.</p>
       <div class="opt">
-        <div><b>Shader</b><div class="muted">CRT scanlines, smoothing, LCD effects.</div></div>
+        <div><b>Shader</b><div class="muted">CRT scanlines, smoothing, LCD effects. Handhelds keep their LCD look.</div></div>
         <select class="input" bind:value={p.video.shader} onchange={savePrefs}>
-          {#each SHADERS as s}<option value={s.id}>{s.name}</option>{/each}
+          <option value="auto">Console default (CRT – Easymode on TV consoles)</option>
+          {#each SHADERS.filter((s) => !s.gb && !s.systems) as s}<option value={s.id}>{s.name}</option>{/each}
         </select>
       </div>
       <div class="opt">
@@ -475,6 +478,26 @@
           value={admin.settings.github_token} onchange={(e) => saveSite({ github_token: e.currentTarget.value })} placeholder="ghp_… (leave empty)" />
       </div>
       <div class="opt">
+        <div><b>Time to beat (IGDB)</b><div class="muted">Shows how long each game takes to beat in its info card. Free: create an application at
+          <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a> (OAuth redirect <span class="mono">http://localhost</span>, category Website Integration, client type Confidential) and paste its Client ID and a new secret here.</div></div>
+        <div class="stack-sm">
+          <input class="input mono" type="text" name="rcade-igdb-id" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" aria-label="IGDB Client ID"
+            value={admin.settings.igdb?.client_id || ""} onchange={(e) => saveSite({ igdb: { ...(admin.settings.igdb || {}), client_id: e.currentTarget.value } })} placeholder="Client ID" />
+          <input class="input mono" type="password" name="rcade-igdb-secret" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-label="IGDB Client Secret"
+            value={admin.settings.igdb?.client_secret || ""} onchange={(e) => saveSite({ igdb: { ...(admin.settings.igdb || {}), client_secret: e.currentTarget.value } })} placeholder="Client Secret" />
+        </div>
+      </div>
+      <div class="opt">
+        <div><b>RetroAchievements for everyone (optional)</b><div class="muted">Time to beat comes first from RetroAchievements. Players who linked their own account use their key; for everyone else, enter an account name and its web API key (retroachievements.org › Settings › Keys).</div></div>
+        <div class="stack-sm">
+          <input class="input" type="text" name="rcade-ra-site-user" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" aria-label="RetroAchievements username"
+            value={admin.settings.ra_site?.username || ""} onchange={(e) => saveSite({ ra_site: { ...(admin.settings.ra_site || {}), username: e.currentTarget.value } })} placeholder="Username" />
+          <input class="input mono" type="password" name="rcade-ra-site-key" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-label="RetroAchievements web API key"
+            value={admin.settings.ra_site?.key || ""} onchange={(e) => saveSite({ ra_site: { ...(admin.settings.ra_site || {}), key: e.currentTarget.value } })} placeholder="Web API key" />
+        </div>
+      </div>
+      {#each localPanels as Panel}<Panel />{/each}
+      <div class="opt">
         <div><b>Re-run setup wizard</b></div>
         <button class="btn" onclick={async () => { await saveSite({ setup_complete: false }); navigate("/setup"); }}>Open wizard</button>
       </div>
@@ -533,6 +556,7 @@
 </div>
 
 <style>
+  .stack-sm { display: flex; flex-direction: column; gap: 0.4rem; min-width: 16rem; }
   .settings { display: grid; grid-template-columns: 220px 1fr; gap: 2rem; align-items: start; }
   .relnotes { font-size: 0.88rem; line-height: 1.5; max-height: 18rem; overflow-y: auto; margin-bottom: 0.8rem; }
   .relnotes :global(h4) { margin: 0.5rem 0 0.2rem; }
@@ -549,6 +573,7 @@
   .tabs button.on { background: var(--grad-soft); color: var(--text); }
   .panel { min-width: 0; max-width: 980px; }
   h2 { margin: 0.4rem 0 1.2rem; font-size: 1.6rem; }
+  .tag-beta { font-size: 0.6rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 0.08rem 0.32rem; border-radius: 4px; background: var(--accent-2); color: #fff; vertical-align: 2px; }
   .opt { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .opt .input { max-width: 300px; }
   .opt .muted { font-size: 0.85rem; margin-top: 0.15rem; }

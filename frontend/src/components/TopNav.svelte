@@ -35,7 +35,7 @@
 
   <div class="right">
     <button class="pill" class:on={app.prefs.ui.tvMode} onclick={() => { app.prefs.ui.tvMode = !app.prefs.ui.tvMode; savePrefs(); }}
-      aria-pressed={!!app.prefs.ui.tvMode} title="A crossbar interface for the couch"><Icon name="monitor" size={20} /> <span>TV mode</span></button>
+      aria-pressed={!!app.prefs.ui.tvMode} title="A crossbar interface for the couch"><Icon name="monitor" size={20} /> <span>TV mode</span><span class="beta">Beta</span></button>
     <a href="/settings/account" class="pill me" class:on={route.path === "/settings/account"} onclick={(e) => go(e, "/settings/account")} title="Profile & account">
       <Avatar avatar={app.user?.avatar} name={app.user?.username} size={28} /> <span>{app.user?.username}</span>
     </a>
@@ -58,6 +58,7 @@
     border-radius: 14px; font-weight: 600; font-size: 1rem; color: var(--muted); border: 1px solid transparent; transition: background 0.15s, color 0.15s, border-color 0.15s;
   }
   .pill:hover { background: var(--surface); color: var(--text); }
+  .beta { font-size: 0.58rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 0.08rem 0.32rem; border-radius: 4px; background: var(--accent-2); color: #fff; margin-left: -0.1rem; }
   .pill.on { color: var(--text); background: var(--grad-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 6px 24px -12px var(--accent); }
   .me { padding-left: 0.5rem; }
   .live { font-size: 0.7rem; font-weight: 700; color: var(--bg); background: var(--ok); padding: 0.12rem 0.45rem; border-radius: 999px; }

@@ -72,10 +72,13 @@ SYSTEMS: list[System] = [
            ["gba", "zip", "7z"], "Nintendo - Game Boy Advance",
            ["game boy advance", "gameboy advance", "gba"],
            [Bios("gba_bios.bin", note="Optional; enables the boot logo")]),
-    System("nds", "Nintendo DS", "NDS", "Nintendo", 2004, "melonds",
+    # DeSmuME, not melonDS: in the browser (no JIT) melonDS needs nearly a
+    # whole frame's time per frame, so any hiccup slows the game and breaks
+    # the sound up; DeSmuME holds 60 fps with room to spare
+    System("nds", "Nintendo DS", "NDS", "Nintendo", 2004, "desmume",
            ["nds", "zip", "7z"], "Nintendo - Nintendo DS",
            ["nintendo ds", "nds"],
-           [Bios("bios7.bin"), Bios("bios9.bin"), Bios("firmware.bin")]),
+           [Bios("bios7.bin", note="Optional"), Bios("bios9.bin", note="Optional"), Bios("firmware.bin", note="Optional")]),
     System("vb", "Virtual Boy", "VB", "Nintendo", 1995, "beetle_vb",
            ["vb", "vboy", "zip"], "Nintendo - Virtual Boy",
            ["virtual boy", "virtualboy"]),
@@ -111,7 +114,7 @@ SYSTEMS: list[System] = [
            disc=True),
     System("psp", "PlayStation Portable", "PSP", "Sony", 2004, "ppsspp",
            ["iso", "cso", "pbp", "chd"], "Sony - PlayStation Portable",
-           ["playstation portable", "psp"], threads=True, experimental=True,
+           ["playstation portable", "psp"], threads=True,
            note="Needs HTTPS (e.g. a Cloudflare tunnel) for multithreading."),
     System("ps2", "PlayStation 2", "PS2", "Sony", 2000, "",
            ["iso", "chd", "cso"], "Sony - PlayStation 2", ["playstation 2", "ps2"],

@@ -107,7 +107,7 @@
         {#each playing as u (u.id)}
           <button class="pill" disabled={!u.playing.watchable || !!app.playing} onclick={() => watchUser(u.id)} title={`${u.name}: ${u.playing.title || ""}`}>
             <Avatar avatar={u.avatar} name={u.name} size={22} />
-            <span class="pill-t">{u.playing.mode === "watch" ? `Watching ${u.playing.watching}` : u.playing.title}</span>
+            <span class="pill-t">{u.playing.mode === "watch" ? `Watching ${u.playing.watching}` : u.playing.title}</span>{#if u.badge}<span class="pill-badge">{u.badge}</span>{/if}
             {#if u.playing.watchable && !app.playing}<span class="pill-go"><Icon name="eye" size={14} /></span>{/if}
           </button>
         {/each}
@@ -178,6 +178,7 @@
 </div>
 
 <style>
+  .pill-badge { font-size: 0.55rem; font-weight: 800; padding: 0.05rem 0.28rem; border-radius: 4px; background: #5865f2; color: #fff; margin-left: 0.3rem; }
   .home { --card-w: 132px; container-type: inline-size; }
 
   /* hero: the art does the talking */

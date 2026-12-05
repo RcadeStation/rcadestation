@@ -35,6 +35,8 @@
     up: "M12 19V5m-7 7 7-7 7 7",
     help: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm-2.5-11.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14m0 3h.01",
     grid: "M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z",
+    expand: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
+    shrink: "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5",
     info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0-10v6m0-9h.01",
   };
   let filled = $derived(name === "play");

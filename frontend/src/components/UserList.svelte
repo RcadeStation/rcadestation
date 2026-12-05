@@ -12,11 +12,22 @@
     const rank = (u) => (u.playing ? 0 : u.lobby ? 1 : u.online ? 2 : 3);
     return [...lobby.users].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   });
-  let online = $derived(users.filter((u) => u.online));
-  let offline = $derived(users.filter((u) => !u.online));
-  // online people grouped by their highest rank, like a Discord member list
+  let online = $derived(users.filter((u) => u.online && !u.group));   // separately grouped rows count in their own section
+  // everyone grouped by their highest rank, like a Discord member list: the
+  // people online first, then the rest of the group dimmed
   const ROLES = ["admin", "curator", "contributor", ""];
-  let groups = $derived(ROLES.map((id) => ({ id, ...rank(id), users: online.filter((u) => (u.role || "") === id) })).filter((g) => g.users.length));
+  let groups = $derived.by(() => {
+    const ranked = ROLES.map((id) => {
+      const all = users.filter((u) => !u.group && (u.role || "") === id);
+      return { id, ...rank(id), on: all.filter((u) => u.online), off: all.filter((u) => !u.online) };
+    });
+    // rows that name their own group (site extensions) get a section of their own, after the ranks
+    const extra = [...new Set(users.filter((u) => u.group).map((u) => u.group))].map((name) => {
+      const all = users.filter((u) => u.group === name);
+      return { id: "x:" + name, plural: name, color: "", on: all.filter((u) => u.online), off: all.filter((u) => !u.online) };
+    });
+    return [...ranked, ...extra].filter((g) => g.on.length || g.off.length);
+  });
 
   function joinLobby(u) {
     if (lobby.current?.id === u.lobby.id) navigate(`/multiplayer/${u.lobby.id}`);
@@ -32,13 +43,13 @@
 
   <div class="list">
     {#each groups as grp (grp.id)}
-    <div class="sep" class:first={grp === groups[0]}><span style:color={grp.color || null}>{grp.plural}</span> · {grp.users.length}</div>
-    {#each grp.users as u (u.id)}
+    <div class="sep" class:first={grp === groups[0]}><span style:color={grp.color || null}>{grp.plural}</span> · {grp.on.length}/{grp.on.length + grp.off.length}</div>
+    {#each grp.on as u (u.id)}
       <div class="u on" class:me={u.id === app.user?.id} class:busy={u.playing || u.lobby}>
         <button class="hit" onclick={() => (open = u)} aria-label={`View ${u.name}'s profile`} title="View profile and game history"></button>
         <div class="av"><Avatar avatar={u.avatar} name={u.name} size={36} /><span class="pip"></span></div>
         <div class="info">
-          <div class="name">{u.name}{#if u.id === app.user?.id} <span class="you">you</span>{/if}</div>
+          <div class="name">{u.name}{#if u.badge} <span class="badge">{u.badge}</span>{/if}{#if u.id === app.user?.id} <span class="you">you</span>{/if}</div>
           {#if u.playing?.mode === "watch"}
             <div class="act"><span class="lbl">Watching</span> {u.playing.watching}{#if u.playing.title} <em>· {u.playing.title}</em>{/if}</div>
           {:else if u.playing}
@@ -51,36 +62,34 @@
           {:else}
             <div class="act muted">Online</div>
           {/if}
-          {#if lobby.current && u.id !== app.user?.id && u.lobby?.id !== lobby.current.id && lobby.current.players.length < lobby.current.max}
-            {#if lobby.invited[u.id]}
-              <span class="join done">✓ Invited</span>
-            {:else}
-              <button class="join invite" onclick={() => send("invite", { user_id: u.id })}>+ Invite to your lobby</button>
+          {#if !u.passive}
+            {#if lobby.current && u.id !== app.user?.id && u.lobby?.id !== lobby.current.id && lobby.current.players.length < lobby.current.max}
+              {#if lobby.invited[u.id]}
+                <span class="join done">✓ Invited</span>
+              {:else}
+                <button class="join invite" onclick={() => send("invite", { user_id: u.id })}>+ Invite to your lobby</button>
+              {/if}
+            {:else if u.lobby && u.id !== app.user?.id && u.lobby.open > 0 && lobby.current?.id !== u.lobby.id}
+              <button class="join" onclick={() => joinLobby(u)}>Join their lobby</button>
             {/if}
-          {:else if u.lobby && u.id !== app.user?.id && u.lobby.open > 0 && lobby.current?.id !== u.lobby.id}
-            <button class="join" onclick={() => joinLobby(u)}>Join their lobby</button>
-          {/if}
-          {#if u.playing?.watchable && u.id !== app.user?.id && !app.playing}
-            <button class="join watch" onclick={() => watchUser(u.id)}>Watch {u.name}'s game</button>
+            {#if u.playing?.watchable && u.id !== app.user?.id && !app.playing}
+              <button class="join watch" onclick={() => watchUser(u.id)}>Watch {u.name}'s game</button>
+            {/if}
           {/if}
         </div>
       </div>
     {/each}
-    {/each}
-
-    {#if offline.length}
-      <div class="sep">Offline · {offline.length}</div>
-      {#each offline as u (u.id)}
-        <div class="u">
-          <button class="hit" onclick={() => (open = u)} aria-label={`View ${u.name}'s profile`} title="View profile and game history"></button>
-          <div class="av"><Avatar avatar={u.avatar} name={u.name} size={30} /></div>
-          <div class="info">
-            <div class="name">{u.name}{#if u.role} <span class="tag" style:color={rank(u.role).color || null}>{rank(u.role).name}</span>{/if}</div>
-            <div class="act muted">{u.last_seen ? `Seen ${fmtAgo(u.last_seen)}` : "Never online"}</div>
-          </div>
+    {#each grp.off as u (u.id)}
+      <div class="u">
+        <button class="hit" onclick={() => (open = u)} aria-label={`View ${u.name}'s profile`} title="View profile and game history"></button>
+        <div class="av"><Avatar avatar={u.avatar} name={u.name} size={30} /></div>
+        <div class="info">
+          <div class="name">{u.name}{#if u.badge} <span class="badge">{u.badge}</span>{/if}</div>
+          <div class="act muted">{u.last_seen ? `Seen ${fmtAgo(u.last_seen)}` : "Never online"}</div>
         </div>
-      {/each}
-    {/if}
+      </div>
+    {/each}
+    {/each}
   </div>
 </aside>
 
@@ -123,6 +132,8 @@
   .join.watch { display: block; color: var(--ok); }
   .join.done { color: var(--ok); cursor: default; text-decoration: none; }
   .sep.first { padding-top: 0.1rem; }
+  .badge { font-size: 0.58rem; font-weight: 800; letter-spacing: 0.05em; padding: 0.05rem 0.3rem; border-radius: 4px; margin-left: 0.2rem;
+    background: #5865f2; color: #fff; vertical-align: 1px; }
   .tag { font-size: 0.62rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; margin-left: 0.25rem; }
   .sep { font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); padding: 1rem 0.5rem 0.4rem; }
 </style>

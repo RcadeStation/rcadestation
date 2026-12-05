@@ -3,7 +3,7 @@
   // player's controller to the host as their port (Player 2, 3 or 4).
   import { onMount, onDestroy } from "svelte";
   import { api, media } from "../lib/api.js";
-  import { mergePrefs, playerMapping, KEYBOARD } from "../lib/prefs.js";
+  import { mergePrefs, playerMapping, labelsOf, KEYBOARD } from "../lib/prefs.js";
   import { readLabel } from "../lib/padfix.js";
   import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
   import { guest } from "./netplay.js";
@@ -88,10 +88,9 @@
     const p = pads[0];
     for (let i = 0; i < 24; i++) {
       let v = 0;
-      const label = mapping[i];
-      if (p && label) {
+      for (const label of p ? labelsOf(mapping[i]) : []) {   // any of the slot's buttons
         const val = readLabel(p, label);
-        v = i >= 16 ? (label.includes(":") ? (val > 0.1 ? Math.round(val * 0x7fff) : 0) : (val ? 0x7fff : 0)) : (val > 0.5 ? 1 : 0);
+        v = Math.max(v, i >= 16 ? (label.includes(":") ? (val > 0.1 ? Math.round(val * 0x7fff) : 0) : (val ? 0x7fff : 0)) : (val > 0.5 ? 1 : 0));
       }
       if (!v && KEYBOARD[i] && keys.has(KEYBOARD[i])) v = i >= 16 ? 0x7fff : 1;
       out.set(i, menu ? 0 : v);

@@ -4,6 +4,14 @@
   import { launch, toggleFav, focusedGameId } from "../lib/actions.js";
   import { app } from "../lib/state.svelte.js";
   let { games, showSystem = false, shuffle = false } = $props();
+  // One system: widen the columns for landscape/square covers so they keep a
+  // similar size to portrait boxes. Mixed systems: line cards up at the bottom.
+  let sysIds = $derived(new Set(games.map((g) => g.system_id)));
+  let colScale = $derived.by(() => {
+    if (sysIds.size !== 1) return 1;
+    const ar = app.systems.find((s) => s.id === games[0].system_id)?.cover_ar || 0.75;
+    return Math.min(Math.max(Math.sqrt(ar / 0.75), 1), 1.45);
+  });
 
   onMount(() => {
     const byId = (id) => games.find((g) => g.id === id);
@@ -15,7 +23,7 @@
   });
 </script>
 
-<div class="grid" class:shuffle>
+<div class="grid" class:shuffle class:mixed={sysIds.size > 1} style:--col={colScale}>
   {#each games as g, i (g.id)}
     <div class="cell" style:--i={Math.min(i, 36)}><GameCard game={g} {showSystem} /></div>
   {/each}
@@ -36,6 +44,7 @@
   @media (prefers-reduced-motion: reduce) { .shuffle .cell { animation-duration: 0.01s; animation-delay: 0s; } }
   .grid {
     display: grid; gap: 1.6rem 1.2rem;
-    grid-template-columns: repeat(auto-fill, minmax(var(--card-w, 170px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(calc(var(--card-w, 170px) * var(--col, 1)), 1fr));
   }
+  .mixed { align-items: end; }
 </style>

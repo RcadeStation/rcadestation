@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from .cores import certified, rollback_core, rollback_game, version as cores_version
 from .completeness import completeness
-from . import bios, db, ra, zipstream
+from . import bios, db, psp, ra, zipstream
 from .auth import require_user
 from .config import USER_DIR
 from .storage import LocalSource, get_source
@@ -59,11 +59,41 @@ def _game(gid: int) -> dict:
 
 
 # ---------------------------------------------------------------- browse
+_ar_cache: dict[str, tuple[tuple, float]] = {}
+
+
+def _cover_aspects() -> dict[str, float]:
+    """Typical cover shape (width / height) per system: the median of its
+    covers, so cards can take the shape of the art instead of a fixed portrait
+    box. Image headers are only re-read for systems whose covers changed."""
+    from statistics import median
+    from PIL import Image
+    from .config import MEDIA_DIR
+    out = {}
+    for r in db.q("SELECT system_id, COUNT(*) n, MAX(cover) m, SUM(LENGTH(cover)) l FROM games"
+                  " WHERE cover IS NOT NULL AND dup_of IS NULL GROUP BY system_id"):
+        sid, sig = r["system_id"], (r["n"], r["m"], r["l"])
+        hit = _ar_cache.get(sid)
+        if not hit or hit[0] != sig:
+            ars = []
+            for c in db.q("SELECT cover FROM games WHERE system_id=? AND cover IS NOT NULL AND dup_of IS NULL", (sid,)):
+                try:
+                    with Image.open(MEDIA_DIR / c["cover"].split("?")[0]) as im:
+                        if im.height:
+                            ars.append(im.width / im.height)
+                except Exception:
+                    pass
+            hit = _ar_cache[sid] = (sig, round(median(ars), 3) if ars else 0.75)
+        out[sid] = hit[1]
+    return out
+
+
 @router.get("/systems")
 def systems(user=Depends(require_user)):
     en = _enabled()
     dup = " WHERE dup_of IS NULL" if _hide_dups() else ""
     counts = {r["system_id"]: r["n"] for r in db.q(f"SELECT system_id, COUNT(*) n FROM games{dup} GROUP BY system_id")}
+    ars = _cover_aspects()
     out = []
     for sid in en:
         s = BY_ID.get(sid)
@@ -72,7 +102,8 @@ def systems(user=Depends(require_user)):
                         "games": counts[sid], "threads": s.threads, "experimental": s.experimental, "disc": s.disc,
                         # tested, patched core installed: rollback multiplayer + hardcore-safe settings
                         "certified": certified(s.core, s.id),
-                        "bios_missing": bios.missing_required(s.id)})
+                        "bios_missing": bios.missing_required(s.id),
+                        "cover_ar": ars.get(sid, 0.75)})
     out.sort(key=lambda s: (s["maker"].lower(), s["year"], s["name"]))
     return out
 
@@ -131,7 +162,7 @@ def home(user=Depends(require_user), shuffle: int = 0):
     # deterministic shuffle: mix the seed in before multiplying, so each user/day gets a different order
     order = f"ORDER BY ((g.id + {seed}) * 1103515245 + 12345) % 2147483647"
     base = f"g.system_id IN ({ph})" + (" AND g.dup_of IS NULL" if _hide_dups() else "")
-    # experimental systems (PSP) stay out of the featured game and discovery shelves
+    # experimental systems stay out of the featured game and discovery shelves
     exp = [sid for sid in en if BY_ID.get(sid) and BY_ID[sid].experimental]
     if exp:
         base += " AND g.system_id NOT IN (" + ",".join(f"'{sid}'" for sid in exp) + ")"
@@ -489,7 +520,15 @@ def play(gid: int, user=Depends(require_user)):
         "prefs": prefs,
         "states": _states(user["id"], gid),
         "has_save": bool(db.q1("SELECT 1 FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))),
+        "psp_disc_id": _psp_disc_id(g) if s.id == "psp" else None,
     }
+
+
+def _psp_disc_id(g: dict) -> str | None:
+    """The disc ID that names a PSP game's memory-stick save folders."""
+    folder, src = _folder_src(g)
+    rel = _full(folder, g["rel_path"])
+    return psp.disc_id(src, rel, (g["id"], g["rel_path"], g["size"], g["mtime"]))
 
 
 class Playtime(BaseModel):
@@ -667,6 +706,31 @@ def ra_unlink(user=Depends(require_user)):
     return {"linked": False}
 
 
+def _ra_hash(g: dict) -> str | None:
+    """The game's RetroAchievements hash (cartridge systems), computed once and kept."""
+    if g.get("ra_hash"):
+        return g["ra_hash"]
+    if g["system_id"] not in ra.CART_HASH:
+        return None
+    folder, src = _folder_src(g)
+    try:
+        h = ra.hash_game(g, src, _full(folder, g["rel_path"]))
+    except Exception as e:
+        log.warning("hash failed for %s: %s", g["file_name"], e)
+        h = None
+    if h:
+        db.run("UPDATE games SET ra_hash=? WHERE id=?", (h, g["id"]))
+    return h
+
+
+@router.get("/games/{gid}/beat")
+def beat(gid: int, user=Depends(require_user)):
+    """How long the game takes to beat (IGDB), plus a HowLongToBeat search link."""
+    from . import beat as beat_mod
+    g = _game(gid)
+    return beat_mod.beat_times(g, user["id"], hasher=lambda: _ra_hash(g))
+
+
 @router.get("/games/{gid}/achievements")
 def achievements(gid: int, user=Depends(require_user)):
     g = _game(gid)
@@ -676,19 +740,9 @@ def achievements(gid: int, user=Depends(require_user)):
     console = ra.CONSOLE.get(g["system_id"])
     if console is None:
         return {"status": "no_console"}
-    h = g.get("ra_hash")
+    h = _ra_hash(g)
     if not h:
-        if g["system_id"] not in ra.CART_HASH:
-            return {"status": "unsupported"}
-        folder, src = _folder_src(g)
-        try:
-            h = ra.hash_game(g, src, _full(folder, g["rel_path"]))
-        except Exception as e:
-            log.warning("hash failed for %s: %s", g["file_name"], e)
-            h = None
-        if not h:
-            return {"status": "unsupported"}
-        db.run("UPDATE games SET ra_hash=? WHERE id=?", (h, gid))
+        return {"status": "unsupported"}
     try:
         info = ra.hash_index(console, *c).get(h)
         if not info:

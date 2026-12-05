@@ -99,8 +99,11 @@ def seed_bundled() -> list[str]:
     CORES_DIR.mkdir(parents=True, exist_ok=True)
     (CORES_DIR / "reports").mkdir(exist_ok=True)
     copied = []
-    for core in manifest.get("cores", []):
-        files = [f"{core}-wasm.data", f"{core}-legacy-wasm.data", f"reports/{core}.json"]
+    # rollback cores come in two variants; "thread_cores" (PSP) are threads-only
+    # builds with RcadeStation's fixes and no rollback
+    sets = [(c, [f"{c}-wasm.data", f"{c}-legacy-wasm.data", f"reports/{c}.json"]) for c in manifest.get("cores", [])]
+    sets += [(c, [f"{c}-thread-wasm.data", f"reports/{c}.json"]) for c in manifest.get("thread_cores", [])]
+    for core, files in sets:
         have = all((CORES_DIR / f).is_file() for f in files)
         if have and seeded.get(core) in (None, bver):
             continue     # built locally (never seeded), or already this version

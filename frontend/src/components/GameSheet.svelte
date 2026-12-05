@@ -24,6 +24,18 @@
     };
   });
 
+  let beat = $state(null);
+  async function loadBeat() {
+    try { beat = await api.get(`/api/games/${id}/beat`); } catch { beat = null; }
+  }
+  // hours, to the nearest half: 3.5 h -> "3½ h"
+  function hours(sec) {
+    if (!sec) return "—";
+    const h = Math.max(0.5, Math.round(sec / 1800) / 2);
+    if (h >= 20) return `${Math.round(h)} h`;
+    return `${Math.floor(h) || ""}${h % 1 ? "½" : ""} h`;
+  }
+
   let ach = $state(null);
   async function loadAch() {
     try { ach = await api.get(`/api/games/${id}/achievements`); } catch { ach = null; }
@@ -33,6 +45,7 @@
     try {
       g = await api.get(`/api/games/${id}`);
       loadAch();
+      loadBeat();
       setTimeout(() => autoFocus(document.querySelector(".sheet")), 30);
     } catch (e) {
       err = e.message;
@@ -110,6 +123,28 @@
             </button>
           </div>
 
+          {#if beat}
+            <div class="beat">
+              {#if beat.status === "ok"}
+                {#each [["main", "Main story"], ["extra", "Main + extra"], ["complete", "Completionist"]] as [k, name]}
+                  {@const t = beat.tiles[k]}
+                  {#if t}
+                    <div class="bt" title={`${t.src === "ra" ? "RetroAchievements" : "IGDB"}: median of ${t.players?.toLocaleString() || "a few"} players${t.note ? ` (${t.note})` : ""}`}>
+                      <span>{name}</span><b>{hours(t.sec)}</b>
+                    </div>
+                  {/if}
+                {/each}
+              {/if}
+              <div class="bsrc">
+                {#if beat.status === "ok"}
+                  {@const srcs = ["ra", "igdb"].map((src) => Object.values(beat.tiles).filter((t) => t.src === src)).filter((l) => l.length)}
+                  <span class="muted">From {#each srcs as l, i}{#if i} · {/if}<a href={l[0].url} target="_blank" rel="noopener">{l[0].src === "ra" ? "RetroAchievements" : "IGDB"}</a>{#if l[0].src === "ra"}{" "}({Math.max(...l.map((t) => t.players || 0)).toLocaleString()} players){/if}{/each}</span>
+                {/if}
+                <a class="btn small" href={beat.hltb_url} target="_blank" rel="noopener"><Icon name="clock" size={14} /> {beat.status === "ok" ? "View on HowLongToBeat" : "How long to beat?"} ↗</a>
+              </div>
+            </div>
+          {/if}
+
           <div class="stats">
             <div><Icon name="clock" size={16} /> <b>{fmtTime(g.stats.seconds)}</b> played</div>
             <div>Last played <b>{fmtAgo(g.stats.last_played)}</b></div>
@@ -151,13 +186,15 @@ ${a.description}`}>
           <div class="section-title">Save states</div>
           <div class="state-row">
             {#each [...(auto ? [auto] : []), ...manual] as s (s.slot)}
+              {@const stale = !!s.core && !!g.system?.core && s.core !== g.system.core}
               <div class="state">
-                <button class="shot" onclick={() => launch(g.id, { slot: s.slot })} aria-label={`Load ${s.slot ? "slot " + s.slot : "auto save"}`}>
+                <button class="shot" class:stale disabled={stale} onclick={() => launch(g.id, { slot: s.slot })} aria-label={`Load ${s.slot ? "slot " + s.slot : "auto save"}`}
+                  title={stale ? "Made with an earlier emulator for this system: it can't be loaded. In-game saves carry over." : undefined}>
                   <img src={`/api/games/${g.id}/states/${s.slot}/shot?t=${s.created_at}`} alt="" onerror={(e) => (e.currentTarget.style.opacity = 0)} />
                   <span class="lbl">{s.slot ? `Slot ${s.slot}` : "Auto save"}</span>
                 </button>
                 <div class="srow">
-                  <span class="muted">{fmtAgo(s.created_at)}</span>
+                  <span class="muted">{stale ? "Earlier emulator" : fmtAgo(s.created_at)}</span>
                   <button class="btn small icon" onclick={() => delState(s.slot)} aria-label="Delete state"><Icon name="trash" size={15} /></button>
                 </div>
               </div>
@@ -206,8 +243,15 @@ ${a.description}`}>
   .stats { display: flex; flex-wrap: wrap; gap: 1.5rem; color: var(--muted); font-size: 0.9rem; align-items: center; }
   .stats div { display: flex; gap: 0.4rem; align-items: center; }
   .stats b { color: var(--text); }
+  .beat { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.6rem; margin: -0.4rem 0 1.3rem; }
+  .bt { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.5rem 0.9rem; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); min-width: 7.5rem; }
+  .bt span { font-size: 0.75rem; color: var(--muted); }
+  .bt b { font-size: 1.15rem; }
+  .bsrc { display: flex; flex-direction: column; justify-content: center; gap: 0.35rem; font-size: 0.78rem; margin-left: 0.3rem; }
+  .bsrc a.btn { text-decoration: none; }
   .warn { margin-top: 1rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); font-size: 0.9rem; }
   .states { padding: 0 2rem 2rem; }
+  .shot.stale { opacity: 0.45; filter: grayscale(1); cursor: not-allowed; }
   .ach { padding: 0 2rem 1.5rem; }
   .bar { height: 6px; border-radius: 6px; background: var(--surface-2); overflow: hidden; margin-bottom: 1rem; }
   .bar span { display: block; height: 100%; background: var(--grad); }

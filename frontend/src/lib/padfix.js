@@ -117,10 +117,33 @@ function wrap(p) {
   });
 }
 
+// Input tools can create virtual mice that the browser lists as gamepads
+// ("mouce-library-fake-mouse" on Linux). One sitting at index 0 would become
+// player 1 in the emulator, and its moving axes would look like input, so
+// they are hidden from everything.
+function isNotPad(p) {
+  return p.mapping !== "standard" && /mouse|mouce|keyboard|touchpad/i.test(p.id || "");
+}
+
+function renumber(p, i) {
+  if (p.index === i) return p;
+  return new Proxy(p, {
+    get(t, k) {
+      if (k === "index") return i;
+      const v = Reflect.get(t, k);
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+}
+
 export function installPadFix() {
   if (!navigator.getGamepads || navigator.__rcadePadFix) return;
   const orig = navigator.getGamepads.bind(navigator);
-  navigator.getGamepads = () => Array.from(orig() || [], wrap);
+  // Pads are renumbered 0, 1, 2… without gaps: EmulatorJS uses a pad's index
+  // as its position in its own list, so a hidden device (or an empty slot
+  // before the pad) would leave the pad's input going nowhere.
+  navigator.getGamepads = () => Array.from(orig() || []).filter((p) => p && !isNotPad(p))
+    .map((p, i) => renumber(wrap(p), i));
   navigator.__rcadePadFix = true;
 }
 

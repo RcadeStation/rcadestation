@@ -160,6 +160,11 @@ def _migrate(c: sqlite3.Connection) -> None:
               " host_id INTEGER NOT NULL, players TEXT NOT NULL DEFAULT '[]', started_at INTEGER NOT NULL,"
               " ended_at INTEGER, sync INTEGER NOT NULL DEFAULT 0)")
     # (a session cut off by a server restart keeps ended_at NULL: shown without a length)
+    # time to beat from IGDB, per game (igdb_id NULL = no match; see igdb.py)
+    c.execute("CREATE TABLE IF NOT EXISTS beat_times (game_id INTEGER PRIMARY KEY, igdb_id INTEGER, igdb_name TEXT, igdb_slug TEXT,"
+              " main INTEGER, extra INTEGER, complete INTEGER, count INTEGER, fetched_at INTEGER NOT NULL)")
+    # RetroAchievements time-to-beat medians per game (ra_id NULL = no set found; see beat.py)
+    c.execute("CREATE TABLE IF NOT EXISTS ra_progress (game_id INTEGER PRIMARY KEY, ra_id INTEGER, data TEXT, fetched_at INTEGER NOT NULL)")
 
 
 def conn() -> sqlite3.Connection:

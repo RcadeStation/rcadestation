@@ -2,7 +2,8 @@
   // A player's profile: totals, most played and recent history.
   import { onMount } from "svelte";
   import { api, media, fmtTime, fmtAgo } from "../lib/api.js";
-  import { app } from "../lib/state.svelte.js";
+  import { app, toast } from "../lib/state.svelte.js";
+  import { rank as rankInfo } from "../lib/ranks.js";
   import { autoFocus } from "../lib/gamepad.js";
   import Avatar from "./Avatar.svelte";
 
@@ -19,6 +20,33 @@
   });
 
   function openGame(id) { onclose?.(); app.sheet = id; }
+
+  // Rank: admins set any rank for anyone else; curators move ordinary players
+  // between Player and Contributor (the server checks the same rules).
+  const LADDER = ["", "contributor", "curator", "admin"];
+  let pending = $state(null);   // just set here, until the live list catches up
+  let cur = $derived(pending ?? (user.role || ""));
+  let curator = $derived(!app.user?.is_admin && app.user?.rank === "curator");
+  let allowed = $derived(
+    !app.user || user.id === app.user.id || user.passive ? []
+      : app.user.is_admin ? LADDER
+      : curator && ["", "contributor"].includes(cur) ? ["", "contributor"] : []);
+  let busy = $state(false);
+  async function setRank(r) {
+    if (r === cur || busy || !allowed.includes(r)) return;
+    if ((r === "admin" || cur === "admin") && !confirm(r === "admin"
+      ? `Make ${user.name} an admin? Admins can change every setting and every account.`
+      : `Remove ${user.name}'s admin rights?`)) return;
+    busy = true;
+    try {
+      await api.put(`/api/users/${user.id}/rank`, { rank: r });
+      pending = r;
+      setTimeout(() => (pending = null), 3000);
+      toast(`${user.name} is now ${/^[aeiou]/i.test(rankInfo(r).name) ? "an" : "a"} ${rankInfo(r).name}`);
+    } catch (e) { toast(e.message, "error"); }
+    busy = false;
+  }
+  let step = $derived(allowed.indexOf(cur));
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && onclose?.()} />
@@ -28,7 +56,7 @@
     <header>
       <Avatar avatar={user.avatar} name={user.name} size={64} ring={user.online} />
       <div class="grow">
-        <div class="name">{user.name}</div>
+        <div class="name">{user.name}{#if user.badge} <span class="badge">{user.badge}</span>{/if}</div>
         <div class="status" class:on={user.online}>
           {#if user.playing}Playing {user.playing.title} ({user.playing.system})
           {:else if user.lobby}In a lobby · {user.lobby.game}
@@ -38,6 +66,21 @@
       </div>
       <button class="btn small icon" onclick={() => onclose?.()} aria-label="Close" data-autofocus>✕</button>
     </header>
+
+    {#if allowed.length}
+      <div class="rank">
+        <span class="rl">Rank</span>
+        <button class="btn small icon" title="Demote" aria-label="Demote" disabled={busy || step <= 0} onclick={() => setRank(allowed[step - 1])}>▼</button>
+        <div class="seg" role="radiogroup" aria-label={`${user.name}'s rank`}>
+          {#each allowed as r}
+            {@const info = rankInfo(r)}
+            <button role="radio" aria-checked={r === cur} class:on={r === cur} disabled={busy}
+              style:--rc={info.color || "var(--text)"} onclick={() => setRank(r)}>{info.name}</button>
+          {/each}
+        </div>
+        <button class="btn small icon" title="Promote" aria-label="Promote" disabled={busy || step < 0 || step >= allowed.length - 1} onclick={() => setRank(allowed[step + 1])}>▲</button>
+      </div>
+    {/if}
 
     {#if err}
       <div class="muted">{err}</div>
@@ -86,6 +129,14 @@
 </div>
 
 <style>
+  .rank { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; padding: 0.6rem 0.7rem; margin-bottom: 0.9rem; border-radius: 12px; background: var(--surface); }
+  .rl { font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin-right: 0.2rem; }
+  .seg { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--surface-2); flex: 1; }
+  .seg button { all: unset; flex: 1; text-align: center; cursor: pointer; padding: 0.35rem 0.6rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+  .seg button:hover:not(:disabled), .seg button:focus-visible { color: var(--rc); box-shadow: inset 0 0 0 1px var(--rc); }
+  .seg button.on { color: var(--bg); background: var(--rc); }
+  .seg button:disabled { cursor: default; }
+  .badge { font-size: 0.6rem; font-weight: 800; letter-spacing: 0.05em; padding: 0.05rem 0.32rem; border-radius: 4px; background: #5865f2; color: #fff; vertical-align: 3px; }
   .overlay { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 1.5rem; background: rgba(3, 2, 12, 0.55); backdrop-filter: blur(6px); animation: fade 0.15s; }
   @keyframes fade { from { opacity: 0; } }
   .profile { width: min(620px, 100%); max-height: 88vh; overflow-y: auto; background: var(--surface-solid); display: grid; gap: 0.8rem; animation: rise 0.22s cubic-bezier(.2,.8,.3,1); }

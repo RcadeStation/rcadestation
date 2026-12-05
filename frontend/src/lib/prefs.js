@@ -27,11 +27,23 @@ export const THEMES = [
 ];
 
 
-// Shaders bundled with EmulatorJS (names must match its shader table).
+// Shaders bundled with EmulatorJS (names must match its shader table), plus
+// our own (registered in player/*Shader.js and player/crtHyllian.js).
 export const SHADERS = [
   { id: "disabled", name: "None (sharp pixels)" },
   { id: "gameboy.glslp", name: "Game Boy dot matrix (Harlequin)", gb: true },
   { id: "gameboy-lcd.glslp", name: "Game Boy LCD (simple)", gb: true },
+  { id: "gba-agb001.glslp", name: "GBA LCD (original model)", systems: ["gba"] },
+  { id: "gbc-lcd.glslp", name: "Game Boy Color LCD", systems: ["gbc"] },
+  { id: "ngpc-lcd.glslp", name: "Neo Geo Pocket LCD", systems: ["ngp", "ngpc"] },
+  { id: "gg-lcd.glslp", name: "Game Gear LCD", systems: ["gg"] },
+  { id: "ws-lcd.glslp", name: "WonderSwan LCD", systems: ["ws"] },
+  { id: "wsc-lcd.glslp", name: "WonderSwan Color LCD", systems: ["wsc"] },
+  { id: "lynx-lcd.glslp", name: "Lynx LCD", systems: ["lynx"] },
+  { id: "vb-led.glslp", name: "Virtual Boy LED", systems: ["vb"] },
+  { id: "nds-lcd.glslp", name: "DS LCD", systems: ["nds"] },
+  { id: "psp-lcd.glslp", name: "PSP LCD", systems: ["psp"] },
+  { id: "crt-hyllian.glslp", name: "CRT – Hyllian" },
   { id: "crt-easymode.glslp", name: "CRT – Easymode" },
   { id: "crt-aperture.glslp", name: "CRT – Aperture grille" },
   { id: "crt-geom.glslp", name: "CRT – Curved (Geom)" },
@@ -152,12 +164,183 @@ export const MENU_COMBOS = [
   { id: "l3+r3", name: "Press L3 + R3" },
 ];
 
+/** Console shells drawn around handheld games. The pictures are RetroArch's
+ *  console-border photos (slang-shaders handheld/console-border/resources),
+ *  which carry the makers' logos, so they are not part of RcadeStation: an
+ *  admin puts them in data/media/overlays/handheld/. Without one, no shell.
+ *  Coordinates are in the picture's pixels:
+ *  - screen: where the game goes (the border's 4x size, centred on its hole)
+ *  - hole:   the opening in the picture (screen plus the LCD's blank margin)
+ *  - view:   the part fitted to the window; the rest runs off the edges,
+ *            so the game stays large while the bezel and plastic frame it
+ *  - integer: always snap the game to a whole-number scale (for grid shaders)
+ *  - fill:   never snap: the game fills the screen exactly (smooth-grid shaders)
+ *  - portrait: the shell for games played with the console held upright
+ *            (WonderSwan); same fields
+ *  Borders from libretro's overlay-borders (Nosh01 1440 Plain, MIT) are
+ *  2560x1440 and already framed on the screen, so their view is the whole picture.
+ *  - lcd:    colour of the blank LCD margin around the picture, per shader
+ *            (the shader's lightest shade), "*" for the rest */
+export const SHELLS = {
+  gb: {
+    src: "/media/overlays/handheld/dmg-border-square-4x.png",
+    w: 3200, h: 1600,
+    screen: { x: 1277, y: 516, w: 640, h: 576 },
+    hole: { x: 1268, y: 504, w: 659, h: 600 },
+    view: { x: 900, y: 200, w: 1400, h: 1130 },
+    lcd: { "gameboy.glslp": "#a0aa05", "gameboy-lcd.glslp": "#a0c00f", "*": "#ffffff" },
+  },
+  gba: {
+    src: "/media/overlays/handheld/gba-border-square-4x.png",
+    w: 3200, h: 1600,
+    screen: { x: 1120, y: 480, w: 960, h: 640 },
+    hole: { x: 1113, y: 474, w: 974, h: 653 },
+    view: { x: 700, y: 300, w: 1800, h: 1040 },
+    integer: true,   // always a whole-number scale: the LCD grid shader needs it
+    lcd: { "gba-agb001.glslp": "#151a17", "*": "#0b0d0c" },   // the unlit panel around the picture is near-black
+  },
+  gbc: {
+    src: "/media/overlays/handheld/color-border-square-4x.png",
+    w: 3200, h: 1600,
+    screen: { x: 1280, y: 512, w: 640, h: 576 },
+    hole: { x: 1275, y: 508, w: 650, h: 585 },
+    view: { x: 900, y: 280, w: 1400, h: 1050 },
+    integer: true,
+    lcd: { "*": "#121412" },
+  },
+  gg: {
+    // the Game Gear's pixels are wider than tall: its 160x144 picture shows at 4:3
+    src: "/media/overlays/handheld/gg-border-square-4x.png",
+    w: 3200, h: 1600,
+    screen: { x: 1215, y: 512, w: 768, h: 576 },
+    hole: { x: 1209, y: 506, w: 781, h: 588 },
+    view: { x: 820, y: 300, w: 1560, h: 1060 },
+    integer: true,   // whole-number height: the rows of the LCD grid stay even
+    lcd: { "*": "#1a1d22" },   // backlit glass around the picture: dark grey-blue
+  },
+  ws: {
+    src: "/media/overlays/handheld/Bandai-WonderSwan-Horizontal-Bezel-16x9-2560x1440.webp",
+    w: 2560, h: 1440,
+    screen: { x: 660, y: 295, w: 1268, h: 815 },
+    hole: { x: 649, y: 295, w: 1289, h: 815 },
+    view: { x: 0, y: 0, w: 2560, h: 1440 },
+    fill: true,
+    lcd: { "*": "#969a60" },
+    portrait: {
+      src: "/media/overlays/handheld/Bandai-WonderSwan-Vertical-Bezel-16x9-2560x1440.webp",
+      w: 2560, h: 1440,
+      screen: { x: 811, y: 84, w: 815, h: 1268 },
+      hole: { x: 811, y: 73, w: 815, h: 1289 },
+      view: { x: 0, y: 0, w: 2560, h: 1440 },
+      fill: true,
+      lcd: { "*": "#969a60" },
+    },
+  },
+  wsc: {
+    src: "/media/overlays/handheld/Bandai-WonderSwan-Color-Horizontal-Bezel-16x9-2560x1440.webp",
+    w: 2560, h: 1440,
+    screen: { x: 660, y: 295, w: 1268, h: 815 },
+    hole: { x: 649, y: 295, w: 1289, h: 815 },
+    view: { x: 0, y: 0, w: 2560, h: 1440 },
+    fill: true,
+    lcd: { "*": "#121412" },
+    portrait: {
+      src: "/media/overlays/handheld/Bandai-WonderSwan-Color-Vertical-Bezel-16x9-2560x1440.webp",
+      w: 2560, h: 1440,
+      screen: { x: 811, y: 84, w: 815, h: 1268 },
+      hole: { x: 811, y: 73, w: 815, h: 1289 },
+      view: { x: 0, y: 0, w: 2560, h: 1440 },
+      fill: true,
+      lcd: { "*": "#121412" },
+    },
+  },
+  psp: {
+    // PSP-2000 photo; its 480x272 screen fills the glass at about 2.4x
+    src: "/media/overlays/handheld/psp-border-clean.webp",   // silver trim repainted dark (L/R kept)
+    w: 3200, h: 1600,
+    screen: { x: 1017, y: 470, w: 1164, h: 660 },
+    hole: { x: 1017, y: 468, w: 1164, h: 665 },
+    view: { x: 620, y: 370, w: 1960, h: 880 },   // the grips run a little past the screen edges
+    fill: true,
+    lcd: { "*": "#0b0d0c" },
+  },
+  lynx: {
+    src: "/media/overlays/handheld/Atari-Lynx-Horizontal-Bezel-16x9-2560x1440.webp",
+    w: 2560, h: 1440,
+    screen: { x: 606, y: 296, w: 1349, h: 860 },
+    hole: { x: 606, y: 296, w: 1350, h: 860 },
+    view: { x: 0, y: 0, w: 2560, h: 1440 },
+    fill: true,
+    lcd: { "*": "#0e1012" },
+  },
+  vb: {
+    // the visor: red LEDs on black (its pixels aren't square on screen, so no whole-number scale)
+    src: "/media/overlays/handheld/Nintendo-Virtual-Boy-Bezel-16x9-2560x1440.webp",
+    w: 2560, h: 1440,
+    screen: { x: 541, y: 319, w: 1480, h: 863 },
+    hole: { x: 540, y: 284, w: 1481, h: 932 },
+    view: { x: 0, y: 0, w: 2560, h: 1440 },
+    fill: true,
+    lcd: { "*": "#000000" },
+  },
+  ngpc: {
+    src: "/media/overlays/handheld/ngpc-border-square-4x.png",
+    w: 3200, h: 1600,
+    screen: { x: 1280, y: 496, w: 640, h: 608 },
+    hole: { x: 1277, y: 494, w: 646, h: 612 },
+    view: { x: 900, y: 300, w: 1400, h: 960 },
+    integer: true,
+    lcd: { "*": "#121412" },
+  },
+  ngp: {
+    src: "/media/overlays/handheld/ngpc-border-square-4x.png",
+    w: 3200, h: 1600,
+    screen: { x: 1280, y: 496, w: 640, h: 608 },
+    hole: { x: 1277, y: 494, w: 646, h: 612 },
+    view: { x: 900, y: 300, w: 1400, h: 960 },
+    integer: true,
+    lcd: { "*": "#121412" },
+  },
+};
+
 /** Per-system video defaults, used until the player picks their own. */
 export const SYSTEM_VIDEO_DEFAULTS = {
-  gb: { shader: "gameboy.glslp" },
+  gb: { shader: "gameboy.glslp", border: true },
+  gba: { shader: "gba-agb001.glslp", border: true },
+  gbc: { shader: "gbc-lcd.glslp", border: true },
+  gg: { shader: "gg-lcd.glslp", border: true },
+  ngp: { shader: "ngpc-lcd.glslp", border: true },
+  ngpc: { shader: "ngpc-lcd.glslp", border: true },
+  ws: { shader: "ws-lcd.glslp", border: true },
+  wsc: { shader: "wsc-lcd.glslp", border: true },
+  lynx: { shader: "lynx-lcd.glslp", border: true },
+  vb: { shader: "vb-led.glslp", border: true },
+  nds: { shader: "nds-lcd.glslp" },
+  psp: { shader: "psp-lcd.glslp", border: true },
 };
+
+// Systems that plugged into a CRT TV or monitor: they get CRT – Easymode
+// unless the player picked a shader of their own (globally or per system).
+export const CRT_SHADER = "crt-easymode.glslp";
+export const CRT_SYSTEMS = new Set([
+  "nes", "fds", "snes", "n64", "sg1000", "sms", "md", "segacd", "32x", "saturn", "psx", "ps2",
+  "pce", "tg16", "pcecd", "tgcd", "sgx", "pcfx", "a2600", "a5200", "a7800", "jaguar", "coleco",
+  "3do", "arcade", "c64", "vic20", "plus4", "amiga",
+]);
+
+/** The video settings for one system: the global settings, then the console's
+ *  defaults (handheld LCD looks and borders always; the CRT look only while
+ *  the global shader is "Console default"), then this system's own choices. */
+export function resolveVideo(video, systemId, sysPrefs, keys) {
+  const out = { ...video, ...(SYSTEM_VIDEO_DEFAULTS[systemId] || {}) };
+  if (out.shader === "auto") out.shader = CRT_SYSTEMS.has(systemId) ? CRT_SHADER : "disabled";
+  for (const k of keys) if (sysPrefs?.[k] !== undefined) out[k] = sysPrefs[k];
+  return out;
+}
 /** Per-system core option defaults (same rule). */
 export const SYSTEM_CORE_DEFAULTS = {
+  ws: { wswan_mono_palette: "wonderswan" },   // the real panel's grey tint
+  nds: { desmume_pointer_type: "touch" },       // a click taps the stylus right there (not a mouse-moved cursor)
   gb: { gambatte_gb_colorization: "disabled" },   // plain greys in, so the LCD shader can map them to green
   // the real PlayStation boot (logo and sound) before every game, with the console's own licence text
   psx: { pcsx_rearmed_show_bios_bootlogo: "enabled_no_pcsx" },
@@ -165,7 +348,7 @@ export const SYSTEM_CORE_DEFAULTS = {
 
 export const DEFAULT_PREFS = {
   ui: { theme: "sunset", cardSize: 170, showTitles: true, sounds: true, tvMode: false, libView: "boxes" },   // libView: boxes | icons | details
-  video: { shader: "disabled", aspect: "core", smooth: false, integer: false },
+  video: { shader: "auto", aspect: "core", smooth: false, integer: false, rev: 1 },   // shader "auto": the console's default look
   audio: { volume: 0.8 },
   input: {
     layout: "positional", menuCombo: ["guide", "select+start"],
@@ -183,17 +366,28 @@ export function mergePrefs(p) {
   for (const k of Object.keys(out)) {
     if (p && typeof p[k] === "object" && !Array.isArray(p[k])) Object.assign(out[k], p[k]);
   }
+  // before "Console default" existed, saved prefs carried the old default
+  // shader ("disabled") whether or not it was chosen: move those over once
+  if (!p?.video?.rev && out.video.shader === "disabled") out.video.shader = "auto";
   return out;
 }
 
-/** Gamepad label for each RetroPad slot of one player: layout, then the
- *  all-systems remap, then this system's remap. */
+/** A binding as a list of controller labels (a binding is one label or a list). */
+export function labelsOf(v) {
+  return Array.isArray(v) ? v.filter(Boolean) : v ? [v] : [];
+}
+
+/** Controller label(s) for each RetroPad slot of one player: layout, then the
+ *  all-systems remap, then this system's remap. A slot can hold a list: any of
+ *  those buttons presses it. */
 export function playerMapping(input, sysControls, p) {
   const layout = LAYOUTS[input.layout] || LAYOUTS.positional;
   return { ...layout, ...((input.custom || {})[p] || {}), ...((sysControls || {})[p] || {}) };
 }
 
-/** Build EmulatorJS `defaultControls` for 4 players. */
+/** Build EmulatorJS `defaultControls` for 4 players. EmulatorJS takes one
+ *  controller button per slot (value2); further ones go in `extra`, which
+ *  ejs.js handles (see patchMultiBind). */
 export function buildControls(input, sysControls) {
   const out = {};
   for (let p = 0; p < 4; p++) {
@@ -202,7 +396,9 @@ export function buildControls(input, sysControls) {
     for (let i = 0; i < 24; i++) {
       const entry = {};
       if (p === 0 && KEYBOARD[i]) entry.value = KEYBOARD[i];
-      if (map[i]) entry.value2 = map[i];
+      const labels = labelsOf(map[i]);
+      if (labels.length) entry.value2 = labels[0];
+      if (labels.length > 1 && i < 16) entry.extra = labels.slice(1);
       out[p][i] = entry;
     }
     // 24-29 are EmulatorJS hotkeys (quick save/load, rewind, ...): deliberately unbound.

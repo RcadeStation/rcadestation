@@ -1,5 +1,7 @@
 import { registerGbShader } from "./gbShader.js";
+import { PACK_EXT, unpackSaves } from "./memstick.js";
 import * as romCache from "./romCache.js";
+import { readLabel } from "../lib/padfix.js";
 // Bridge between RcadeStation and EmulatorJS.
 //
 // EmulatorJS is configured through window.EJS_* globals and then driven
@@ -54,7 +56,7 @@ export function pacingFor(hz) {
 
 // A bigger audio buffer for heavy systems: a slow frame (a busy scene, a disc
 // read) no longer runs the sound dry. Sound only: the emulation is unchanged.
-const AUDIO_LATENCY = { psx: 128, psp: 128 };
+const AUDIO_LATENCY = { psx: 128, psp: 128, nds: 128 };
 
 function retroarchExtra(video, pacing = { swap: 1, vsync: true }, systemId = "") {
   return [
@@ -140,6 +142,15 @@ function patchMultiDisc() {
           return res;
         })();
       };
+      // Several controller buttons on one console button: EmulatorJS only
+      // knows one per slot (value2), so a slot with `extra` buttons is set
+      // after each of its events to "any of them held" (see buildControls).
+      const origPad = cls.prototype.gamepadEvent;
+      cls.prototype.gamepadEvent = function (e) {
+        const r = origPad.call(this, e);
+        try { multiBind(this, e); } catch (err) { console.warn(err); }
+        return r;
+      };
       // surface EmulatorJS's own start-up errors (download failed, bad file…)
       const origErr = cls.prototype.startGameError;
       cls.prototype.startGameError = function (message) {
@@ -162,6 +173,24 @@ function patchMultiDisc() {
       };
     },
   });
+}
+
+function multiBind(emu, e) {
+  if (!emu.started || emu.settingsMenu?.style.display !== "none" || emu.isPopupOpen?.()) return;
+  const gp = emu.gamepad.gamepads[e.gamepadIndex];
+  const player = gp ? emu.gamepadSelection.indexOf(gp.id + "_" + gp.index) : -1;
+  if (player < 0) return;
+  const pad = Array.from(navigator.getGamepads?.() || []).find((p) => p && p.index === gp.index);
+  if (!pad) return;
+  const ctl = emu.controls[player] || {};
+  for (let j = 0; j < 16; j++) {
+    const c = ctl[j];
+    if (!c?.extra?.length) continue;
+    const labels = [c.value2, ...c.extra];
+    const hit = labels.some((l) => typeof l === "string" && (l === e.label || l.split(":")[0] === e.axis));
+    if (!hit) continue;
+    emu.gameManager.simulateInput(player, j, labels.some((l) => readLabel(pad, l) > 0.5) ? 1 : 0);
+  }
 }
 
 // EmulatorJS picks a control scheme by looking the core up in its system
@@ -213,6 +242,10 @@ export function loadEmulator({ cfg, element, controls, options, volume, color, t
         // values instead, so every player's machine starts out identical
         if (netplay) try { FS.writeFile("/rcade_netplay", "1"); } catch (e) { console.warn(e); }
         if (!saveBytes || !saveName) return;
+        if (saveName.endsWith(PACK_EXT)) {   // PSP: the game's memory-stick folders
+          try { unpackSaves(FS, saveBytes); } catch (e) { console.warn("could not pre-load save", e); }
+          return;
+        }
         try {
           let cur = "";
           for (const part of `/data/saves/${saveName}`.split("/").slice(1, -1)) {
@@ -294,6 +327,7 @@ export const HIGHLIGHTS = {
   melonds_screen_layout: "Screen layout",
   melonds_swapscreen_mode: "Swap screens",
   desmume_screens_layout: "Screen layout",
+  desmume_frameskip: "Frame skip",
   opera_cpu_overclock: "CPU overclock",
   yabause_frameskip: "Frame skip",
   ppsspp_internal_resolution: "Internal resolution",
