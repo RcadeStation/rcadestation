@@ -120,7 +120,7 @@ function loop() {
       press(key);
     } else if (repeatable && now - h.since > REPEAT_DELAY && now - h.last > REPEAT_RATE) {
       h.last = now;
-      press(key);
+      press(key, true);
     }
   }
 }
@@ -201,13 +201,13 @@ export function isPickerOpen() { return !!picker; }
 let padOverride = null;
 export function setPadOverride(fn) { padOverride = fn; }
 
-function press(key) {
+function press(key, repeat = false) {
   document.body.classList.add("pad-mode");
   if (picker) return pickerPress(key);
   if (padOverride && padOverride(key)) return;
   switch (key) {
     case "up": case "down": case "left": case "right":
-      return move(key);
+      return move(key, repeat);
     case "a": {
       const el = document.activeElement;
       if (el && el !== document.body) {
@@ -276,7 +276,7 @@ function zoneOf(el) {
   return el.closest("[data-nav-zone], .topnav, .shell > aside, .shell > main, .userscol") || null;
 }
 
-function move(dir) {
+function move(dir, repeat = false) {
   const root = scope();
   const cur = document.activeElement;
   if (!cur || cur === document.body || !root.contains(cur)) return focusFirst(root);
@@ -330,10 +330,13 @@ function move(dir) {
       }
     }
   }
-  // past the top or bottom of a menu, dialog or side column: wrap around
-  // (up from the first item reaches the last, e.g. "Exit game"). Not in the
-  // main page, where wrapping would jump through the whole library.
-  if (!best && vertical && (root !== document.body || (zone && !zone.matches(".shell > main, .topnav")))) {
+  // past the top or bottom of a menu, dialog or the player list: wrap around
+  // (up from the first item reaches the last, e.g. "Exit game"). Only on a
+  // fresh press: holding the d-pad stops at the end instead of looping. Never
+  // in the main page (it would jump through the whole library) or the system
+  // list (scrolling down it should stop at the last system).
+  if (!best && vertical && !repeat
+      && (root !== document.body || (zone && !zone.matches(".shell > main, .topnav, .shell > aside")))) {
     best = wrapTarget(root, zone, dir, a);
   }
   if (best) focusEl(best);

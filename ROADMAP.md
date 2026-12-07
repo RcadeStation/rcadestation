@@ -11,7 +11,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 ## Now
 
 ### Stability and trust
-- **Save safety:** automatic versioned backups of in-game saves, a "restore an earlier save" button, and conflict handling when two devices change the same save.
+- **Save safety:** ✅ done: every in-game save is backed up as it reaches the server (thinned out over time to hourly, daily and weekly copies), the game page has a save history with Restore and Download, and when two devices change the same save both copies are kept and you choose which one to play. A game open on two devices also warns you, and offers to load the newer save.
 - **Nightly boot tests:** every core boots a test game in a headless browser each night, so a broken core is caught before players find it.
 - **Core health dashboard (admins):** opt-in reports on frame rate, audio stutter, crashes and boot failures per core and per game, to show where performance work matters most.
 
@@ -25,7 +25,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Faster slow cores:** profiling and tuning the cores that struggle in the browser, starting with the heaviest systems.
 - **Automatic quality settings:** measure the device on first play and choose sensible frame skip, shader and resolution settings, with a clear note when a game is too heavy for the device.
 - **Instant loading:** cache cores and BIOS files in the browser, and start fetching a game's core as soon as its card opens.
-- **Stream disc games on demand:** PlayStation, PSP, Sega CD, Saturn, PC Engine CD, PC-FX, 3DO and future disc systems start in seconds instead of downloading the whole disc first. Only the parts of the disc a game reads are fetched (with read-ahead, and compressed CHDs where possible), and recently used parts stay cached for faster repeat loads.
+- **Stream disc games on demand:** ✅ done for PlayStation, Sega CD, Saturn and PC Engine CD / TurboGrafx CD: games start in seconds, only the parts of the disc a game reads are fetched first, the rest downloads in the background, and the whole disc is kept on the device for the next launch. Still to come: PSP (its emulator reads the disc from a background thread, which needs a different approach) and future disc systems.
 - **Device speed check:** a built-in test showing what a browser or device supports (graphics acceleration, WebAssembly features, threads).
 
 ### Easier for newcomers
@@ -50,6 +50,9 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Run-ahead:** lower input latency on capable systems, with a latency and frame-time stats overlay.
 - **ROM patches:** apply IPS/BPS patches at load time (fan translations, bug fixes, quality-of-life hacks) without touching the original game file.
 - **Weekly challenge:** a featured game with the same starting point for everyone and a score or time leaderboard.
+
+### Matchmaking (idea, on the back burner)
+- **Quick match for fighting games and other head-to-head classics:** pick a game, press "Find a match", and get paired with someone waiting for the same game, ideally someone with a good connection to you. Could grow into casual and ranked queues with simple win/loss ratings. Worth doing once there are enough players online at once to make the queues work.
 
 ### More systems
 - **PlayStation 2 (experimental):** a test of the Play! emulator's browser build on a handful of games. If enough run at full speed in Chrome on a fast PC, PS2 arrives as an experimental system that needs HTTPS, using disc streaming for its large games.

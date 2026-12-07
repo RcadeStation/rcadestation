@@ -136,6 +136,7 @@ export const SYSTEM_BUTTONS = {
   pce: PCE, tg16: PCE, pcecd: PCE, tgcd: PCE, sgx: PCE,
   n64: [b(0, "A"), b(1, "B"), b(12, "Z"), b(10, "L"), b(11, "R"), b(3, "Start"), ...DPAD, ...LSTICK,
     b(23, "C ↑"), b(22, "C ↓"), b(21, "C ←"), b(20, "C →")],
+  dos: [b(0, "Button 1"), b(8, "Button 2"), b(1, "Button 3"), b(9, "Button 4"), b(10, "L"), b(11, "R"), b(2, "Select"), b(3, "Start"), ...DPAD, ...LSTICK],
   arcade: [b(0, "Button 1"), b(8, "Button 2"), b(1, "Button 3"), b(9, "Button 4"), b(10, "Button 5"), b(11, "Button 6"),
     b(2, "Coin"), b(3, "Start"), ...DPAD],
   a2600: [b(0, "Fire"), b(2, "Select"), b(3, "Reset"), ...DPAD],
@@ -351,7 +352,7 @@ export const DEFAULT_PREFS = {
   video: { shader: "auto", aspect: "core", smooth: false, integer: false, rev: 1 },   // shader "auto": the console's default look
   audio: { volume: 0.8 },
   input: {
-    layout: "positional", menuCombo: ["guide", "select+start"],
+    layout: "positional", menuCombo: ["guide", "select+start"], touchPad: "auto",
     custom: {}, // {player: {retroIndex: label}} for every system
     ffKey: "select+rb", ffMode: "toggle", ffSpeed: "3",
   },

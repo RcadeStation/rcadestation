@@ -1,6 +1,7 @@
 <script>
   // The systems, grouped by maker (the main menu is in TopNav).
   import { app, route, navigate } from "../lib/state.svelte.js";
+  import Icon from "./Icon.svelte";
 
   let groups = $derived.by(() => {
     const g = new Map();
@@ -18,7 +19,11 @@
   const active = (p) => route.path === p;
 </script>
 
-<aside>
+<aside class:open={app.drawer === "systems"}>
+  <div class="drawer-head">
+    <span>Systems</span>
+    <button class="close" onclick={() => (app.drawer = null)} aria-label="Close"><Icon name="close" size={22} /></button>
+  </div>
   <div class="systems">
     {#each groups as [maker, systems]}
       <div class="maker">{maker}</div>
@@ -59,8 +64,18 @@
   .systems .cert { display: inline-flex; flex: none; margin-left: -0.3rem; }
   .systems .cert svg { width: 13px; height: 13px; fill: var(--gold, #ffc940); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--gold, #ffc940) 55%, transparent)); }
   .none { padding: 1rem 0.75rem; font-size: 0.9rem; }
+  .drawer-head { display: none; }
+  /* phones: a drawer from the left, opened from the menu button */
   @media (max-width: 860px) {
-    aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
-    .systems { display: none; }
+    aside {
+      position: fixed; top: 0; left: 0; bottom: 0; z-index: 60; width: min(86vw, 330px); height: auto;
+      padding: max(0.6rem, env(safe-area-inset-top)) 0.9rem max(1rem, env(safe-area-inset-bottom));
+      background: var(--bg); border-right: 1px solid var(--line); box-shadow: 20px 0 60px -20px rgba(0, 0, 0, 0.7);
+      transform: translateX(-105%); transition: transform 0.22s ease; visibility: hidden;
+    }
+    aside.open { transform: none; visibility: visible; }
+    .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 0.3rem 0.4rem 0.2rem 0.75rem; font-weight: 700; font-size: 1.1rem; }
+    .close { all: unset; cursor: pointer; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; }
+    .systems a { padding: 0.7rem 0.75rem; font-size: 1rem; }
   }
 </style>

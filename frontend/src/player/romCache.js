@@ -43,7 +43,7 @@ const req = (r) => new Promise((resolve, reject) => { r.onsuccess = () => resolv
 export const cacheable = (url) => typeof url === "string" && /^\/api\/games\/\d+\/(rom|file)\//.test(url);
 
 /** The server's description of the file now: size and date (a HEAD request). */
-async function tagOf(url) {
+export async function tagOf(url) {
   const r = await fetch(url, { method: "HEAD", credentials: "same-origin" });
   if (!r.ok) return null;
   const size = Number(r.headers.get("content-length") || 0);
@@ -73,13 +73,13 @@ export async function get(url) {
 /** Store a downloaded file (in the background; failures only cost a re-download). */
 export async function put(url, data) {
   try {
-    const size = data.byteLength;
+    const size = data instanceof Blob ? data.size : data.byteLength;
     if (size < MIN_SIZE) return;
     const now = await tagOf(url);
     if (!now || now.size !== size) return;
     navigator.storage?.persist?.().catch(() => {});
     await makeRoom(url, size);
-    const blob = new Blob([data]);
+    const blob = data instanceof Blob ? data : new Blob([data]);
     await run(["files", "meta"], "readwrite", (tx) => {
       tx.objectStore("files").put(blob, url);
       tx.objectStore("meta").put({ tag: now.tag, size, used: Date.now() }, url);

@@ -185,6 +185,11 @@ SYSTEMS: list[System] = [
     System("amiga", "Commodore Amiga", "Amiga", "Commodore", 1985, "puae",
            ["adf", "hdf", "lha", "ipf", "m3u", "zip"], "Commodore - Amiga", ["amiga"],
            [Bios("kick34005.A500", required=True), Bios("kick40068.A1200"), Bios("kick40063.A600")]),
+    # ---- PC
+    System("dos", "MS-DOS PC", "DOS", "PC", 1981, "dosbox_pure",
+           ["zip", "dosz", "exe", "com", "bat", "iso", "cue", "img", "ima", "vhd", "m3u"], "DOS",
+           ["ms-dos", "msdos", "dos", "pc dos", "ibm pc"], threads=True, available=False,
+           note="Waiting on EmulatorJS 4.3: the DOSBox Pure build in 4.2.3 crashes as soon as DOS starts."),
 ]
 
 BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}

@@ -1,6 +1,7 @@
 import { registerGbShader } from "./gbShader.js";
 import { PACK_EXT, unpackSaves } from "./memstick.js";
 import * as romCache from "./romCache.js";
+import * as discStream from "./discStream.js";
 import { readLabel } from "../lib/padfix.js";
 // Bridge between RcadeStation and EmulatorJS.
 //
@@ -87,6 +88,12 @@ function patchGameManager(extraCfg) {
       // filesystem writes as empty files. Hand it bytes instead.
       const origWrite = cls.prototype.writeFile;
       cls.prototype.writeFile = function (path, data) {
+        const st = discStream.streamOf(data);   // another disc of a streamed game
+        if (st) {
+          const r = origWrite.call(this, path, new Uint8Array(data));
+          discStream.attach(this.FS, path, st);
+          return r;
+        }
         return origWrite.call(this, path, data instanceof ArrayBuffer ? new Uint8Array(data) : data);
       };
       const orig = cls.prototype.getRetroArchCfg;
@@ -135,6 +142,18 @@ function patchMultiDisc() {
         return (async () => {
           const hit = await romCache.get(path);
           if (hit) return { data: hit.data, headers: { "content-length": String(hit.size) } };
+          // a disc game not on this device yet: stream it (see discStream.js)
+          // (not for threaded cores yet: PSP reads its disc from a worker thread,
+          // and a read waiting on the network there stalls the page)
+          if (!window.EJS_threads && (path === this.config.gameUrl || Object.values(this.config.externalFiles || {}).includes(path))) {
+            const tag = await romCache.tagOf(path).catch(() => null);
+            if (tag && discStream.streamable(path, tag.size)) {
+              const st = new discStream.DiscStream(path, tag.size);
+              if (path === this.config.gameUrl) this.rcadeStream = st;
+              (this.rcadeStreams ||= []).push(st);
+              return { data: discStream.placeholder(st), headers: { "content-length": "16" } };
+            }
+          }
           const label = this.localization?.("Download Game Data") || "Downloading";
           const progress = progressCB || ((pct) => { if (this.textElem) this.textElem.innerText = label + pct; });
           const res = await origDl.call(this, path, progress, notWithPath, opts);
@@ -160,6 +179,17 @@ function patchMultiDisc() {
       const orig = cls.prototype.checkCompression;
       cls.prototype.checkCompression = function (data, msg, cb) {
         if (typeof cb !== "function") return orig.call(this, data, msg, cb);
+        // a streamed disc: let EmulatorJS write its stand-in, then make that file lazy
+        const st = discStream.streamOf(data);
+        if (st) {
+          const FS = this.gameManager.FS;
+          const write = FS.writeFile;
+          let at = null;
+          FS.writeFile = function (p, d, o) { if (discStream.streamOf(d)) at = p; return write.call(this, p, d, o); };
+          try { cb("!!notCompressedData", data); } finally { FS.writeFile = write; }
+          if (at) discStream.attach(FS, at, st);
+          return Promise.resolve();
+        }
         let m3u = null;
         const wrapped = (name, fileData) => {
           if (m3u === null) m3u = /\.m3u$/i.test(name);

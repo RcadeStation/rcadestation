@@ -6,6 +6,8 @@
   import { autoFocus } from "../lib/gamepad.js";
   import Icon from "./Icon.svelte";
   import ArtPicker from "./ArtPicker.svelte";
+  import Avatar from "./Avatar.svelte";
+  import { deviceHeaders } from "../lib/device.js";
   let fixing = $state(false);
 
   let { id } = $props();
@@ -36,16 +38,72 @@
     return `${Math.floor(h) || ""}${h % 1 ? "½" : ""} h`;
   }
 
+  // the story around the game: other platforms, origin, Wikipedia, memories, my mark
+  let story = $state(null);
+  async function loadStory() {
+    try { story = await api.get(`/api/games/${id}/info`); } catch { story = null; }
+  }
+  async function setMark(kind) {
+    const next = story?.mark === kind ? null : kind;
+    try {
+      const r = await api.put(`/api/games/${id}/mark`, { kind: next });
+      story.mark = r.mark;
+      if (r.mark) toast(r.mark === "loved" ? "Marked as a childhood favourite" : "Marked as played before");
+    } catch (e) { toast(e.message); }
+  }
+  let memText = $state("");
+  let memBusy = $state(false);
+  async function addMemory() {
+    if (memText.trim().length < 3 || memBusy) return;
+    memBusy = true;
+    try { story.memories = await api.post(`/api/games/${id}/memories`, { text: memText }); memText = ""; }
+    catch (e) { toast(e.message); }
+    memBusy = false;
+  }
+  async function delMemory(m) {
+    try { await api.del(`/api/memories/${m.id}`); story.memories = story.memories.filter((x) => x.id !== m.id); }
+    catch (e) { toast(e.message); }
+  }
+
   let ach = $state(null);
   async function loadAch() {
     try { ach = await api.get(`/api/games/${id}/achievements`); } catch { ach = null; }
   }
 
+  // in-game save history: every copy the server got, thinned out over time
+  let saveHist = $state(null);
+  let showHist = $state(false);
+  let histBusy = $state(false);
+  async function loadSaves() {
+    try { saveHist = await api.get(`/api/games/${id}/save/history`); } catch { saveHist = null; }
+  }
+  const byId = (vid) => saveHist?.versions.find((v) => v.id === vid);
+  const whereFrom = (v) => v.device || "an earlier version of RcadeStation";
+  function when(t) {
+    const d = new Date(t * 1000);
+    const day = d.toDateString() === new Date().toDateString() ? "Today" : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+    return `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  }
+  async function restoreSave(v) {
+    histBusy = true;
+    try {
+      saveHist = await api.post(`/api/games/${id}/save/history/${v.id}/restore`, undefined, { headers: deviceHeaders() });
+      toast(`Save from ${when(v.created_at)} restored. The one it replaced is kept in the history.`);
+    } catch (e) { toast(e.message); }
+    histBusy = false;
+  }
+  async function keepCurrent() {
+    try { saveHist = await api.post(`/api/games/${id}/save/resolve`); toast("Keeping the current save"); }
+    catch (e) { toast(e.message); }
+  }
+
   async function load() {
     try {
       g = await api.get(`/api/games/${id}`);
+      if (g.has_save) loadSaves();
       loadAch();
       loadBeat();
+      loadStory();
       setTimeout(() => autoFocus(document.querySelector(".sheet")), 30);
     } catch (e) {
       err = e.message;
@@ -100,6 +158,7 @@
             {#if g.region}<span class="chip">{g.region}</span>{/if}
           </div>
 
+          {#if story?.origin}<div class="origin"><Icon name="info" size={15} /> {story.origin}, and came to {g.system.name} later.</div>{/if}
           {#if g.description}<p class="desc">{g.description}</p>{/if}
           {#if g.bios_missing?.length}
             <div class="warn">Missing BIOS: {g.bios_missing.join(", ")}. Ask your admin to add it under Settings → BIOS.</div>
@@ -121,6 +180,14 @@
             <button class="btn" onclick={() => toggleFav(g)}>
               <span style:color={g.fav ? "#ffd34d" : ""}>★</span> {g.fav ? "Favorited" : "Favorite"}
             </button>
+            {#if story}
+              <button class="btn" class:on={story.mark === "played"} onclick={() => setMark("played")} title="You played it before, here or anywhere else: recommendations take it into account">
+                <Icon name="check" size={16} /> {story.mark === "played" ? "Played before" : "I've played this"}
+              </button>
+              <button class="btn" class:on={story.mark === "loved"} onclick={() => setMark("loved")} title="A childhood favourite: recommendations lean towards games like it">
+                <span class="heart" class:full={story.mark === "loved"}><Icon name="heart" size={16} /></span> Childhood favourite
+              </button>
+            {/if}
           </div>
 
           {#if beat}
@@ -153,6 +220,72 @@
         </div>
       </div>
 
+      {#if story && (story.platforms.length || story.versions.length || story.wiki?.facts?.length || story.wiki?.ports?.length)}
+        <div class="story">
+          {#if story.platforms.length > 1 || story.versions.length}
+            <div class="section-title"><Icon name="disc" /> Also released on</div>
+            <div class="plats">
+              {#each story.platforms.filter((p) => !p.this) as p}
+                {#if p.game_id}
+                  <button class="plat here" onclick={() => (app.sheet = p.game_id)} title="In your library: open this version">{p.name}{p.year ? ` · ${p.year}` : ""} <span class="go">Open ›</span></button>
+                {:else}
+                  <span class="plat">{p.name}{p.year ? ` · ${p.year}` : ""}</span>
+                {/if}
+              {/each}
+              {#each story.versions.filter((v) => !story.platforms.some((p) => p.game_id === v.id)) as v}
+                <button class="plat here" onclick={() => (app.sheet = v.id)} title="In your library: open this version">{v.system} <span class="go">Open ›</span></button>
+              {/each}
+            </div>
+          {/if}
+
+          {#if story.wiki?.facts?.length}
+            <div class="section-title"><Icon name="star" /> Did you know?</div>
+            <ul class="facts">{#each story.wiki.facts as f}<li>{f}</li>{/each}</ul>
+          {/if}
+
+          {#if story.wiki?.ports?.length}
+            <div class="section-title"><Icon name="info" /> Versions and ports</div>
+            {#each story.wiki.ports as p, i}
+              <details class="port" open={i === 0}>
+                <summary>{p.heading}</summary>
+                <p>{p.text}</p>
+              </details>
+            {/each}
+          {/if}
+
+          {#if story.wiki}
+            <div class="credit muted">Facts and port notes from <a href={story.wiki.url} target="_blank" rel="noopener">Wikipedia: {story.wiki.title} ↗</a>,
+              text under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.
+              {#if story.igdb_url}Platforms from <a href={story.igdb_url} target="_blank" rel="noopener">IGDB ↗</a>.{/if}</div>
+          {:else if story.igdb_url}
+            <div class="credit muted">Platforms from <a href={story.igdb_url} target="_blank" rel="noopener">IGDB ↗</a>.</div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if story}
+        <div class="story">
+          <div class="section-title"><Icon name="heart" /> Memories {#if story.memories.length}<span class="count">{story.memories.length}</span>{/if}</div>
+          <div class="mem-add">
+            <textarea rows="2" maxlength="500" placeholder={`Got a memory of ${g.title}? Rented it every weekend, beat it with your brother, never got past level 3…`}
+              bind:value={memText} onkeydown={(e) => { e.stopPropagation(); if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) addMemory(); }}></textarea>
+            <button class="btn" disabled={memText.trim().length < 3 || memBusy} onclick={addMemory}>Share</button>
+          </div>
+          {#each story.memories as m (m.id)}
+            <div class="mem">
+              <Avatar avatar={m.avatar} name={m.username} size={30} />
+              <div class="mem-body">
+                <div class="mem-head"><b>{m.username}</b> <span class="muted">{fmtAgo(m.created_at)}{m.other_version ? " · about another version" : ""}</span>
+                  {#if m.can_delete}<button class="btn small icon" onclick={() => delMemory(m)} aria-label="Delete memory"><Icon name="trash" size={14} /></button>{/if}</div>
+                <p>{m.text}</p>
+              </div>
+            </div>
+          {:else}
+            <div class="muted small">No memories yet. Be the first to share one.</div>
+          {/each}
+        </div>
+      {/if}
+
       {#if ach && ach.status !== "not_linked" && ach.status !== "no_console"}
         <div class="ach">
           <div class="section-title"><Icon name="trophy" /> RetroAchievements
@@ -177,6 +310,47 @@ ${a.description}`}>
             <div class="muted">Achievement lookup for {g.system.name} disc images isn't available yet.</div>
           {:else if ach.status === "error"}
             <div class="muted">{ach.error}</div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if saveHist?.versions.length}
+        {@const cur = saveHist.versions.find((v) => v.current)}
+        <div class="states saves">
+          <div class="section-title"><Icon name="save" /> In-game save
+            {#if cur}<span class="count">saved {fmtAgo(cur.created_at)}{cur.device ? ` on ${cur.device}` : ""}</span>{/if}
+          </div>
+          {#if saveHist.conflict}
+            {@const now = byId(saveHist.conflict.current)}
+            {@const other = byId(saveHist.conflict.other)}
+            {#if now && other}
+              <div class="warn conflict">
+                <div>This game was saved on two devices at once. The save from <b>{whereFrom(now)}</b> ({when(now.created_at)}) is the one you'll play.
+                  The save from <b>{whereFrom(other)}</b> ({when(other.created_at)}) is kept too.</div>
+                <div class="row">
+                  <button class="btn small" disabled={histBusy} onclick={() => restoreSave(other)}>Use the one from {whereFrom(other)}</button>
+                  <button class="btn small" disabled={histBusy} onclick={keepCurrent}>Keep the current one</button>
+                </div>
+              </div>
+            {/if}
+          {/if}
+          <button class="btn small" onclick={() => (showHist = !showHist)} aria-expanded={showHist}>
+            <Icon name="clock" size={15} /> {showHist ? "Hide save history" : `Save history (${saveHist.versions.length})`}
+          </button>
+          {#if showHist}
+            <p class="muted small">Every save is backed up when it reaches the server. Recent ones are all kept; older ones are thinned to one an hour, then one a day, then one a week (for six months).
+              Restoring never deletes anything: the save it replaces stays here.</p>
+            <div class="hist">
+              {#each saveHist.versions as v (v.id)}
+                <div class="hv" class:cur={v.current}>
+                  <div class="hw"><b>{when(v.created_at)}</b>
+                    <span class="muted">{whereFrom(v)} · {fmtBytes(v.size)}{v.reason === "restored" ? " · restored" : ""}{v.pinned ? " · kept after a clash" : ""}</span></div>
+                  {#if v.current}<span class="chip">Current</span>
+                  {:else}<button class="btn small" disabled={histBusy} onclick={() => restoreSave(v)}><Icon name="restart" size={14} /> Restore</button>{/if}
+                  <a class="btn small icon" href={`/api/games/${id}/save/history/${v.id}`} download aria-label="Download this save" title="Download this save"><Icon name="folder" size={14} /></a>
+                </div>
+              {/each}
+            </div>
           {/if}
         </div>
       {/if}
@@ -251,6 +425,41 @@ ${a.description}`}>
   .bsrc a.btn { text-decoration: none; }
   .warn { margin-top: 1rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); font-size: 0.9rem; }
   .states { padding: 0 2rem 2rem; }
+  .saves { padding-bottom: 1.5rem; }
+  .conflict { margin: 0 0 0.8rem; display: grid; gap: 0.6rem; }
+  .conflict .row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .hist { display: grid; gap: 0.35rem; max-height: 22rem; overflow-y: auto; padding: 0.2rem; }
+  .hv { display: flex; align-items: center; gap: 0.7rem; padding: 0.5rem 0.8rem; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+  .hv.cur { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+  .hw { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0.2rem 0.7rem; font-size: 0.88rem; align-items: baseline; }
+  .hv a.btn { text-decoration: none; }
+  .origin { display: flex; gap: 0.45rem; align-items: center; margin-top: 0.9rem; font-size: 0.9rem; font-weight: 600; color: var(--accent-2); }
+  .origin :global(svg) { flex: none; }
+  .btn.on { background: var(--grad-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+  .heart.full :global(svg) { fill: #ff5c8a; stroke: #ff5c8a; }
+  .story { padding: 0 2rem 1.5rem; }
+  .story .section-title { margin-top: 0.4rem; }
+  .plats { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1.1rem; }
+  .plat { padding: 0.4rem 0.8rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); font-size: 0.85rem; color: var(--muted); }
+  button.plat { all: unset; cursor: pointer; padding: 0.4rem 0.8rem; border-radius: 999px; font-size: 0.85rem; color: var(--text);
+    background: var(--grad-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+  button.plat:hover, button.plat:focus-visible { box-shadow: inset 0 0 0 2px var(--sky); }
+  .go { color: var(--sky); font-weight: 700; margin-left: 0.2rem; }
+  .facts { margin: 0 0 1.1rem; padding-left: 1.2rem; line-height: 1.55; font-size: 0.92rem; color: color-mix(in srgb, var(--text) 86%, transparent); }
+  .facts li + li { margin-top: 0.45rem; }
+  .port { margin-bottom: 0.5rem; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); padding: 0.6rem 0.9rem; }
+  .port summary { cursor: pointer; font-weight: 700; font-size: 0.92rem; }
+  .port p { margin: 0.5rem 0 0.1rem; line-height: 1.55; font-size: 0.9rem; color: color-mix(in srgb, var(--text) 84%, transparent); }
+  .credit { font-size: 0.75rem; margin-top: 0.6rem; }
+  .mem-add { display: flex; gap: 0.6rem; align-items: flex-end; margin-bottom: 1rem; }
+  .mem-add textarea { flex: 1; resize: vertical; min-height: 2.8rem; padding: 0.6rem 0.8rem; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--surface-2); color: var(--text); font: inherit; font-size: 0.9rem; }
+  .mem { display: flex; gap: 0.7rem; padding: 0.6rem 0; border-top: 1px solid var(--line); }
+  .mem-body { flex: 1; min-width: 0; }
+  .mem-head { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; }
+  .mem-head .btn { margin-left: auto; }
+  .mem p { margin: 0.25rem 0 0; line-height: 1.5; font-size: 0.92rem; overflow-wrap: anywhere; }
+  .small { font-size: 0.85rem; }
   .shot.stale { opacity: 0.45; filter: grayscale(1); cursor: not-allowed; }
   .ach { padding: 0 2rem 1.5rem; }
   .bar { height: 6px; border-radius: 6px; background: var(--surface-2); overflow: hidden; margin-bottom: 1rem; }
@@ -277,5 +486,6 @@ ${a.description}`}>
     .body { grid-template-columns: 1fr; margin-top: -80px; }
     .cover { width: 140px; }
     .info { padding-top: 0; }
+    .story { padding: 0 1rem 1.2rem; }
   }
 </style>

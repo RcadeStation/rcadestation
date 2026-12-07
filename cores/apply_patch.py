@@ -347,3 +347,12 @@ void audio_driver_sample(int16_t left, int16_t right)
    if (rcade_mute_audio)
       return;
 #endif""")
+
+# PC Engine CD audio: the core brings its own libchdr and must not get RetroArch's too.
+# Built with HAVE_CHD=1, RetroArch links an older libchdr whose chd_* functions
+# win over the core's at link time; FLAC-compressed audio hunks then fail to
+# decode (chd_read_sector error=27) and CD music plays as noise. EmulatorJS
+# already lists pcsx_rearmed here for the same reason (EmulatorJS issue #1248).
+edit("emulatorjs/build-emulatorjs.sh",
+     'noCHD=("mame2003" "mame2003_plus" "pcsx_rearmed")',
+     'noCHD=("mame2003" "mame2003_plus" "pcsx_rearmed" "mednafen_pce")')

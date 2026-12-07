@@ -1,4 +1,6 @@
 <script>
+  import CrtBezel from "./CrtBezel.svelte";
+  import { BEZEL } from "../lib/bezel.js";
   // Runs the emulator in a same-origin iframe. Tearing the iframe down on exit
   // frees all of the core's memory, and the page keeps the user's
   // click activation, so audio is allowed to start.
@@ -6,6 +8,7 @@
   import { app, loadSystems, navigate } from "../lib/state.svelte.js";
   import { send, lobby } from "../lib/lobby.svelte.js";
   import Avatar from "./Avatar.svelte";
+  import Icon from "./Icon.svelte";
   import { autoFocus } from "../lib/gamepad.js";
 
   let frame;
@@ -44,6 +47,7 @@
         close();
       }
       if (e.data?.type === "rcade:fullscreen") toggleFs();
+      if (e.data?.type === "rcade:hud") { hudVol = Number(e.data.volume) || 0; if (!e.data.quiet) pokeHud(); }
       if (e.data?.type === "rcade:title") document.title = e.data.title;
       // in-game quick chat: the lobby in multiplayer, otherwise the people watching you
       if (e.data?.type === "rcade:chat-send") send(p.netplay ? "chat" : "wchat", { text: String(e.data.text || "").slice(0, 300) });
@@ -72,14 +76,21 @@
   let box = $state(null);       // the middle column, for the watch TV
   let big = $state(false);      // watching: TV blown up to the whole window
   let tvMode = $derived(!!p.watch && !big);
-  // The watch scene: the site's own picture if an admin added one
-  // (data/media/overlays/scene.webp, screen opening in the same place as the
-  // default's), else the CRT room (based on TreyM's "JCPenney Bedroom"
-  // RetroArch overlay), else the drawn CRT scene.
-  const SCENES = ["/media/overlays/scene.webp", "/overlays/crt-room.webp", "/overlays/crt-default.svg"];
-  let sceneIdx = $state(0);
-  let SCENE = $derived(SCENES[sceneIdx]);
-  let sceneOk = $state(true);   // without any scene image, the game fills the frame
+  // the watch page's TV: a glossy black CRT bezel with the game reflected on it
+  const scr = BEZEL.screen;
+  // the player's volume bar is under the CRT layer: the TV shows its own,
+  // with the full-screen switch, on mouse movement (over the game the player
+  // reports it with rcade:hud)
+  let hudShown = $state(false), hudVol = $state(1), hudHover = false, hudTimer, preMute = 0.6;
+  function pokeHud() {
+    hudShown = true;
+    clearTimeout(hudTimer);
+    hudTimer = setTimeout(() => { if (!hudHover) hudShown = false; }, 2500);
+  }
+  function setHudVol(v) {
+    hudVol = v;
+    frame?.contentWindow?.postMessage({ type: "rcade:set-volume", volume: v }, location.origin);
+  }
 
   function toggleFs() {
     if (p.watch) big = !big;
@@ -103,6 +114,10 @@
   }
 
   function close() {
+    // Take focus back from the game frame before it goes away: removing a
+    // focused iframe leaves the page itself unfocused, and the controller
+    // stays ignored until the user clicks somewhere.
+    window.focus();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     const id = p.id;
     send("presence", { game_id: null });
@@ -135,12 +150,27 @@
       </div>
     </header>
   {/if}
-  <div class="frame-wrap" class:scene={tvMode} class:plain={tvMode && !sceneOk}>
+  <div class="frame-wrap" class:scene={tvMode} role="presentation" onpointermove={() => tvMode && pokeHud()} style:--bx={BEZEL.box}
+    style:--sx={`${scr.x * 100}%`} style:--sy={`${scr.y * 100}%`} style:--sw={`${scr.w * 100}%`} style:--sh={`${scr.h * 100}%`}>
     <div class="frame-in" class:screen={tvMode}>
       <iframe bind:this={frame} {src} title={p.watch ? `Watching ${p.watch.name || ""}` : "Game"} allow="gamepad; fullscreen; autoplay; cross-origin-isolated"></iframe>
     </div>
-    {#if tvMode && sceneOk}
-      <img class="scene-img" src={SCENE} alt="" aria-hidden="true" onerror={() => { if (sceneIdx < SCENES.length - 1) sceneIdx++; else sceneOk = false; }} />
+    {#if tvMode}
+      <CrtBezel {frame} />
+      <div class="tv-hud" role="presentation" onpointermove={pokeHud}>
+        <div class="hudbar" class:shown={hudShown} role="group" aria-label="Volume"
+          onpointerenter={() => { hudHover = true; pokeHud(); }} onpointerleave={() => { hudHover = false; pokeHud(); }}>
+          <button tabindex="-1" onclick={(e) => { if (hudVol > 0) { preMute = hudVol; setHudVol(0); } else setHudVol(preMute || 0.6); e.currentTarget.blur(); }}
+            aria-label={hudVol > 0 ? "Mute" : "Unmute"} title={hudVol > 0 ? "Mute" : "Unmute"}><Icon name={hudVol > 0 ? "volume" : "mute"} size={20} /></button>
+          <input tabindex="-1" type="range" min="0" max="1" step="0.05" value={hudVol} style:--pct={`${hudVol * 100}%`}
+            oninput={(e) => setHudVol(Number(e.currentTarget.value))} onpointerup={(e) => e.currentTarget.blur()} aria-label="Volume" />
+          <span class="pct">{Math.round(hudVol * 100)}</span>
+        </div>
+        <div class="hudbar right" class:shown={hudShown} role="group" aria-label="Screen"
+          onpointerenter={() => { hudHover = true; pokeHud(); }} onpointerleave={() => { hudHover = false; pokeHud(); }}>
+          <button class="wide" tabindex="-1" onclick={(e) => { toggleFs(); e.currentTarget.blur(); }} title="Full screen"><Icon name="expand" size={20} /><span>Full screen</span></button>
+        </div>
+      </div>
     {/if}
   </div>
   {#if tvMode}
@@ -172,20 +202,32 @@
   .host .frame-wrap, .host .frame-in { width: 100%; height: 100%; }
   .back-to-tv { position: absolute; top: 12px; right: 12px; z-index: 1; opacity: 0.8; }
 
-  /* the watch page: a room scene with a CRT, the game in its screen.
-     The default scene is public/overlays/crt-default.svg (1920x1080); a custom
-     data/media/overlays/scene.webp must keep the screen opening below. */
+  /* the watch page: the game on a CRT (components/CrtBezel.svelte draws the
+     set around the screen opening; lib/bezel.js holds the geometry) */
   .theater { position: fixed; bottom: 0; z-index: 40; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto minmax(0, 1fr);
     column-gap: 1.2rem; row-gap: 0.9rem; padding: 1.2rem 1.6rem 1.4rem; background: var(--backdrop); overflow: hidden; }
   .w-head { grid-column: 1; display: flex; align-items: center; gap: 1rem; }
   .w-title { font-size: 1.15rem; }
   .w-actions { margin-left: auto; display: flex; gap: 0.5rem; }
-  .scene { grid-column: 1; grid-row: 2; position: relative; align-self: start; justify-self: center; aspect-ratio: 16 / 9;
-    width: min(100%, calc((100vh - var(--top) - 7rem) * 16 / 9)); border-radius: 18px; overflow: hidden; box-shadow: 0 30px 70px -20px rgba(0,0,0,.8); }
-  .screen { position: absolute; left: 25.16%; top: 17.87%; width: 49.64%; height: 64.63%; background: #000; overflow: hidden; border-radius: 3% / 4%; }
+  .scene { grid-column: 1; grid-row: 2; position: relative; align-self: center; justify-self: center; aspect-ratio: var(--bx);
+    width: min(100%, calc((100vh - var(--top) - 7rem) * var(--bx))); }
+  .screen { position: absolute; left: var(--sx); top: var(--sy); width: var(--sw); height: var(--sh); background: #000; overflow: hidden; border-radius: 1% / 1.3%; }
   .screen iframe { position: absolute; inset: 0; }
-  .scene-img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
-  .scene.plain .screen { inset: 0; width: auto; height: auto; border-radius: 18px; }
+  /* volume + full screen over the TV (bottom corners of the frame), shown on mouse movement */
+  .tv-hud { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+  .hudbar { position: absolute; left: 3%; bottom: 2.5%; display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem 0.35rem 0.4rem;
+    border-radius: 99px; background: rgba(8, 6, 24, 0.72); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px); color: #fff;
+    opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.3s, transform 0.3s; }
+  .hudbar.right { left: auto; right: 3%; padding: 0.35rem; }
+  .hudbar.shown { opacity: 1; transform: none; pointer-events: auto; }
+  .hudbar button { all: unset; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+  .hudbar button.wide { width: auto; height: 34px; padding: 0 0.9rem 0 0.6rem; border-radius: 99px; display: flex; gap: 0.5rem; font-size: 0.85rem; font-weight: 600; }
+  .hudbar button:hover { background: rgba(255,255,255,.12); }
+  .hudbar input { appearance: none; width: 140px; height: 6px; border-radius: 99px; cursor: pointer;
+    background: linear-gradient(90deg, var(--accent) var(--pct), rgba(255,255,255,.22) var(--pct)); }
+  .hudbar input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+  .hudbar input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #fff; }
+  .hudbar .pct { min-width: 2ch; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.8; }
   .tv-chat { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; min-height: 0; border-radius: 18px;
     background: var(--surface-solid, var(--bg)); border: 1px solid var(--line); padding: 0.9rem; gap: 0.6rem; align-self: stretch; }
   .tc-h { font-weight: 700; font-size: 0.95rem; }

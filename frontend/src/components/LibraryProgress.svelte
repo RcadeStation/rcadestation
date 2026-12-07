@@ -22,20 +22,48 @@
     picker.value = "";
     picker.click();
   }
-  async function send(file) {
+  // Files go up in pieces (proxies such as Cloudflare refuse bodies over
+  // 100 MB, and a disc is up to 700 MB), then the server checks them.
+  async function send(fileList) {
     const title = picking;
-    if (!file || !title) return;
-    up[title] = { state: "busy", msg: `Checking ${file.name}…` };
+    const files = Array.from(fileList || []);
+    if (!files.length || !title) return;
+    const total = files.reduce((n, f) => n + f.size, 0);
+    const fail = async (r) => { const j = await r.json().catch(() => ({})); throw new Error(j.detail || `Upload failed (${r.status})`); };
+    let id = null;
     try {
-      const r = await fetch(`/api/systems/${systemId}/upload?title=${encodeURIComponent(title)}&filename=${encodeURIComponent(file.name)}`,
-        { method: "POST", body: file, credentials: "same-origin", headers: { "content-type": "application/octet-stream" } });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.detail || `Upload failed (${r.status})`);
-      up[title] = { state: "done", msg: `Added as ${j.file_name}. Thank you!` };
+      up[title] = { state: "busy", msg: "Starting…" };
+      const r0 = await fetch(`/api/systems/${systemId}/uploads`, { method: "POST", credentials: "same-origin",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ title, files: files.map((f) => ({ name: f.name, size: f.size })) }) });
+      if (!r0.ok) await fail(r0);
+      const { id: uid, chunk } = await r0.json();
+      id = uid;
+      let sent = 0;
+      for (let i = 0; i < files.length; i++) {
+        for (let off = 0; off < files[i].size; off += chunk) {
+          const part = files[i].slice(off, Math.min(files[i].size, off + chunk));
+          const r = await fetch(`/api/uploads/${id}/${i}?offset=${off}`, { method: "PUT", body: part, credentials: "same-origin",
+            headers: { "content-type": "application/octet-stream" } });
+          if (!r.ok) await fail(r);
+          sent += part.size;
+          up[title] = { state: "busy", msg: `Uploading… ${Math.floor((100 * sent) / total)}% of ${(total / 1048576).toFixed(0)} MB` };
+        }
+      }
+      let st = await (async () => { const r = await fetch(`/api/uploads/${id}/finish`, { method: "POST", credentials: "same-origin" }); if (!r.ok) await fail(r); return r.json(); })();
+      while (st.state === "checking") {
+        up[title] = { state: "busy", msg: st.msg || "Checking…" };
+        await new Promise((r) => setTimeout(r, 1500));
+        const r = await fetch(`/api/uploads/${id}`, { credentials: "same-origin" });
+        if (!r.ok) await fail(r);
+        st = await r.json();
+      }
+      if (st.state !== "done") throw new Error(st.msg || "The upload wasn't accepted.");
+      up[title] = { state: "done", msg: st.msg };
       if (c) c = { ...c, owned: c.owned + 1, percent: Math.round((1000 * (c.owned + 1)) / c.total) / 10 };
       window.dispatchEvent(new CustomEvent("rcade:library-changed", { detail: { systemId } }));
     } catch (e) {
       up[title] = { state: "error", msg: e.message };
+      if (id) fetch(`/api/uploads/${id}`, { method: "DELETE", credentials: "same-origin" }).catch(() => {});
     }
   }
 
@@ -84,15 +112,15 @@
         </div>
         <button class="btn round" onclick={() => (open = false)} aria-label="Close" data-autofocus><Icon name="close" /></button>
       </header>
-      {#if disc}
-        <div class="note">Disc games can't be uploaded here yet: only cartridge systems.</div>
+      {#if canUpload && disc}
+        <div class="note ok"><Icon name="check" size={16} /> <span>You're a {R.c}: own one of these? Upload your dump of it: pick the <b>.cue</b> and all its <b>.bin</b> tracks together, a <b>.zip</b> of them, or a <b>.chd</b>{systemId === "psp" ? " (or the .iso)" : ""}. Every track is checked against Redump's records, and discs are stored as CHD to save space. Multi-disc games: upload each disc.</span></div>
       {:else if canUpload}
         <div class="note ok"><Icon name="check" size={16} /> <span>You're a {R.c}: own one of these? Upload your dump of it. Only an unmodified dump that matches No-Intro's records is accepted.</span></div>
       {:else}
         <div class="note"><Icon name="info" size={16} /> <span>Uploading missing ROMs needs the <b>{R.c}</b> rank. Ask an {R.a} or {R.cu} to assign it to you.</span></div>
       {/if}
       <input class="input" placeholder="Filter…" bind:value={filter} />
-      <input type="file" bind:this={picker} hidden onchange={(e) => send(e.currentTarget.files?.[0])} />
+      <input type="file" bind:this={picker} hidden multiple={disc} onchange={(e) => send(e.currentTarget.files)} />
       {#if missing === null}
         <div class="spinner" style="margin:2rem auto"></div>
       {:else}
@@ -101,10 +129,10 @@
             <li class:done={up[t]?.state === "done"}>
               <div class="row1">
                 <span class="t">{t}</span>
-                {#if !disc && up[t]?.state !== "done"}
+                {#if up[t]?.state !== "done"}
                   <button class="up" class:locked={!canUpload} disabled={up[t]?.state === "busy"} onclick={() => pick(t)}
                     title={canUpload ? `Upload your dump of ${t}` : `Needs the ${R.c} rank`}>
-                    {up[t]?.state === "busy" ? "Uploading…" : "Upload missing ROM"}
+                    {up[t]?.state === "busy" ? "Uploading…" : disc ? "Upload missing disc" : "Upload missing ROM"}
                   </button>
                 {/if}
               </div>

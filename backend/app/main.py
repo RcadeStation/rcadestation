@@ -11,12 +11,14 @@ import mimetypes
 from fastapi.staticfiles import StaticFiles
 
 mimetypes.add_type("image/webp", ".webp")   # missing from some system mime tables
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 from pydantic import BaseModel
 
 from . import auth, db
 from .api_admin import registration_mode, router as admin_router
 from .api_library import router as library_router
 from .api_contrib import router as contrib_router
+from .uploads import router as uploads_router
 from .ranks import get_ranks
 from .lobby import router as lobby_router
 from .config import CORES_DIR, EJS_DIR, MEDIA_DIR, STATIC_DIR
@@ -36,6 +38,8 @@ def resume_scraping():
     from . import scanner
     from . import updates
     updates.start_background()  # "Update available" for admins
+    from .gameinfo import start_filler
+    start_filler()              # platforms and origins for the discovery shelves (IGDB, when set up)
     from .cores import seed_bundled
     copied = seed_bundled()     # patched cores shipped in the image
     if copied:
@@ -239,6 +243,7 @@ app.include_router(lobby_router)
 app.include_router(admin_router)
 app.include_router(library_router)
 app.include_router(contrib_router)
+app.include_router(uploads_router)
 
 # Site-local extensions: modules in app/local/ (kept out of releases) get setup(app).
 import importlib

@@ -6,10 +6,49 @@
     <meta name="theme-color" content="#07061a" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>RcadeStation</title>
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      // Plain script (runs even where the app bundle can't): if the app hasn't
+      // drawn anything after a while, say so instead of leaving a blank page.
+      (function () {
+        // No :where() support (Chrome < 88): use the .compat.css stylesheets.
+        var noWhere = false;
+        try { document.querySelector(":where(html)"); } catch (e) { noWhere = true; }
+        if (noWhere) {
+          var swap = function (l) {
+            if (l.tagName === "LINK" && /\.css$/.test(l.href || "") && !/\.compat\.css$/.test(l.href)
+                && /\/assets\//.test(l.href)) l.href = l.href.replace(/\.css$/, ".compat.css");
+          };
+          [].forEach.call(document.querySelectorAll("link[rel=stylesheet]"), swap);
+          new MutationObserver(function (ms) {
+            ms.forEach(function (m) { [].forEach.call(m.addedNodes, swap); });
+          }).observe(document.head, { childList: true });
+          var cs = document.createElement("script");
+          cs.src = "/compat.js";
+          document.body.appendChild(cs);
+        }
+        var errs = [];
+        window.addEventListener("error", function (e) { errs.push(e.message || String(e)); });
+        setTimeout(function () {
+          var el = document.getElementById("app");
+          if (!el || el.children.length) return;
+          var d = document.createElement("div");
+          d.style.cssText = "font:16px/1.5 sans-serif;color:#eef0ff;background:#07061a;padding:24px;min-height:100vh;box-sizing:border-box";
+          d.innerHTML = "<h2 style='margin-top:0'>RcadeStation couldn't start in this browser</h2>" +
+            "<p>Updating the browser (Chrome, Samsung Internet or Firefox) usually fixes this.</p>" +
+            "<p style='opacity:.7;font-size:13px;word-break:break-all'></p>";
+          d.lastChild.textContent = navigator.userAgent + (errs.length ? " | " + errs.join(" | ") : "");
+          el.appendChild(d);
+        }, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

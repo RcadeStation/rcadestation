@@ -1,6 +1,7 @@
 // Multiplayer lobby client: one WebSocket for the whole site, reconnecting
 // automatically. The game itself connects separately (see player/netplay.js).
 import { app, navigate, toast, route } from "./state.svelte.js";
+import { chime } from "./chime.js";
 
 export const lobby = $state({
   connected: false,
@@ -109,6 +110,8 @@ function handle(m) {
       break;
     case "wchat":
       lobby.wchat = [...lobby.wchat, m.msg].slice(-60);
+      // a soft chime: watchers hear every message, the player those of others
+      if (app.playing && m.msg?.user && (app.playing.watch || m.msg.user.id !== app.user?.id)) chime();
       // a player being watched sees it in their game; spectators see it beside the TV
       if (app.playing && !app.playing.watch && !app.playing.netplay) window.dispatchEvent(new CustomEvent("rcade:chat", { detail: m.msg }));
       break;

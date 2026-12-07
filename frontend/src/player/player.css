@@ -8,3 +8,4 @@ body.player { background-image: none; }
 /* EmulatorJS draws a coloured frame around its container; we don't want it */
 #game, #game .ejs_canvas_parent, #game canvas { border: 0 !important; box-shadow: none !important; outline: none !important; }
 #game :focus, #game :focus-visible, .pad-mode #game :focus { outline: none !important; box-shadow: none !important; }
+.ejs_virtualGamepad_parent { display: none !important; }

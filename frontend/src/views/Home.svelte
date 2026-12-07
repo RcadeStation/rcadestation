@@ -9,6 +9,7 @@
   import { launch } from "../lib/actions.js";
   import { lobby, send, watchUser } from "../lib/lobby.svelte.js";
   import { CHANGELOG } from "../lib/changelog.js";
+  import FeaturesPanel from "../components/FeaturesPanel.svelte";
   import GameRow from "../components/GameRow.svelte";
   import Avatar from "../components/Avatar.svelte";
   import Icon from "../components/Icon.svelte";
@@ -71,6 +72,7 @@
         <h1>{hero.title}</h1>
         {#if hero.genre || hero.developer}<div class="hero-meta">{[hero.genre, hero.developer].filter(Boolean).join(" · ")}</div>{/if}
         {#if hero.reason}<div class="hero-why"><Icon name="star" size={15} /> <span>{hero.reason}</span></div>{/if}
+        {#if hero.fact}<div class="hero-why fact"><Icon name="info" size={15} /> <span>{hero.fact}</span></div>{/if}
         {#if hero.description}<p class="hero-desc">{hero.description}</p>{/if}
         <div class="hero-actions">
           <button class="btn primary big" data-autofocus onclick={() => launch(hero.id, { fresh: true })}><Icon name="play" /> Play</button>
@@ -159,6 +161,9 @@
     {#key shelf.id}<GameRow games={shelf.games} />{/key}
   {/if}
 
+  <!-- highlights, just added, coming up -->
+  {#if data}<FeaturesPanel />{/if}
+
   <!-- the latest big update, one line -->
   {#if data && news}
     <section class="news">
@@ -199,10 +204,11 @@
   .hero-meta { color: var(--muted); font-size: 0.92rem; font-weight: 500; }
   .hero-why { display: flex; gap: 0.45rem; align-items: center; margin-top: 0.7rem; font-size: 0.92rem; font-weight: 600; color: var(--accent-2); }
   .hero-why :global(svg) { flex: none; }
+  .hero-why.fact { margin-top: 0.4rem; color: var(--sky); }
   /* the whole description, kept to a few lines on the card (Details has the rest) */
   .hero-desc { margin: 0.6rem 0 1.1rem; line-height: 1.5; color: color-mix(in srgb, var(--text) 86%, transparent);
     display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-  .hero-why + .hero-actions, .hero-meta + .hero-actions, h1 + .hero-actions { margin-top: 1.1rem; }
+  .hero-why + .hero-actions, .hero-why.fact + .hero-actions, .hero-meta + .hero-actions, h1 + .hero-actions { margin-top: 1.1rem; }
   .hero-actions { display: flex; gap: 0.6rem; align-items: center; }
   .btn.big { padding: 0.7rem 1.5rem; font-size: 1.05rem; }
   .btn.round { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 50%; }

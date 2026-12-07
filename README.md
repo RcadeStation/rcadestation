@@ -12,7 +12,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 ## Highlights
 
 - **Lag-free online multiplayer.** Every player runs the game on their own machine; inputs are exchanged and late ones are fixed with *rollback*, so playing together feels like playing alone. Systems marked ★ are **RcadeStation Certified**: their cores are patched and tested so both machines stay frame-for-frame identical.
-- **Watch anyone's game.** Spectate from the player list on a CRT in a little game room, and chat with the player while they play.
+- **Watch anyone's game.** Spectate from the player list on a glossy black CRT that reflects the game on its bezel (a port of the Mega Bezel reflection shader), and chat with the player while they play.
 - **TV mode (beta).** A couch-friendly crossbar interface, driven entirely by a controller: categories by maker, search with an on-screen keyboard, triggers jump letter to letter.
 - **CRT and LCD looks.** TV and monitor consoles start on **CRT – Easymode**; **CRT – Hyllian** (a one-pass port of libretro's crt-hyllian with its Sony Wega colour LUT), zFast and others are a click away, per system or for everything. Handhelds get LCD shaders, including a Game Boy dot-matrix screen, and can play inside a picture of the console ([handheld borders](#handheld-console-borders)).
 - **How long to beat.** Every game card shows *Main story*, *Main + extra* and *Completionist* times from RetroAchievements' tracked play sessions and IGDB, with a link to HowLongToBeat.
@@ -21,12 +21,12 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 - **A library you can explore.** A daily pick with a reason it suits you, discovery shelves, favorites by system, Boxes / Icons / Details views, genre bubbles, and for arcade: **Arcade Legends** (Pac-Man, Galaga, Street Fighter II…), series and decades.
 - **Library completeness.** Each system shows how much of its official home-region library you have, and what's missing.
 - **Contributors.** People you trust can add a missing game by uploading their own dump; it's only accepted if it matches No-Intro's checksum for that exact release.
-- **Accounts and ranks.** Per-player saves, save states with screenshots, play time and settings. Admins, curators and contributors, with rank names and colours you choose. The player list groups everyone by rank, and admins change a rank right from a player's card.
+- **Accounts and ranks.** Per-player saves with automatic backups and a save history (restore any earlier save, and a warning when two devices change the same save), save states with screenshots, play time and settings. Admins, curators and contributors, with rank names and colours you choose. The player list groups everyone by rank, and admins change a rank right from a player's card.
 - **Hardcore-safe.** No cheats, no memory editors, no code patching. Built with [RetroAchievements](https://retroachievements.org) hardcore mode in mind.
 
 <table>
 <tr>
-<td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a CRT in a wood-panelled room, with chat"></td>
+<td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a glossy black CRT that reflects the game, with chat, the systems list and the player list"></td>
 <td><img src="docs/screenshots/tv-mode.webp" alt="TV mode crossbar"></td>
 </tr>
 <tr>
@@ -171,7 +171,7 @@ Without a picture, the game simply plays full size.
 - PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 
-See **[ROADMAP.md](ROADMAP.md)** for what's planned: save safety, a full mobile layout, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
+See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
 
 ## Support RcadeStation
 
@@ -202,6 +202,7 @@ backend/app/
   scanner.py      folder walk, cue/m3u/multi-disc grouping
   scraper.py      libretro-thumbnails + libretro-database matching
   api_library.py  browsing, ROM streaming, saves, states, play time
+  saves.py        in-game save history, pruning and two-device conflicts
   api_admin.py    setup wizard + admin endpoints
   api_contrib.py  ranks and contributor uploads (verified against No-Intro)
   beat.py         time to beat (RetroAchievements medians, IGDB via igdb.py)
@@ -227,7 +228,7 @@ RcadeStation is released under the **GPL-3.0**.
 - [EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) (GPL-3.0) and the [libretro](https://github.com/libretro) cores it ships; each core keeps its own license.
 - Patched cores in `cores/` keep their own licenses: FCEUmm, Genesis Plus GX, Beetle PCE/NGP/VB, Gambatte, mGBA, PCSX ReARMed, Mupen64Plus-Next, PPSSPP, Stella 2014, ProSystem, a5200 and Gearcoleco are GPL; **FinalBurn Neo and Snes9x are free for non-commercial use only**. RcadeStation's changes to them are listed in `cores/patches/`.
 - Arcade genres, series and boards come from FinalBurn Neo's own driver list (`backend/app/fbneo_meta.json`, made by `cores/tools/fbneo_meta.py`).
-- The default watch scene (`frontend/public/overlays/crt-room.webp`) is based on **TreyM**'s "JCPenney Bedroom" photorealistic CRT overlay for RetroArch (classic-crt-collection, also used in libretro's retroarch-assets), with the wall posters and the TV's brand name removed. The fallback scene (`crt-default.svg`) is original artwork, GPL-3.0 like the rest of the project.
+- The watch page's CRT (`frontend/src/lib/megabezel.js`) is a WebGL2 port of the generated bezel, frame and screen reflections of [HyperspaceMadness's Mega Bezel Reflection Shader](https://github.com/HyperspaceMadness/Mega_Bezel) (GPL-3.0), from libretro's [slang-shaders](https://github.com/libretro/slang-shaders/tree/master/bezel/Mega_Bezel), with its default settings; its corner mask comes from cgwg's crt-geom (GPL).
 - Artwork from [libretro-thumbnails](https://github.com/libretro-thumbnails), metadata from [libretro-database](https://github.com/libretro/libretro-database).
 - System icons: [retroarch-assets](https://github.com/libretro/retroarch-assets) XMB "monochrome" set by the libretro team (CC BY 4.0).
 - Hardware photos: Wikimedia Commons, mostly by Evan Amos (public domain). Per-image credits are below and in `frontend/public/systems/credits.json`.

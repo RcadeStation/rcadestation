@@ -20,6 +20,9 @@
   import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
   import { loadEmulator, parseCoreOptions, HIGHLIGHTS, BLOCKED_OPTION, allowedOptions, optionLabel, fnv, measureRefresh, pacingFor } from "./ejs.js";
   import Icon from "../components/Icon.svelte";
+  import TouchPad from "./TouchPad.svelte";
+  import { TOUCH_LAYOUTS } from "./touchLayouts.js";
+  import { deviceHeaders } from "../lib/device.js";
 
   const gameId = Number(location.pathname.split("/")[2]);
   const qs = new URLSearchParams(location.search);
@@ -153,10 +156,29 @@
   let portrait = false;      // WonderSwan game held upright
   let shell = $state(null);   // console shell around a handheld game: {src, x, y, w, h, lcd, hole}
   let vw = $state(innerWidth), vh = $state(innerHeight);
+  // touchscreens: on-screen controls while no controller is connected
+  let touchDevice = $state(matchMedia("(pointer: coarse)").matches);
+  let padCount = $state(0);
+  let showTouch = $derived(touchDevice && started && !error && !watchMode && padCount === 0 && prefs?.input.touchPad !== "off");
+  let touchPortrait = $derived(showTouch && vh > vw);
+  let touchLayoutId = $derived(cfg?.system?.id);
+  let resetArmed = $state(false);
+  let resetArmT;
+  function touchReset() {
+    if (!resetArmed) { resetArmed = true; flash("Tap Reset again to reset the game"); clearTimeout(resetArmT); resetArmT = setTimeout(() => (resetArmed = false), 2500); return; }
+    resetArmed = false;
+    reset();
+  }
+  function touchSend(slot, v) { try { emu?.gameManager?.simulateInput(0, slot, v); } catch {} }
   let sysPrefs = $state({});
   let exiting = false;
   let lastSaveHash = null;
   let saveName = null;
+  // the server copy this player's save continues from ("none": it started without one);
+  // sent with every upload so the server can tell when another device wrote in between
+  let saveBase = "none";
+  let newerSave = $state(null);   // another device saved after this one loaded: { device, updated_at }
+  let dropLocalSave = false;      // reloading to take that save: never upload this one on the way out
   let timers = [];
   let playedSince = 0;
   let pendingSeconds = 0;
@@ -180,6 +202,7 @@
         const r = await api.get(`/api/games/${gameId}/save`, { raw: true });
         saveBytes = new Uint8Array(await r.arrayBuffer());
         saveName = decodeURIComponent(r.headers.get("X-Save-Name") || "");
+        saveBase = r.headers.get("X-Save-Sha1") || "none";
         lastSaveHash = fnv(saveBytes);
         saveName = carryOverSave(saveName, cfg.core);
       }
@@ -228,12 +251,18 @@
     timers.push(setInterval(layout, 500));
     window.addEventListener("message", (e) => {
       if (e.origin === location.origin && e.data?.type === "rcade:exit-request") exitGame();
+      if (e.origin === location.origin && e.data?.type === "rcade:set-volume" && prefs) setVolume(Math.max(0, Math.min(1, Number(e.data.volume) || 0)));
     });
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", () => { vw = innerWidth; vh = innerHeight; layout(); });
     window.addEventListener("rcade:back", () => menu && (panel === "main" ? closeMenu() : (panel = "main")));
     window.addEventListener("pagehide", flushPlaytime);
-    document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && (syncSave(), flushPlaytime()));
+    window.addEventListener("touchstart", () => { if (!touchDevice) { touchDevice = true; } }, { passive: true, once: true });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") { syncSave(); flushPlaytime(); }
+      else checkNewerSave();
+    });
+    if (!watchMode && !syncMode) checkNewerSave(true);
   });
 
   onDestroy(() => { timers.forEach(clearInterval); clearInterval(loadTimer); });
@@ -308,15 +337,20 @@
     try { discs = { count: gm.getDiskCount(), current: gm.getCurrentDisk() }; } catch {}
     // A file the core couldn't load leaves it running with no content.
     // Cores with save-state support report that as a zero-size state.
-    setTimeout(() => {
+    // A streamed disc (discStream.js) can take longer to load over a slow
+    // connection, so keep checking for a while before giving up.
+    const loadDeadline = performance.now() + (window.EJS_emulator?.rcadeStreams?.length ? 30000 : 0);
+    const checkLoaded = () => {
       try {
         if (gm.supportsStates() && !String(gm.functions.saveStateInfo()).endsWith("|1")) {
+          if (performance.now() < loadDeadline) return setTimeout(checkLoaded, 1500);
           pauseEmu(true);
           started = false;
           error = "The emulator couldn't load this game file. It may be corrupt, in a format this core doesn't support, or need a BIOS.";
         }
       } catch {}
-    }, 1500);
+    };
+    setTimeout(checkLoaded, 1500);
     if (!watchMode) api.post(`/api/games/${gameId}/playtime`, { seconds: 0, launch: true }).catch(() => {});
     playedSince = performance.now();
     if (!watchMode && startSlot !== null && cfg.states.some((s) => s.slot === startSlot)) {
@@ -324,7 +358,7 @@
     }
     refreshStates();
     if (!watchMode) showAchievementSummary();
-    if (watchMode) startWatching(gm);
+    if (watchMode) { startWatching(gm); post("rcade:hud", { volume: prefs.audio.volume, quiet: true }); }
     else if (cfg.rollback && !inLobby) listenForSpectators(gm);
     ensurePads();
     timers.push(setInterval(ensurePads, 2000));
@@ -438,7 +472,7 @@
     if (!emu?.gameManager || !started) { box = { w: vw, h: vh }; return; }
     const S0 = SHELLS[cfg?.system?.id];
     const S = portrait && S0?.portrait ? S0.portrait : S0;
-    if (S && curVideo.border && !watchMode && !shellMissing.includes(S.src)) { layoutShell(S); return; }
+    if (S && curVideo.border && !watchMode && !touchPortrait && !shellMissing.includes(S.src)) { layoutShell(S); return; }
     const v = { ...prefs.video, ...pick(sysPrefs, ["aspect", "integer"]) };
     let ar;
     const gm = emu.gameManager;
@@ -449,16 +483,29 @@
     else if (v.aspect === "16:9") ar = 16 / 9;
     else if (v.aspect === "full") ar = vw / vh;
     else ar = coreAr;
-    let w = vw, h = vw / ar;
-    if (h > vh) { h = vh; w = vh * ar; }
+    // portrait with on-screen controls: the game takes the top, the controls the bottom
+    // landscape with on-screen controls: keep the game between the two thumb areas,
+    // and above Start/Select (same unit as TouchPad's --u)
+    const touchLand = showTouch && !touchPortrait;
+    const u = Math.min(70, Math.max(42, Math.min(vw, vh) * 0.15));
+    const hasCenter = !!(TOUCH_LAYOUTS[touchLayoutId]?.center?.length);
+    const availW = touchLand ? Math.max(vw * 0.55, vw - 2 * (u * 3.3 + 14)) : vw;
+    const availH = touchPortrait ? Math.max(vh * 0.4, vh - Math.max(vw * 0.95, vh * 0.42))
+      : touchLand && hasCenter ? Math.max(vh * 0.7, vh - u * 0.95) : vh;
+    let w = availW, h = availW / ar;
+    if (h > availH) { h = availH; w = availH * ar; }
     // LCD-grid shaders need a whole-number scale or the grid beats unevenly
-    if ((v.integer || GRID_SHADERS.includes(curVideo.shader)) && v.aspect !== "full") {
+    // (not for spectators: the picture fills the watch page's CRT)
+    if ((v.integer || GRID_SHADERS.includes(curVideo.shader)) && v.aspect !== "full" && !watchMode) {
       const bh = gm.getVideoDimensions("height") || 224;
       const n = Math.max(1, Math.floor(h / bh));
       h = bh * n; w = h * ar;
     }
-    box = { w: Math.round(w), h: Math.round(h) };
+    box = touchPortrait || touchLand
+      ? { w: Math.round(w), h: Math.round(h), x: Math.round((vw - w) / 2), y: Math.round(Math.max(0, (availH - h) / 2)) }
+      : { w: Math.round(w), h: Math.round(h) };
   }
+  $effect(() => { touchPortrait; showTouch; if (started) layout(); });
 
   /** A battery save made by a system's previous core, renamed to where the
    *  current core looks for it before the game boots (the core reads it only
@@ -505,6 +552,7 @@
   let opening = false;
   function pollCombo() {
     const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+    if (pads.length !== padCount) padCount = pads.length;
     const want = prefs?.input.menuCombo || ["guide", "select+start"];
     let hit = false;
     for (const p of pads) {
@@ -604,16 +652,41 @@
 
   async function syncSave() {
     // a guest's copy runs the host's game: never write that over the guest's own save
-    if ((syncMode && !isLobbyHost) || watchMode) return;
+    if ((syncMode && !isLobbyHost) || watchMode || dropLocalSave) return;
     if (!started || !emu?.gameManager) return;
     try {
       const data = cfg.psp_disc_id ? packSaves(emu.gameManager.FS, cfg.psp_disc_id) : emu.gameManager.getSaveFile(true);
       if (!data || !data.length) return;
       const h = fnv(data);
       if (h === lastSaveHash) return;
-      await api.put(`/api/games/${gameId}/save`, data, { headers: { "X-Save-Name": encodeURIComponent(saveName || "save.srm"), "Content-Type": "application/octet-stream" } });
+      const r = await api.put(`/api/games/${gameId}/save`, data, { headers: {
+        "X-Save-Name": encodeURIComponent(saveName || "save.srm"), "X-Save-Base": saveBase,
+        "Content-Type": "application/octet-stream", ...deviceHeaders() } });
       lastSaveHash = h;
+      if (r?.sha1) saveBase = r.sha1;
+      if (r?.ignored === "blank") console.warn("server kept the existing save over a blank one");
+      if (r?.conflict) {
+        newerSave = null;
+        flash(`This save was also changed on ${r.conflict.device}. Both copies are kept: pick one under Save history on the game's page.`, 7000);
+      }
     } catch (e) { console.warn("save sync failed", e); }
+  }
+
+  // Another device saved this game since this one loaded it (a phone left
+  // open, a second tab): say so, and offer to load that save instead.
+  async function checkNewerSave(boot = false) {
+    if (watchMode || (syncMode && !isLobbyHost)) return;
+    try {
+      const h = await api.get(`/api/games/${gameId}/save/head`, { headers: deviceHeaders() });
+      if (boot && h.active_elsewhere) flash(`You're also playing this on ${h.active_elsewhere}. If both save, both copies are kept.`, 6000);
+      if (!boot && h.sha1 && h.sha1 !== saveBase) newerSave = { device: h.device || "another device", updated_at: h.updated_at };
+    } catch {}
+  }
+
+  function loadNewerSave() {
+    // reload without uploading this session's save first: the server's copy is the one wanted
+    exiting = dropLocalSave = true;
+    location.reload();
   }
 
   // ------------------------------------------------------------ states
@@ -701,6 +774,8 @@
   // quiet seconds (stays while the pointer is on it).
   let volShown = $state(false), volHover = false, volTimer, preMute = 0.6;
   function pokeVol() {
+    // the watch page's CRT covers this player's own bar: it shows its own copy
+    if (watchMode) post("rcade:hud", { volume: prefs?.audio?.volume ?? 1 });
     volShown = true;
     clearTimeout(volTimer);
     volTimer = setTimeout(() => { if (!volHover) volShown = false; }, 2500);
@@ -760,7 +835,7 @@
 
   let flashMsg = $state("");
   let flashT;
-  function flash(m) { flashMsg = m; clearTimeout(flashT); flashT = setTimeout(() => (flashMsg = ""), 2200); }
+  function flash(m, ms = 2200) { flashMsg = m; clearTimeout(flashT); flashT = setTimeout(() => (flashMsg = ""), ms); }
 
   async function exitGame() {
     if (exiting) return;
@@ -792,8 +867,8 @@
     <div class="lcd" aria-hidden="true" style:left={`${shell.hole.x}px`} style:top={`${shell.hole.y}px`}
       style:width={`${shell.hole.w}px`} style:height={`${shell.hole.h}px`} style:background={shell.lcd}></div>
   {/if}
-  <div class="box" class:placed={shell} style:width={`${box.w || vw}px`} style:height={`${box.h || vh}px`}
-    style:left={shell ? `${box.x}px` : null} style:top={shell ? `${box.y}px` : null}>
+  <div class="box" class:placed={shell || box.x != null} style:width={`${box.w || vw}px`} style:height={`${box.h || vh}px`}
+    style:left={box.x != null ? `${box.x}px` : null} style:top={box.y != null ? `${box.y}px` : null}>
     <div id="game"></div>
   </div>
   {#if shell}
@@ -827,6 +902,11 @@
     </div>
   {/if}
 
+  {#if showTouch && !menu}
+    <TouchPad systemId={touchLayoutId} variant={!!sysPrefs.touchAlt} portrait={touchPortrait} top={touchPortrait ? (box.y || 0) + box.h : 0} send={touchSend} onmenu={openMenu}
+      onreset={TOUCH_LAYOUTS[touchLayoutId]?.reset && !syncMode ? touchReset : null} />
+  {/if}
+
   {#if menu}
     <div class="menu-wrap" role="presentation">
       <div class="menu" data-nav-scope role="dialog" aria-label="Game menu">
@@ -840,6 +920,11 @@
 
         {#if panel === "main"}
           <div class="items">
+            {#if newerSave}
+              <div class="newer"><Icon name="info" /> Saved on {newerSave.device} {fmtAgo(newerSave.updated_at)}, after you started here.</div>
+              <button onclick={loadNewerSave}><Icon name="restart" /> Load the save from {newerSave.device}</button>
+              <button onclick={() => (newerSave = null)}><Icon name="play" /> Keep playing here <span class="v">both copies kept</span></button>
+            {/if}
             <button data-autofocus onclick={closeMenu}><Icon name="play" /> Resume</button>
             {#if !syncMode && !watchMode}
               <button onclick={() => (panel = "save")}><Icon name="save" /> Save state</button>
@@ -947,6 +1032,16 @@
               <button class="btn small" onclick={resetRemap}>Reset</button>
             </div>
             <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it; + adds a second one. Saved for every {cfg.system.short} game.</p>
+            {#if touchDevice}
+              <div class="row touch-opts">
+                <button class="btn small" class:primary={prefs.input.touchPad !== "off"} onclick={() => { prefs.input.touchPad = prefs.input.touchPad === "off" ? "auto" : "off"; api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {}); }}>
+                  On-screen controls: {prefs.input.touchPad === "off" ? "Off" : "On"}</button>
+                {#if TOUCH_LAYOUTS[cfg.system.id]?.alt}
+                  <button class="btn small" onclick={() => { sysPrefs.touchAlt = !sysPrefs.touchAlt; saveSysPrefs(); }}>
+                    {sysPrefs.touchAlt ? TOUCH_LAYOUTS[cfg.system.id].alt.name : "3-button pad"}</button>
+                {/if}
+              </div>
+            {/if}
             <div class="scroll">
               <RemapGrid compact buttons={buttonsFor(cfg.system.id)} mapping={playerMapping(prefs.input, sysPrefs.controls, remapPlayer)}
                 style={padStyle} onassign={remap} />
@@ -988,14 +1083,16 @@
       {/if}
     </div>
   {/if}
-  {#if inLobby || !watchMode}<ChatPopups myId={cfg?.user_id} />{/if}
+  <!-- being watched: spectators' messages as a big notice at the top (lobby chat stays small) -->
+  {#if inLobby || !watchMode}<ChatPopups myId={cfg?.user_id} big={!inLobby} />{/if}
   {#if syncMode && started && syncStatus && syncStatus.phase !== "running"}
     <div class="busy"><div class="spinner"></div>{syncStatus.phase === "host-left" ? "The host left the game" : isLobbyHost ? "Waiting for the other players to load…" : "Connecting to the host…"}</div>
   {:else if syncMode && syncStatus?.waitingFor?.length}
     <div class="hosting">Waiting for Player {syncStatus.waitingFor.map((s) => s + 1).join(" & ")}…</div>
   {/if}
-  {#if started && !menu && prefs}
-    <!-- tabindex -1 and blur after use: the keyboard keeps going to the game, not the slider -->
+  {#if started && !menu && prefs && !showTouch}
+    <!-- tabindex -1 and blur after use: the keyboard keeps going to the game, not the slider.
+         Hidden with on-screen controls: phones have volume keys, and the bar would cover Start. -->
     <div class="hud">
     <div class="volbar" class:shown={volShown} role="group" aria-label="Volume"
       onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
@@ -1007,7 +1104,15 @@
       <span class="pct">{Math.round(prefs.audio.volume * 100)}</span>
     </div>
     </div>
-    {#if hasShell}
+    {#if watchMode && window.top !== window}
+      <!-- watching: switch between the CRT and the plain full-size picture -->
+      <div class="volbar shellbar" class:shown={volShown} role="group" aria-label="Screen"
+        onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
+        <button class="wide" tabindex="-1" onclick={(e) => { post("rcade:fullscreen"); e.currentTarget.blur(); }} title="Back to the TV">
+          <Icon name="shrink" size={20} /><span>TV view</span>
+        </button>
+      </div>
+    {:else if hasShell}
       <!-- handhelds: console border on/off, bottom right, shown with the volume bar on mouse movement -->
       <div class="volbar shellbar" class:shown={volShown} role="group" aria-label="Console border"
         onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
@@ -1022,7 +1127,8 @@
     {#if watchStatus?.phase !== "running"}
       <div class="busy"><div class="spinner"></div>{watchStatus?.phase === "ended" ? `${watchName} stopped playing` : `Connecting to ${watchName}'s game…`}</div>
     {/if}
-    <div class="hosting watching" title="You're watching; press Guide or Esc for options"><Icon name="eye" /> Watching {watchName}</div>
+    <!-- the watch page's header already says who; this is for a stand-alone player tab -->
+    {#if window.top === window}<div class="hosting watching" title="You're watching; press Guide or Esc for options"><Icon name="eye" /> Watching {watchName}</div>{/if}
   {:else if spectators.length}
     <div class="hosting" title={spectators.join(", ")}><Icon name="eye" /> {spectators.length === 1 ? `${spectators[0]} is watching` : `${spectators.length} watching`}</div>
   {/if}
@@ -1032,6 +1138,9 @@
     </div>
   {/if}
   {#if busy}<div class="busy"><div class="spinner"></div>{busy}</div>{/if}
+  {#if newerSave && !menu && started}
+    <div class="hosting newer-tag" title="Open the menu to load it"><Icon name="info" /> Newer save on {newerSave.device} · open the menu</div>
+  {/if}
   {#if flashMsg}<div class="flash">{flashMsg}</div>{/if}
 </div>
 
@@ -1125,5 +1234,8 @@
   .busy, .flash { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); padding: 0.7rem 1.2rem; border-radius: 12px; background: rgba(10, 8, 30, 0.9); border: 1px solid var(--line); display: flex; gap: 0.8rem; align-items: center; font-weight: 500; }
   .busy { top: 45%; }
   .busy .spinner { width: 20px; height: 20px; border-width: 2px; }
-  .flash { bottom: 2rem; animation: fade 0.2s; }
+  .flash { bottom: 2rem; animation: fade 0.2s; max-width: min(90vw, 560px); text-align: center; }
+  .hosting.newer-tag { right: auto; left: 1rem; }
+  .newer { display: flex; gap: 0.5rem; align-items: center; padding: 0.6rem 0.8rem; margin-bottom: 0.3rem; border-radius: 10px; font-size: 0.88rem;
+    background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
 </style>

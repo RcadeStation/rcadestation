@@ -13,6 +13,7 @@
   import InviteCards from "./components/InviteCards.svelte";
   import TvShell from "./components/TvShell.svelte";
   import Icon from "./components/Icon.svelte";
+  import TabBar from "./components/TabBar.svelte";
   import Home from "./views/Home.svelte";
   import Library from "./views/Library.svelte";
   import Search from "./views/Search.svelte";
@@ -130,7 +131,7 @@
     {/if}
   </div>
   {#if app.sheet !== null}
-    <GameSheet id={app.sheet} />
+    {#key app.sheet}<GameSheet id={app.sheet} />{/key}
   {/if}
 {:else if app.user}
   <div class="shell" class:with-users={app.prefs.ui.showUsers !== false} inert={app.playing !== null && !app.playing.watch}>
@@ -141,10 +142,12 @@
         <page.c {...page.props || {}} />
       {/key}
     </main>
-    {#if app.prefs.ui.showUsers !== false}<div class="userscol"><UserList /></div>{/if}
+    {#if app.prefs.ui.showUsers !== false}<div class="userscol" class:open={app.drawer === "users"}><UserList /></div>{/if}
+    {#if app.drawer}<button class="scrim" aria-label="Close" onclick={() => (app.drawer = null)}></button>{/if}
+    <TabBar />
   </div>
   {#if app.sheet !== null}
-    <GameSheet id={app.sheet} />
+    {#key app.sheet}<GameSheet id={app.sheet} />{/key}
   {/if}
   {#if app.gamepads && app.playing === null}
     <PadHints />
@@ -168,9 +171,20 @@
   .tv-panel main { max-width: 1500px; margin: 0 auto; }
   .tv-back { position: sticky; top: 1rem; left: 1rem; margin: 1rem; z-index: 2; }
   .shell.with-users { grid-template-columns: 250px minmax(0, 1fr) 260px; }
-  @media (max-width: 1250px) { .shell.with-users { grid-template-columns: 250px 1fr; } .userscol { display: none; } }
   main { min-width: 0; }
+  .scrim { all: unset; position: fixed; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(2px); }
+  /* narrower windows: the player list slides in from the right */
+  @media (max-width: 1250px) {
+    .shell.with-users { grid-template-columns: 250px minmax(0, 1fr); }
+    .userscol { position: fixed; top: 0; right: 0; bottom: 0; z-index: 60; width: min(86vw, 330px); background: var(--bg);
+      border-left: 1px solid var(--line); box-shadow: -20px 0 60px -20px rgba(0, 0, 0, 0.7);
+      transform: translateX(105%); transition: transform 0.22s ease; visibility: hidden; padding-top: env(safe-area-inset-top); }
+    .userscol.open { transform: none; visibility: visible; }
+    .userscol :global(.users) { position: static; height: 100%; border-left: 0; }
+  }
+  /* phones: one column; systems in a drawer, the main sections in a tab bar */
   @media (max-width: 860px) {
-    .shell { grid-template-columns: 1fr; }
+    .shell, .shell.with-users { grid-template-columns: minmax(0, 1fr); --top-h: 60px; }
+    main { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
   }
 </style>

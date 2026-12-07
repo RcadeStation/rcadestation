@@ -11,6 +11,7 @@
   import Icon from "../components/Icon.svelte";
   import ChatPopups from "./ChatPopups.svelte";
   import QuickChat from "./QuickChat.svelte";
+  import TouchPad from "./TouchPad.svelte";
 
   const gameId = Number(location.pathname.split("/")[2]);
   const qs = new URLSearchParams(location.search);
@@ -33,6 +34,12 @@
     statsTimer = setInterval(async () => { stats = (await conn?.stats?.()) || {}; }, 1000);
   }
   let mapping = {};
+  // touchscreens: on-screen controls while no controller is connected
+  let touchDevice = $state(matchMedia("(pointer: coarse)").matches);
+  let padCount = $state(0);
+  let vw = $state(innerWidth), vh = $state(innerHeight);
+  const touch = new Map();     // slot -> value from the on-screen controls
+  let showTouch = $derived(touchDevice && padCount === 0 && !!stream && !menu && prefs?.input.touchPad !== "off");
   const keys = new Set();
   let last = new Map();
 
@@ -57,6 +64,8 @@
     });
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("resize", () => { vw = innerWidth; vh = innerHeight; });
+    window.addEventListener("touchstart", () => { touchDevice = true; }, { passive: true, once: true });
     loop();
     keepalive = setInterval(() => sendAll(true), 1000);
   });
@@ -93,6 +102,7 @@
         v = Math.max(v, i >= 16 ? (label.includes(":") ? (val > 0.1 ? Math.round(val * 0x7fff) : 0) : (val ? 0x7fff : 0)) : (val > 0.5 ? 1 : 0));
       }
       if (!v && KEYBOARD[i] && keys.has(KEYBOARD[i])) v = i >= 16 ? 0x7fff : 1;
+      v = Math.max(v, touch.get(i) || 0);
       out.set(i, menu ? 0 : v);
     }
     return out;
@@ -109,7 +119,9 @@
   let guideHeld = false;
   function loop() {
     raf = requestAnimationFrame(loop);
-    const p = Array.from(navigator.getGamepads?.() || []).filter(Boolean)[0];
+    const all = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+    if (all.length !== padCount) padCount = all.length;
+    const p = all[0];
     const g = !!(p && (p.buttons[16]?.pressed || (p.buttons[8]?.pressed && p.buttons[9]?.pressed)));
     if (g && !guideHeld) { menu = !menu; if (menu) setTimeout(() => focusFirst(document.querySelector(".gmenu")), 30); }
     guideHeld = g;
@@ -124,7 +136,12 @@
 </script>
 
 <div class="stage">
-  <video bind:this={videoEl} playsinline autoplay class:on={!!stream}></video>
+  <video bind:this={videoEl} playsinline autoplay class:on={!!stream} class:above-pad={showTouch && vh > vw}></video>
+  {#if showTouch}
+    <TouchPad systemId={cfg?.system?.id} variant={!!prefs?.systems[cfg?.system?.id]?.touchAlt} portrait={vh > vw} top={Math.round(vh * 0.55)}
+      send={(slot, v) => { if (v) touch.set(slot, v); else touch.delete(slot); }}
+      onmenu={() => { menu = true; setTimeout(() => focusFirst(document.querySelector(".gmenu")), 30); }} />
+  {/if}
 
   {#if state !== "connected" || !stream}
     <div class="wait" style:--bg={cfg?.game.snap ? `url(${media(cfg.game.snap)})` : "none"}>
@@ -177,6 +194,7 @@
   /* pinned to the viewport: sized from the screen, never from the video's
      aspect ratio (which overflowed tall on wide windows and cut off the bottom) */
   video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; background: #000; }
+  video.above-pad { height: 55%; object-position: center top; }
   video.on { opacity: 1; }
   .wait { position: fixed; inset: 0; display: grid; place-items: center;
     background: linear-gradient(rgba(5,4,18,.85), rgba(5,4,18,.95)), var(--bg); background-size: cover; background-position: center; }

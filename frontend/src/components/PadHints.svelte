@@ -23,4 +23,5 @@
     background: color-mix(in srgb, var(--bg) 80%, transparent); border: 1px solid var(--line); backdrop-filter: blur(12px);
   }
   span { display: flex; gap: 0.35rem; align-items: center; }
+  @media (max-width: 860px) { .hints { display: none; } }
 </style>

@@ -100,12 +100,22 @@ class LocalSource(Source):
     def exists(self, rel: str) -> bool:
         return self._abs(rel).exists()
 
-    def write_new(self, rel: str, data: bytes) -> None:
+    def write_new(self, rel: str, data) -> None:
         """Create a file; never replaces one (FileExistsError)."""
         p = self._abs(rel)
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "xb") as f:
-            f.write(data)
+            _put(f, data)
+
+
+def _put(f, data) -> None:
+    """Write bytes, or copy an open file (disc uploads are too big to hold in memory)."""
+    if hasattr(data, "read"):
+        data.seek(0)
+        while chunk := data.read(4 << 20):
+            f.write(chunk)
+    else:
+        f.write(data)
 
 
 _smb_lock = threading.Lock()
@@ -178,13 +188,13 @@ class SMBSource(Source):
                 return False
             raise
 
-    def write_new(self, rel: str, data: bytes) -> None:
+    def write_new(self, rel: str, data) -> None:
         """Create a file; never replaces one (FileExistsError)."""
         import smbclient
         def go():
             try:
                 with smbclient.open_file(self._unc(rel), mode="xb", **self.auth) as f:
-                    f.write(data)
+                    _put(f, data)
             except OSError as e:
                 if getattr(e, "errno", None) == 17:
                     raise FileExistsError(rel) from None

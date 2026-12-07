@@ -15,6 +15,11 @@ RUN curl -fsSL -o /tmp/ejs.7z "https://github.com/EmulatorJS/EmulatorJS/releases
  && mkdir -p /ejs && 7z x -y -o/tmp/ejs /tmp/ejs.7z >/dev/null \
  && mv /tmp/ejs/data /ejs/data && cp /tmp/ejs/LICENSE /ejs/LICENSE \
  && rm -rf /tmp/ejs /tmp/ejs.7z
+# DOS: hand the game's zip to DOSBox Pure as it is (it mounts zips itself), the way
+# EmulatorJS already treats arcade sets, instead of unpacking it and guessing a file
+RUN sed -i 's/\["arcade","mame"\]\.includes(this\.getCore(!0))/["arcade","mame","dos"].includes(this.getCore(!0))/' /ejs/data/emulator.min.js \
+ && sed -i 's/\["arcade", "mame"\]\.includes(this\.getCore(true))/["arcade", "mame", "dos"].includes(this.getCore(true))/' /ejs/data/src/emulator.js \
+ && grep -q '"arcade","mame","dos"' /ejs/data/emulator.min.js && grep -q '"arcade", "mame", "dos"' /ejs/data/src/emulator.js
 
 # ---------------------------------------------------------------- RcadeStation-patched cores
 # From cores/dist/bundle/ if you unpacked a cores package there, else from the
@@ -32,6 +37,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     RCADE_DATA=/data RCADE_STATIC=/app/static RCADE_EJS=/app/emulatorjs RCADE_BROWSE_ROOT=/roms
 WORKDIR /app
+# chdman: verifies uploaded disc images and converts them to CHD
+RUN apt-get update && apt-get install -y --no-install-recommends mame-tools && rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/app ./app

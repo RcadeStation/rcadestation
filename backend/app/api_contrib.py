@@ -165,26 +165,36 @@ def _match(data: bytes, filename: str, files: list[tuple[str, int, str]], sid: s
 
 @router.post("/systems/{sid}/upload")
 async def upload(sid: str, request: Request, title: str, filename: str = "", me=Depends(require_user)):
-    if not can_upload(me):
-        raise HTTPException(403, "Only contributors can add games")
-    s = BY_ID.get(sid)
-    if not s:
-        raise HTTPException(404, "No such system")
-    if s.disc:
-        raise HTTPException(400, "Disc games can't be uploaded here yet: only cartridge systems.")
-    if not is_missing(sid, title):
-        raise HTTPException(409, f"{title} is already in the library (or isn't on the release list).")
-    files = release_files(sid, title)
-    if not files:
-        raise HTTPException(400, "There's no checksum on record for this title, so an upload can't be verified.")
-    exts = {"." + e.lower() for e in s.exts}
-
+    check_upload(me, sid, title)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > MAX_UPLOAD:
             raise HTTPException(413, "That file is too big for a cartridge game.")
-    data = bytes(body)
+    return add_cartridge(sid, title, filename, bytes(body), me)
+
+
+def check_upload(me: dict, sid: str, title: str):
+    """Refuse early: wrong rank, unknown system, or a title that isn't missing."""
+    from .completeness import release_dumps
+    if not can_upload(me):
+        raise HTTPException(403, "Only contributors can add games")
+    s = BY_ID.get(sid)
+    if not s:
+        raise HTTPException(404, "No such system")
+    if not is_missing(sid, title):
+        # a multi-disc game can still be missing one of its discs
+        if not (s.disc and any("(Disc " in n for n, _ in release_dumps(sid, title))):
+            raise HTTPException(409, f"{title} is already in the library (or isn't on the release list).")
+    return s
+
+
+def add_cartridge(sid: str, title: str, filename: str, data: bytes, me: dict) -> dict:
+    s = BY_ID[sid]
+    files = release_files(sid, title)
+    if not files:
+        raise HTTPException(400, "There's no checksum on record for this title, so an upload can't be verified.")
+    exts = {"." + e.lower() for e in s.exts}
     hit = _match(data, filename, files, sid, exts)
     if hit and hit[0] == "headerless":
         raise HTTPException(422, f"That's a headerless dump of {title}, which the emulator can't run. "

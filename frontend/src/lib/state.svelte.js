@@ -12,6 +12,7 @@ export const route = $state(parse());
 export function navigate(to, { replace = false } = {}) {
   if (to === location.pathname + location.search) return;
   history[replace ? "replaceState" : "pushState"]({}, "", to);
+  app.drawer = null;
   Object.assign(route, parse());
   window.scrollTo({ top: 0 });
 }
@@ -41,6 +42,7 @@ export const app = $state({
   toast: null,
   sheet: null, // game id shown in the detail sheet
   playing: null, // game id running in the player
+  drawer: null,  // phones and narrow windows: "systems" | "users" slid in over the page
 });
 
 export async function refreshStatus() {

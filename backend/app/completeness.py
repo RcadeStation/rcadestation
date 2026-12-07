@@ -62,15 +62,7 @@ def _entries(system_id: str) -> list[tuple[str, list[tuple[str, int, str]]]] | N
     if not s or system_id in SKIP or not s.thumbs:
         return None
     region = HOME_REGION.get(system_id, "USA")
-
-    def fetch():
-        for folder in ("no-intro", "redump"):
-            r = http().get(RAW_DB + "metadat/" + folder + "/" + urllib.parse.quote(s.thumbs) + ".dat")
-            if r.status_code == 200:
-                return r.text
-        return ""
-
-    text = _cached(f"dat-{s.thumbs}", fetch) or ""
+    text = _dat_text(s)
     if not text:
         return None
     region_re = re.compile(rf"^\((?:[^)]*\b(?:{region}|World)\b[^)]*)\)")
@@ -87,6 +79,16 @@ def _entries(system_id: str) -> list[tuple[str, list[tuple[str, int, str]]]] | N
             continue
         out.append((_base(name), [(n, int(sz), h.lower()) for n, sz, h in _ROMLINE.findall(blk)]))
     return out or None
+
+
+def _dat_text(s) -> str:
+    def fetch():
+        for folder in ("no-intro", "redump"):
+            r = http().get(RAW_DB + "metadat/" + folder + "/" + urllib.parse.quote(s.thumbs) + ".dat")
+            if r.status_code == 200:
+                return r.text
+        return ""
+    return _cached(f"dat-{s.thumbs}", fetch) or ""
 
 
 def releases(system_id: str) -> dict[str, str] | None:
@@ -108,6 +110,21 @@ def release_files(system_id: str, title: str) -> list[tuple[str, int, str]]:
     for t, roms in _entries(system_id) or []:
         if norm(t) == key and len(roms) == 1:
             out.extend(roms)
+    return out
+
+
+def release_dumps(system_id: str, title: str) -> list[tuple[str, list[tuple[str, int, str]]]]:
+    """Every known good dump of a release, any number of files (a disc's cue
+    sheet and tracks), as (dump name, [(file name, size, sha1)])."""
+    key = norm(title)
+    s = BY_ID.get(system_id)
+    region = HOME_REGION.get(system_id, "USA")
+    text = _dat_text(s) if s and s.thumbs else ""
+    out = []
+    for blk in _BLOCK.findall(text or ""):
+        m = _NAME.search(blk)
+        if m and norm(_base(m.group(1))) == key and re.search(rf"\((?:[^)]*\b(?:{region}|World)\b[^)]*)\)", m.group(1)):
+            out.append((m.group(1), [(n, int(sz), h.lower()) for n, sz, h in _ROMLINE.findall(blk)]))
     return out
 
 

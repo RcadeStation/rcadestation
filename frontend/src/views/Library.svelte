@@ -191,4 +191,6 @@
   .sysgroup h2 { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 0 0.2rem; font-size: 1.1rem; }
   .sysgroup h2 .n { font-size: 0.85rem; font-weight: 500; color: var(--muted); }
   .warn { margin-bottom: 1.5rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+  /* phones: the grid already fills the width, so no size slider */
+  @media (max-width: 860px) { .size { display: none; } }
 </style>

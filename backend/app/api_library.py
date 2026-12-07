@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from .cores import certified, rollback_core, rollback_game, version as cores_version
 from .completeness import completeness
-from . import bios, db, psp, ra, zipstream
+from . import bios, db, psp, ra, saves, zipstream
 from .auth import require_user
 from .config import USER_DIR
 from .storage import LocalSource, get_source
@@ -166,7 +166,8 @@ def home(user=Depends(require_user), shuffle: int = 0):
     exp = [sid for sid in en if BY_ID.get(sid) and BY_ID[sid].experimental]
     if exp:
         base += " AND g.system_id NOT IN (" + ",".join(f"'{sid}'" for sid in exp) + ")"
-    played = f"g.id NOT IN (SELECT game_id FROM play_stats WHERE user_id={uid})"
+    played = (f"g.id NOT IN (SELECT game_id FROM play_stats WHERE user_id={uid})"
+              f" AND g.id NOT IN (SELECT game_id FROM game_marks WHERE user_id={uid})")
 
     recent = db.q(f"SELECT {LIST_COLS}, p.last_played, p.seconds, 1 fav_unknown FROM play_stats p JOIN games g ON g.id=p.game_id"
                   f" WHERE p.user_id=? AND g.system_id IN ({ph}) ORDER BY p.last_played DESC LIMIT 20", (uid, *en))
@@ -175,8 +176,12 @@ def home(user=Depends(require_user), shuffle: int = 0):
 
     # featured: an unplayed game with art and a description, preferably in a
     # genre this person plays most (relax if none), with a line on why it's here
-    top = [r["genre"] for r in db.q(f"SELECT g.genre, SUM(p.seconds) s FROM play_stats p JOIN games g ON g.id=p.game_id"
-                                    f" WHERE p.user_id=? AND g.genre IS NOT NULL GROUP BY g.genre ORDER BY s DESC LIMIT 3", (uid,))]
+    # games marked "played before" / "childhood favourite" count as an hour / three hours of play
+    top = [r["genre"] for r in db.q(
+        "SELECT genre, SUM(s) s FROM ("
+        " SELECT g.genre, p.seconds s FROM play_stats p JOIN games g ON g.id=p.game_id WHERE p.user_id=?"
+        " UNION ALL SELECT g.genre, CASE m.kind WHEN 'loved' THEN 10800 ELSE 3600 END FROM game_marks m JOIN games g ON g.id=m.game_id WHERE m.user_id=?"
+        ") WHERE genre IS NOT NULL GROUP BY genre ORDER BY s DESC LIMIT 3", (uid, uid))]
     featured = None
     conds = [f"g.snap IS NOT NULL AND g.cover IS NOT NULL AND g.description IS NOT NULL AND {played}",
              f"g.snap IS NOT NULL AND g.cover IS NOT NULL AND {played}", "g.cover IS NOT NULL"]
@@ -191,6 +196,11 @@ def home(user=Depends(require_user), shuffle: int = 0):
     if featured:
         featured["system"] = BY_ID[featured["system_id"]].name if featured["system_id"] in BY_ID else ""
         featured["reason"] = _why(uid, featured, top)
+        from . import gameinfo
+        info = gameinfo.cached_info_for([featured["id"]]).get(featured["id"])
+        note = gameinfo.origin_note(featured, info)
+        if note:
+            featured["fact"] = f"Did you know? {note}, and came to {featured['system'] or 'this system'} later."
     # discovery rows (the page shows two, rotating daily)
     rows = []
     year = time.gmtime().tm_year
@@ -215,9 +225,10 @@ def home(user=Depends(require_user), shuffle: int = 0):
                       f"{' AND g.dup_of IS NULL' if _hide_dups() else ''} AND g.cover IS NOT NULL {order} LIMIT 24")
         if len(games_) >= 6:
             rows.append({"id": "quick", "title": "Quick pick-up-and-play", "subtitle": "Arcade games: drop a coin, no saves needed", "games": games_})
-    if len(rows) > 2:                     # rotate which two appear
+    rows += _story_rows(base, en, order, played)
+    if len(rows) > 3:                     # rotate which three appear
         k = today % len(rows)
-        rows = [rows[k], rows[(k + 1) % len(rows)]]
+        rows = [rows[(k + i) % len(rows)] for i in range(3)]
 
     # stats
     total = db.q1("SELECT COALESCE(SUM(seconds),0) s, COUNT(*) n FROM play_stats WHERE user_id=?", (uid,))
@@ -230,6 +241,39 @@ def home(user=Depends(require_user), shuffle: int = 0):
              "top_system": (BY_ID[topsys["system_id"]].short if topsys and topsys["s"] and topsys["system_id"] in BY_ID else None)}
     return {"recent": recent, "favorites": favs, "stats": stats, "featured": featured, "rows": rows,
             "activity": _activity(en), "sessions": _sessions(en)}
+
+
+def _story_rows(base: str, en: list[str], order: str, played: str) -> list[dict]:
+    """Shelves from the IGDB cache (filled in the background): ports nobody
+    knew about, arcade games that came home, and highly rated games few
+    people here have played."""
+    from . import gameinfo
+    cand = db.q(f"SELECT {LIST_COLS} FROM games g JOIN beat_times b ON b.game_id=g.id JOIN igdb_games i ON i.igdb_id=b.igdb_id"
+                f" WHERE {base} AND g.cover IS NOT NULL {order} LIMIT 600", tuple(en))
+    info = gameinfo.cached_info_for([c["id"] for c in cand])
+    ports, home, gems = [], [], []
+    plays = {r["game_id"]: r["n"] for r in db.q("SELECT game_id, COUNT(*) n FROM play_stats GROUP BY game_id")}
+    for c in cand:
+        i = info.get(c["id"])
+        if not i:
+            continue
+        o = i.get("origin")
+        if c["system_id"] == "arcade":
+            pass   # arcade games are the originals
+        elif o and gameinfo.on_system(o["id"], "arcade") and gameinfo.origin_note(c, i):
+            home.append(c)
+        elif o and gameinfo.origin_note(c, i):
+            ports.append({**c, "note": gameinfo.origin_note(c, i)})
+        if (i.get("rating") or 0) >= 80 and 3 <= (i.get("rating_count") or 0) <= 60 and plays.get(c["id"], 0) <= 1:
+            gems.append(c)
+    out = []
+    if len(ports) >= 6:
+        out.append({"id": "ports", "title": "Ports you might not know existed", "subtitle": "Games that started life on another system", "games": ports[:24]})
+    if len(home) >= 6:
+        out.append({"id": "arcade_home", "title": "Arcade games that came home", "subtitle": "Coin-op hits, ported to the consoles", "games": home[:24]})
+    if len(gems) >= 6:
+        out.append({"id": "rated_gems", "title": "Highly rated, rarely played", "subtitle": "Critics loved them; hardly anyone here has tried them", "games": gems[:24]})
+    return out
 
 
 def _why(uid: int, g: dict, top: list[str]) -> str:
@@ -327,6 +371,93 @@ def game(gid: int, user=Depends(require_user)):
         "has_save": bool(db.q1("SELECT 1 FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))),
         "bios_missing": bios.missing_required(s.id),
     }
+
+
+# ---------------------------------------------------------------- the story around a game
+
+def _sys_name(sid: str | None) -> str:
+    return BY_ID[sid].name if sid in BY_ID else ""
+
+
+@router.get("/games/{gid}/info")
+def game_info(gid: int, user=Depends(require_user)):
+    """Where else the game came out, other versions here, where it started,
+    Wikipedia facts and port notes, player memories and this player's mark."""
+    from . import gameinfo
+    g = _game(gid)
+    en = set(_enabled())
+    k = gameinfo.key(g["title"])
+    versions = [v for v in gameinfo.library_by_key().get(k, []) if v["id"] != gid and v["system_id"] in en]
+    for v in versions:
+        v["system"] = _sys_name(v["system_id"])
+    info = gameinfo.igdb_info(g)
+    platforms = []
+    if info:
+        for p in info["platforms"]:
+            here = [v["id"] for v in versions if gameinfo.on_system(p["id"], v["system_id"])]
+            platforms.append({"name": p["name"], "abbr": p["abbr"], "year": p["year"], "this": gameinfo.on_system(p["id"], g["system_id"]),
+                              "game_id": here[0] if here else None})
+    wiki = gameinfo.wiki_info(info and info.get("wiki"))
+    if wiki and wiki.get("ports"):
+        s = BY_ID[g["system_id"]]
+        names = [n.lower() for n in (s.name, s.short) if n]
+        wiki = {**wiki, "ports": sorted(wiki["ports"], key=lambda p: not any(n in p["heading"].lower() or n in p["text"].lower() for n in names))}
+    mark = db.q1("SELECT kind FROM game_marks WHERE user_id=? AND game_id=?", (user["id"], gid))
+    mems = db.q("SELECT m.id, m.user_id, m.text, m.created_at, m.game_id, u.username, u.avatar FROM memories m"
+                " JOIN users u ON u.id=m.user_id WHERE m.game_key=? ORDER BY m.created_at DESC LIMIT 50", (k,))
+    can_mod = bool(user["is_admin"]) or user.get("rank") == "curator"
+    return {
+        "platforms": platforms, "versions": versions,
+        "origin": gameinfo.origin_note(g, info),
+        "igdb_url": f"https://www.igdb.com/games/{info['slug']}" if info and info.get("slug") else None,
+        "wiki": wiki, "mark": mark["kind"] if mark else None,
+        "memories": [{**m, "mine": m["user_id"] == user["id"], "can_delete": m["user_id"] == user["id"] or can_mod,
+                      "other_version": m["game_id"] != gid} for m in mems],
+    }
+
+
+class MarkIn(BaseModel):
+    kind: str | None = None     # 'played' | 'loved' | None (clear)
+
+
+@router.put("/games/{gid}/mark")
+def set_mark(gid: int, body: MarkIn, user=Depends(require_user)):
+    _game(gid)
+    if body.kind in ("played", "loved"):
+        db.run("INSERT OR REPLACE INTO game_marks(user_id, game_id, kind, created_at) VALUES(?,?,?,?)",
+               (user["id"], gid, body.kind, int(time.time())))
+    else:
+        db.run("DELETE FROM game_marks WHERE user_id=? AND game_id=?", (user["id"], gid))
+    return {"mark": body.kind if body.kind in ("played", "loved") else None}
+
+
+class MemoryIn(BaseModel):
+    text: str
+
+
+@router.post("/games/{gid}/memories")
+def add_memory(gid: int, body: MemoryIn, user=Depends(require_user)):
+    from . import gameinfo
+    g = _game(gid)
+    text = " ".join(body.text.split())[:500]
+    if len(text) < 3:
+        raise HTTPException(400, "Write a little more")
+    if db.q1("SELECT COUNT(*) n FROM memories WHERE user_id=? AND created_at>?", (user["id"], int(time.time()) - 3600))["n"] >= 20:
+        raise HTTPException(429, "That's a lot of memories for one hour: try again later")
+    db.run("INSERT INTO memories(user_id, game_id, game_key, text, created_at) VALUES(?,?,?,?,?)",
+           (user["id"], gid, gameinfo.key(g["title"]), text, int(time.time())))
+    return game_info(gid, user)["memories"]
+
+
+@router.delete("/memories/{mid}")
+def del_memory(mid: int, user=Depends(require_user)):
+    m = db.q1("SELECT user_id FROM memories WHERE id=?", (mid,))
+    if not m:
+        raise HTTPException(404, "Not found")
+    if m["user_id"] != user["id"] and not user["is_admin"] and user.get("rank") != "curator":
+        raise HTTPException(403, "Not yours to delete")
+    db.run("DELETE FROM memories WHERE id=?", (mid,))
+    return {"ok": True}
 
 
 @router.post("/games/{gid}/favorite")
@@ -431,15 +562,30 @@ def _stream_file(src, rel: str, request: Request):
     if isinstance(src, LocalSource):
         return FileResponse(src.local_path(rel), headers=headers, media_type="application/octet-stream")
     size = src.size(rel)
+    headers["Accept-Ranges"] = "bytes"
     if request.method == "HEAD":
         return Response(headers={**headers, "Content-Length": str(size)})
+    # byte ranges: disc games are streamed a piece at a time (player/discStream.js)
+    start, end = 0, size - 1
+    m = re.fullmatch(r"bytes=(\d+)-(\d*)", request.headers.get("range", "").strip())
+    if m:
+        start = int(m[1])
+        end = min(int(m[2]) if m[2] else size - 1, size - 1)
+        if start >= size or end < start:
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
 
     def gen():
         with src.open(rel) as f:
-            while chunk := f.read(1 << 20):
+            if start:
+                f.seek(start)
+            left = end - start + 1
+            while left > 0 and (chunk := f.read(min(1 << 20, left))):
+                left -= len(chunk)
                 yield chunk
-    return StreamingResponse(gen(), media_type="application/octet-stream",
-                             headers={**headers, "Content-Length": str(size)})
+    if m:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(gen(), status_code=206 if m else 200, media_type="application/octet-stream",
+                             headers={**headers, "Content-Length": str(end - start + 1)})
 
 
 def _text(body: str) -> Response:
@@ -558,33 +704,73 @@ def _udir(uid: int, gid: int):
     return d
 
 
+def _device(request: Request) -> tuple[str | None, str | None]:
+    """The browser a save came from (a random id kept in its localStorage) and its label."""
+    did = (request.headers.get("x-device-id") or "")[:64] or None
+    name = urllib.parse.unquote(request.headers.get("x-device-name") or "")[:80] or None
+    return did, name
+
+
 @router.get("/games/{gid}/save")
 def get_save(gid: int, user=Depends(require_user)):
-    row = db.q1("SELECT * FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))
-    p = _udir(user["id"], gid) / "save.srm"
+    row = saves.current(user["id"], gid)
+    p = saves.current_path(user["id"], gid)
     if not row or not p.exists():
         raise HTTPException(404, "No save")
     return FileResponse(p, media_type="application/octet-stream",
-                        headers={"X-Save-Name": urllib.parse.quote(row["file_name"]), "X-Save-Sha1": row["sha1"]})
+                        headers={"X-Save-Name": urllib.parse.quote(row["file_name"]), "X-Save-Sha1": row["sha1"],
+                                 "Cache-Control": "no-store"})
 
 
 @router.put("/games/{gid}/save")
 async def put_save(gid: int, request: Request, user=Depends(require_user)):
     _game(gid)
     data = await request.body()
-    if not data or len(data) > 64 * 1024 * 1024:
+    if not data or len(data) > saves.MAX_SIZE:
         raise HTTPException(400, "Bad save size")
-    sha = hashlib.sha1(data).hexdigest()
-    p = _udir(user["id"], gid) / "save.srm"
-    tmp = p.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(p)
     name = urllib.parse.unquote(request.headers.get("x-save-name", "save.srm"))[:255]
-    db.run("INSERT INTO saves(user_id, game_id, file_name, size, sha1, updated_at) VALUES(?,?,?,?,?,?)"
-           " ON CONFLICT(user_id, game_id) DO UPDATE SET file_name=excluded.file_name, size=excluded.size,"
-           " sha1=excluded.sha1, updated_at=excluded.updated_at",
-           (user["id"], gid, name, len(data), sha, int(time.time())))
-    return {"ok": True, "sha1": sha}
+    base = (request.headers.get("x-save-base") or "")[:40] or None
+    return saves.put(user["id"], gid, data, name, base, *_device(request))
+
+
+@router.get("/games/{gid}/save/head")
+def save_head(gid: int, request: Request, user=Depends(require_user)):
+    """Cheap check a running player makes: did another device save since?"""
+    return saves.head(user["id"], gid, _device(request)[0]) or {}
+
+
+@router.get("/games/{gid}/save/history")
+def save_history(gid: int, user=Depends(require_user)):
+    _game(gid)
+    return saves.history(user["id"], gid)
+
+
+@router.get("/games/{gid}/save/history/{vid}")
+def save_version(gid: int, vid: int, user=Depends(require_user)):
+    found = saves.version(user["id"], gid, vid)
+    if not found:
+        raise HTTPException(404, "That save is no longer kept")
+    v, p = found
+    stamp = time.strftime("%Y-%m-%d %H%M", time.localtime(v["created_at"]))
+    stem, dot, ext = v["file_name"].rpartition(".")
+    fname = f"{stem or ext} ({stamp}){dot}{ext if stem else ''}"
+    return FileResponse(p, media_type="application/octet-stream", filename=fname, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/games/{gid}/save/history/{vid}/restore")
+def save_restore(gid: int, vid: int, request: Request, user=Depends(require_user)):
+    _game(gid)
+    out = saves.restore(user["id"], gid, vid, *_device(request))
+    if out is None:
+        raise HTTPException(404, "That save is no longer kept")
+    return out
+
+
+@router.post("/games/{gid}/save/resolve")
+def save_resolve(gid: int, user=Depends(require_user)):
+    """Keep the current save after a conflict; the other copy ages out normally."""
+    saves.resolve(user["id"], gid)
+    return saves.history(user["id"], gid)
 
 
 # ---------------------------------------------------------------- save states

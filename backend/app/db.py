@@ -165,6 +165,12 @@ def _migrate(c: sqlite3.Connection) -> None:
               " main INTEGER, extra INTEGER, complete INTEGER, count INTEGER, fetched_at INTEGER NOT NULL)")
     # RetroAchievements time-to-beat medians per game (ra_id NULL = no set found; see beat.py)
     c.execute("CREATE TABLE IF NOT EXISTS ra_progress (game_id INTEGER PRIMARY KEY, ra_id INTEGER, data TEXT, fetched_at INTEGER NOT NULL)")
+    # platforms/origin (IGDB), Wikipedia facts, played-before marks and memories (see gameinfo.py)
+    from .gameinfo import init_tables
+    init_tables(c)
+    # in-game save history (see saves.py)
+    from .saves import init_tables as init_saves
+    init_saves(c)
 
 
 def conn() -> sqlite3.Connection:

@@ -4,9 +4,9 @@
 @import "./themes.css";
 
 /* ------------------------------------------------------------------ themes */
-/* :where() keeps the defaults at zero specificity so every [data-theme]
-   block (including those in themes.css, loaded earlier) can override them. */
-:where(:root),
+/* Plain :root (not :where(), which Chrome < 88 drops along with the whole
+   block). themes.css, loaded earlier, uses :root[data-theme] to outrank it. */
+:root,
 [data-theme="sunset"] {
   /* From the RcadeStation logo: chrome blue/sky R, with the neon pink kept
      for small touches only. */

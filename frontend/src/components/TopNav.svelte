@@ -22,6 +22,9 @@
 </script>
 
 <header class="topnav">
+  <button class="iconbtn drawer-btn" onclick={() => (app.drawer = app.drawer === "systems" ? null : "systems")} aria-label="Systems" aria-expanded={app.drawer === "systems"}>
+    <Icon name="menu" size={24} />
+  </button>
   <a class="brand" href="/" onclick={(e) => go(e, "/")} tabindex="-1" aria-label="RcadeStation home"><Logo height={58} /></a>
 
   <nav class="links" aria-label="Main">
@@ -34,7 +37,12 @@
   </nav>
 
   <div class="right">
-    <button class="pill" class:on={app.prefs.ui.tvMode} onclick={() => { app.prefs.ui.tvMode = !app.prefs.ui.tvMode; savePrefs(); }}
+    {#if app.prefs.ui.showUsers !== false}
+      <button class="iconbtn users-btn" onclick={() => (app.drawer = app.drawer === "users" ? null : "users")} aria-label="Players" aria-expanded={app.drawer === "users"}>
+        <Icon name="users" size={22} /><span class="cnt">{lobby.users.filter((u) => u.online).length}</span>
+      </button>
+    {/if}
+    <button class="pill tv" class:on={app.prefs.ui.tvMode} onclick={() => { app.prefs.ui.tvMode = !app.prefs.ui.tvMode; savePrefs(); }}
       aria-pressed={!!app.prefs.ui.tvMode} title="A crossbar interface for the couch"><Icon name="monitor" size={20} /> <span>TV mode</span><span class="beta">Beta</span></button>
     <a href="/settings/account" class="pill me" class:on={route.path === "/settings/account"} onclick={(e) => go(e, "/settings/account")} title="Profile & account">
       <Avatar avatar={app.user?.avatar} name={app.user?.username} size={28} /> <span>{app.user?.username}</span>
@@ -63,5 +71,19 @@
   .me { padding-left: 0.5rem; }
   .live { font-size: 0.7rem; font-weight: 700; color: var(--bg); background: var(--ok); padding: 0.12rem 0.45rem; border-radius: 999px; }
   @media (max-width: 1400px) { .links .pill span:not(.live), .right .pill:not(.me) span { display: none; } .pill { padding: 0 0.9rem; } }
-  @media (max-width: 860px) { .brand { width: auto; padding-left: 0.8rem; } }
+  .iconbtn { all: unset; box-sizing: border-box; cursor: pointer; display: none; align-items: center; justify-content: center; gap: 0.3rem;
+    height: 44px; min-width: 44px; padding: 0 0.6rem; border-radius: 12px; color: var(--text); -webkit-tap-highlight-color: transparent; }
+  .iconbtn:hover, .iconbtn[aria-expanded="true"] { background: var(--surface); }
+  .cnt { font-size: 0.8rem; font-weight: 700; color: var(--ok); }
+  @media (max-width: 1250px) { .users-btn { display: inline-flex; } }
+  @media (max-width: 860px) {
+    .topnav { height: var(--top-h); padding: 0 0.6rem; padding-top: env(safe-area-inset-top); gap: 0.4rem; }
+    .drawer-btn { display: inline-flex; }
+    .brand { width: auto; }
+    .brand :global(img), .brand :global(svg) { height: 48px !important; width: auto; }
+    .links, .tv { display: none; }
+    .me span { display: none; }
+    .me { padding: 0 0.35rem; height: 44px; }
+    .right { padding-left: 0; gap: 0.2rem; }
+  }
 </style>

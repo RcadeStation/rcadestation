@@ -2,6 +2,7 @@
   // Small inline icon set (stroke icons, 24px grid).
   let { name, size = 20 } = $props();
   const P = {
+    menu: "M4 7h16M4 12h16M4 17h16",
     home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
     star: "m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
     search: "M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zm10 17-5-5",
@@ -38,6 +39,7 @@
     expand: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
     shrink: "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5",
     info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0-10v6m0-9h.01",
+    heart: "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z",
   };
   let filled = $derived(name === "play");
 </script>
