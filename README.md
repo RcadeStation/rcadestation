@@ -49,7 +49,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 |---|---|
 | ★ **Certified**: lag-free online multiplayer, watch mode | NES, Famicom Disk System, SNES, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System, Genesis / Mega Drive, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, Neo Geo Pocket / Color, Atari 2600, 5200 and 7800, ColecoVision |
 | **Arcade** (FinalBurn Neo) | Rollback multiplayer on Capcom CPS-1 / CPS-2 and Konami boards; other boards play online by streaming |
-| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga, PSP (needs HTTPS and a fast PC), MS-DOS (DOSBox Pure; needs HTTPS) |
+| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga, PSP (needs HTTPS and a fast PC) |
 
 Some systems need BIOS files dumped from your own hardware. **RcadeStation includes no games or BIOS files and never downloads them.**
 
@@ -124,7 +124,7 @@ Browsers limit some features on plain `http://` pages that aren't `localhost`:
 |---|---|---|
 | Library, accounts, most systems, multiplayer | ✓ | ✓ |
 | Controllers (Gamepad API) | Chrome/Edge ✓ (Firefox requires https) | ✓ |
-| PSP and MS-DOS (need threads / SharedArrayBuffer) | ✗ | ✓ |
+| PSP (needs threads / SharedArrayBuffer) | ✗ | ✓ |
 
 The simplest way to get HTTPS is a reverse proxy (Caddy, Nginx Proxy Manager, Traefik) or a **Cloudflare Tunnel** pointing a hostname at `http://<server>:8686`. RcadeStation already sends the cross-origin isolation headers threaded cores need.
 
@@ -169,7 +169,7 @@ Without a picture, the game simply plays full size.
 
 - Certification for Lynx, WonderSwan, 32X (some games) and Neo Geo (arcade) is in progress.
 - PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
-- MS-DOS uses the DOSBox Pure core from EmulatorJS 4.3.0-pre (the 4.2.3 one can't start games). DOS games are zips that DOSBox Pure mounts as they are; its start menu picks the program to run.
+- MS-DOS is shelved for now. EmulatorJS 4.2.3's DOSBox Pure core can't start games, and the 4.3.0-pre core it would use runs most games but crashes on some (Quake) and its uploads, cover art and start menu don't fit the rest of the library. It comes back once EmulatorJS ships a stable DOS core.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 
 See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.

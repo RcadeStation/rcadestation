@@ -48,7 +48,8 @@ def _hide_dups() -> bool:
 
 
 def _enabled() -> list[str]:
-    return db.get_setting("enabled_systems", [])
+    # A system that was enabled and later shelved (available=False) stays hidden.
+    return [i for i in db.get_setting("enabled_systems", []) or [] if i in BY_ID and BY_ID[i].available]
 
 
 def _game(gid: int) -> dict:

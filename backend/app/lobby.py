@@ -286,7 +286,7 @@ def watch_source(target: int) -> dict | None:
 
 def _game_summary(game_id: int) -> dict | None:
     g = db.q1("SELECT id, title, system_id, cover, snap FROM games WHERE id=?", (game_id,))
-    if not g or g["system_id"] not in (db.get_setting("enabled_systems", []) or []):
+    if not g or g["system_id"] not in (db.get_setting("enabled_systems", []) or []) or not BY_ID[g["system_id"]].available:
         return None
     s = BY_ID[g["system_id"]]
     return {**g, "system": s.name, "system_short": s.short}

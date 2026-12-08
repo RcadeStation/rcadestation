@@ -231,7 +231,7 @@ def check_upload(me: dict, sid: str, title: str):
     if not can_upload(me):
         raise HTTPException(403, "Only contributors can add games")
     s = BY_ID.get(sid)
-    if not s:
+    if not s or not s.available:
         raise HTTPException(404, "No such system")
     if not is_missing(sid, title):
         # a multi-disc game can still be missing one of its discs
