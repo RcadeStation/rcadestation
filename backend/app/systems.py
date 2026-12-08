@@ -188,8 +188,8 @@ SYSTEMS: list[System] = [
     # ---- PC
     System("dos", "MS-DOS PC", "DOS", "PC", 1981, "dosbox_pure",
            ["zip", "dosz", "exe", "com", "bat", "iso", "cue", "img", "ima", "vhd", "m3u"], "DOS",
-           ["ms-dos", "msdos", "dos", "pc dos", "ibm pc"], threads=True, available=False,
-           note="Waiting on EmulatorJS 4.3: the DOSBox Pure build in 4.2.3 crashes as soon as DOS starts."),
+           ["ms-dos", "msdos", "dos", "pc dos", "ibm pc"], threads=True,
+           note="Needs HTTPS (e.g. a Cloudflare tunnel) for multithreading."),
 ]
 
 BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}

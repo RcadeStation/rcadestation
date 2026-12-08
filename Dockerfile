@@ -20,6 +20,22 @@ RUN curl -fsSL -o /tmp/ejs.7z "https://github.com/EmulatorJS/EmulatorJS/releases
 RUN sed -i 's/\["arcade","mame"\]\.includes(this\.getCore(!0))/["arcade","mame","dos"].includes(this.getCore(!0))/' /ejs/data/emulator.min.js \
  && sed -i 's/\["arcade", "mame"\]\.includes(this\.getCore(true))/["arcade", "mame", "dos"].includes(this.getCore(true))/' /ejs/data/src/emulator.js \
  && grep -q '"arcade","mame","dos"' /ejs/data/emulator.min.js && grep -q '"arcade", "mame", "dos"' /ejs/data/src/emulator.js
+# DOS: the DOSBox Pure core from EmulatorJS 4.3.0-pre. The 4.2.3 build fails to load
+# games ("memory access out of bounds"), and a rebuild on the 4.2.3 RetroArch runs
+# away with memory once DOS starts. The 4.3 build works with the 4.2.3 loader; it
+# only says it needs 4.3.0, so its build.json gets the 4.2.2 minimum the others carry.
+ARG DOS_CORE_URL=https://cdn.emulatorjs.org/4.3.0-pre/data/cores
+RUN cd /ejs/data/cores \
+ && curl -fsSL -o dosbox_pure-thread-wasm.data "$DOS_CORE_URL/dosbox_pure-thread-wasm.data" \
+ && curl -fsSL -o dosbox_pure-thread-legacy-wasm.data "$DOS_CORE_URL/dosbox_pure-thread-legacy-wasm.data" \
+ && printf '%s  %s\n' \
+      89b0e89b03ced9ba07c5fe27bc789fd0f42bd5378b399f93befa2edc3571a70a dosbox_pure-thread-wasm.data \
+      12c236b1fead1f331e3193366618eba0ac540bd69f4abd8961492d559e4583f4 dosbox_pure-thread-legacy-wasm.data \
+    | sha256sum -c - \
+ && printf '{\n    "minimumEJSVersion": "4.2.2",\n    "version": "2.0.3-ejs4.3.0-pre"\n}\n' > /tmp/build.json \
+ && cd /tmp && for f in dosbox_pure-thread-wasm.data dosbox_pure-thread-legacy-wasm.data; do \
+      7z a "/ejs/data/cores/$f" build.json >/dev/null && 7z e -so "/ejs/data/cores/$f" build.json | grep -q '"4.2.2"' || exit 1; done \
+ && rm /tmp/build.json
 
 # ---------------------------------------------------------------- RcadeStation-patched cores
 # From cores/dist/bundle/ if you unpacked a cores package there, else from the

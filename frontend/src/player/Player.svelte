@@ -183,12 +183,39 @@
   let playedSince = 0;
   let pendingSeconds = 0;
 
+  // Empties the emulator's save folder database (EmulatorJS keeps it in
+  // IndexedDB as "/data/saves"). Not deleteDatabase(): a delete waits until
+  // every other page with the database open closes it, and the emulator
+  // never closes it, so with a game still open in another tab the delete
+  // waited forever and the emulator's own open queued up behind it (the game
+  // never started). Emptying the stores works alongside other connections.
+  function clearLocalSaves() {
+    return new Promise((done) => {
+      const t = setTimeout(done, 3000);   // never hold up the start for it
+      const finish = () => { clearTimeout(t); done(); };
+      try {
+        const q = indexedDB.open("/data/saves");
+        q.onupgradeneeded = () => q.transaction.abort();   // no database yet: leave it to the emulator
+        q.onerror = finish;
+        q.onblocked = finish;
+        q.onsuccess = () => {
+          const db = q.result, names = [...db.objectStoreNames];
+          db.onversionchange = () => db.close();
+          if (!names.length) { db.close(); return finish(); }
+          const tx = db.transaction(names, "readwrite");
+          for (const n of names) tx.objectStore(n).clear();
+          tx.oncomplete = tx.onerror = tx.onabort = () => { db.close(); finish(); };
+        };
+      } catch { finish(); }
+    });
+  }
+
   // ------------------------------------------------------------ boot
   onMount(async () => {
     try {
       // Battery saves live on the server only (per user). Clear the browser's
       // copy so a shared computer never mixes saves between accounts.
-      try { indexedDB.deleteDatabase("/data/saves"); } catch {}
+      await clearLocalSaves();
 
       cfg = await api.get(`/api/games/${gameId}/play`);
       prefs = mergePrefs(cfg.prefs);
@@ -301,6 +328,7 @@
 
   let startHandled = false;
   const RELOAD_EACH_FRAME = new Set(["gba", "arcade", "psx", "a7800", "coleco", "ws", "wsc", "32x"]);
+  const NO_LOAD_CHECK = new Set(["dos"]);
 
   async function onStart() {
     if (startHandled) return; // EmulatorJS can report "start" more than once
@@ -340,9 +368,11 @@
     // A streamed disc (discStream.js) can take longer to load over a slow
     // connection, so keep checking for a while before giving up.
     const loadDeadline = performance.now() + (window.EJS_emulator?.rcadeStreams?.length ? 30000 : 0);
+    // DOSBox Pure has no state while its start menu is up, and shows its own
+    // message for a file it can't mount, so it skips this check.
     const checkLoaded = () => {
       try {
-        if (gm.supportsStates() && !String(gm.functions.saveStateInfo()).endsWith("|1")) {
+        if (!NO_LOAD_CHECK.has(cfg.system.id) && gm.supportsStates() && !String(gm.functions.saveStateInfo()).endsWith("|1")) {
           if (performance.now() < loadDeadline) return setTimeout(checkLoaded, 1500);
           pauseEmu(true);
           started = false;
@@ -472,7 +502,9 @@
     if (!emu?.gameManager || !started) { box = { w: vw, h: vh }; return; }
     const S0 = SHELLS[cfg?.system?.id];
     const S = portrait && S0?.portrait ? S0.portrait : S0;
-    if (S && curVideo.border && !watchMode && !touchPortrait && !shellMissing.includes(S.src)) { layoutShell(S); return; }
+    const useShell = S && curVideo.border && !watchMode && !touchPortrait && !shellMissing.includes(S.src);
+    syncScreenGap(useShell ? S : null);
+    if (useShell) { layoutShell(S); return; }
     const v = { ...prefs.video, ...pick(sysPrefs, ["aspect", "integer"]) };
     let ar;
     const gm = emu.gameManager;
@@ -531,11 +563,24 @@
     portrait = vertical;
   }
 
+  /** DS: the border's hinge sits between the two screens, so while it shows
+   *  DeSmuME leaves that much room (S.gap lines) between them; without it the
+   *  screens touch again. A gap the player set themselves is left alone. */
+  let dsGap = null;
+  function syncScreenGap(S) {
+    if (cfg?.system?.id !== "nds" || (sysPrefs.coreOptions || {}).desmume_screens_gap !== undefined) return;
+    const want = String(S?.gap || 0);
+    if (want === dsGap) return;
+    dsGap = want;
+    emu.gameManager.setVariable("desmume_screens_gap", want);
+  }
+
   /** Handheld with its console shell: fit the shell's framing to the window
    *  and put the game exactly in the shell's screen hole. */
   function layoutShell(S) {
     // game rows on screen: a game turned upright (WonderSwan) shows its width as rows
-    const R = S.view, gh = emu.gameManager.getVideoDimensions(portrait ? "width" : "height") || S.screen.h;
+    // (DS: two 192-line screens and the gap we just asked for, which the core shows a frame later)
+    const R = S.view, gh = S.gap != null ? 384 + S.gap : emu.gameManager.getVideoDimensions(portrait ? "width" : "height") || S.screen.h;
     let k = Math.min(vw / R.w, vh / R.h);
     // whole-number scale when that costs little (crisp, even grid); else keep the fit
     const fit = (S.screen.h * k) / gh, n = Math.floor(fit);
@@ -862,7 +907,7 @@
 
 <svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />
 
-<div class="stage">
+<div class="stage" class:shelled={!!shell}>
   {#if shell}
     <div class="lcd" aria-hidden="true" style:left={`${shell.hole.x}px`} style:top={`${shell.hole.y}px`}
       style:width={`${shell.hole.w}px`} style:height={`${shell.hole.h}px`} style:background={shell.lcd}></div>
@@ -1146,6 +1191,8 @@
 
 <style>
   .stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; }
+  /* a console border sits on the theme's backdrop (as the watch page's TV does), not on black */
+  .stage.shelled { background: var(--backdrop, #000); }
   .box { position: relative; }
   .box.placed { position: fixed; }
   /* console shell: drawn over the game (its screen is a hole), clicks pass through */

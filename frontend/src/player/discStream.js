@@ -9,6 +9,13 @@
 //
 // CHD discs suit this well: they are made of small compressed blocks the core
 // reads on demand. Plain ISO/CSO (PSP) work the same way.
+//
+// The PSP is different: its core reads the disc from its own threads, and a
+// read waiting on the page there can stall everything (the page may itself be
+// waiting on that thread). So our PSP core streams the disc itself (see
+// cores/patches/ppsspp.py): it gets a small stand-in file naming the disc's
+// URL, fetches what it's missing from its own threads, and this page feeds it
+// the rest of the disc in the background (CoreFeed below).
 
 import * as romCache from "./romCache.js";
 
@@ -27,11 +34,20 @@ const placeholders = new WeakMap();   // placeholder ArrayBuffer -> DiscStream
 
 /** The stand-in data EmulatorJS gets instead of the disc; see attach(). */
 export function placeholder(stream) {
-  const buf = new ArrayBuffer(16);
-  new Uint8Array(buf).set([...("RCADESTREAM\0\0\0\0\0")].map((c) => c.charCodeAt(0)));
+  let buf;
+  if (stream instanceof CoreFeed) {
+    // read by the core itself: which stream, how big, and where from
+    buf = new TextEncoder().encode(`RCADESTREAM2\n${stream.id}\n${stream.size}\n${stream.absUrl}\n`).buffer;
+  } else {
+    buf = new ArrayBuffer(16);
+    new Uint8Array(buf).set([...("RCADESTREAM\0\0\0\0\0")].map((c) => c.charCodeAt(0)));
+  }
   placeholders.set(buf, stream);
   return buf;
 }
+
+/** Does this core stream discs itself (our PSP core)? */
+export const coreStreams = (M) => typeof M?._rcade_stream_offer === "function";
 
 /** The stream behind a placeholder (ArrayBuffer or a view of one), if any. */
 export const streamOf = (data) => placeholders.get(data instanceof ArrayBuffer ? data : data?.buffer);
@@ -161,4 +177,128 @@ export function attach(FS, path, stream) {
   ops.write = () => { throw new FS.ErrnoError(63); };   // a disc is read-only
   ops.mmap = () => { throw new FS.ErrnoError(43); };  // cores read discs, they never map them
   node.stream_ops = ops;
+}
+
+let nextId = 1;
+
+/**
+ * A disc the core streams itself (PSP). The core fetches what it needs right
+ * now; this downloads the rest in the background, nearest to where the game is
+ * reading first, and hands each piece to the core. Pieces are kept as Blobs
+ * (the browser can hold those outside the page's memory) and become the
+ * on-device copy once the disc is complete.
+ */
+export class CoreFeed {
+  constructor(url, size) {
+    this.url = url;
+    this.absUrl = new URL(url, location.href).href;
+    this.size = size;
+    this.id = nextId++;
+    this.count = Math.ceil(size / CHUNK);
+    this.parts = new Array(this.count);
+    this.have = 0;
+    this.inflight = new Set();
+    this.stopped = false;
+    this.fetched = 0;       // pieces this page downloaded (the rest came from the core)
+    this.onprogress = null;
+  }
+
+  /** Start feeding once the core is up; `getModule` returns its Module. */
+  async start(getModule) {
+    if (this.started) return;
+    this.started = true;
+    let M;
+    for (let t = 0; t < 600 && !this.stopped; t++) {   // up to a minute
+      M = getModule();
+      if (coreStreams(M)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!coreStreams(M)) return;
+    this.M = M;
+    for (let k = 0; k < PARALLEL; k++) this.worker();
+  }
+
+  stop() { this.stopped = true; }
+
+  keep(i, bytes) {
+    if (!this.parts || this.parts[i]) return;
+    this.parts[i] = new Blob([bytes]);
+    this.have++;
+    this.onprogress?.(this.have / this.count);
+    if (this.have === this.count) this.finish();
+  }
+
+  /** A piece the core already holds (it fetched it on its own): copy it out. */
+  takeFromCore(i) {
+    const M = this.M, ptr = M._rcade_stream_ptr(this.id, i);
+    if (!ptr) return false;
+    M._rcade_stream_views();
+    const len = Math.min(CHUNK, this.size - i * CHUNK);
+    this.keep(i, M.HEAPU8.slice(ptr, ptr + len));
+    return true;
+  }
+
+  /** Hand a downloaded piece to the core (it copies nothing: the memory is its now). */
+  give(i, bytes) {
+    const M = this.M;
+    if (!M._rcade_stream_has(this.id, i)) {
+      const ptr = M._malloc(bytes.length);
+      if (ptr) {
+        M._rcade_stream_views();
+        M.HEAPU8.set(bytes, ptr);
+        M._rcade_stream_offer(this.id, i, ptr);
+      }
+    }
+    this.keep(i, bytes);
+  }
+
+  nextRun() {
+    if (!this.parts) return null;   // complete
+    const cursor = this.M._rcade_stream_cursor(this.id);
+    for (let k = 0; k < this.count; k++) {
+      const i = (cursor + k) % this.count;
+      if (this.parts[i] || this.inflight.has(i)) continue;
+      if (this.takeFromCore(i)) continue;
+      let j = i;
+      while (j + 1 < this.count && j + 1 - i < BATCH && !this.parts[j + 1] && !this.inflight.has(j + 1)
+             && !this.M._rcade_stream_has(this.id, j + 1)) j++;
+      return [i, j];
+    }
+    return null;
+  }
+
+  async worker() {
+    let fails = 0;
+    while (!this.stopped) {
+      const run = this.nextRun();
+      if (!run) return;
+      const [a, b] = run;
+      for (let i = a; i <= b; i++) this.inflight.add(i);
+      try {
+        const start = a * CHUNK, end = Math.min(this.size, (b + 1) * CHUNK) - 1;
+        const r = await fetch(this.url, { headers: { Range: `bytes=${start}-${end}` }, credentials: "same-origin" });
+        if (r.status !== 206) throw new Error(`HTTP ${r.status}`);
+        const buf = new Uint8Array(await r.arrayBuffer());
+        for (let i = a; i <= b; i++) {
+          const off = (i - a) * CHUNK;
+          this.give(i, buf.slice(off, Math.min(buf.length, off + CHUNK)));
+          this.fetched++;
+        }
+        fails = 0;
+      } catch (e) {
+        if (++fails > 5) { console.warn("disc stream: background download stopped", e); return; }
+        await new Promise((r) => setTimeout(r, 1000 * fails));
+      } finally {
+        for (let i = a; i <= b; i++) this.inflight.delete(i);
+      }
+    }
+  }
+
+  finish() {
+    const M = this.M;
+    console.info(`disc stream: complete (${M._rcade_stream_waits(this.id)} core reads waited for the network, ` +
+                 `${this.count - this.fetched} of ${this.count} pieces fetched by the core)`);
+    romCache.put(this.url, new Blob(this.parts));
+    this.parts = null;
+  }
 }

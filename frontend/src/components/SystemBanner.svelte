@@ -9,7 +9,7 @@
   let imgOk = $state(true);
   const facts = (i) => [
     ["Released", i.released], ["Generation", i.generation], ["CPU", i.cpu], ["Memory", i.ram],
-    ["Resolution", i.res], ["Colors", i.colors], ["Media", i.media], ["Units sold", i.sold],
+    ["Resolution", i.res], ["Colors", i.colors], ["Media", i.media], ["Units sold", i.sold], ["Games released", i.games],
   ].filter(([, v]) => v);
 </script>
 

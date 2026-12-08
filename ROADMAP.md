@@ -25,7 +25,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Faster slow cores:** profiling and tuning the cores that struggle in the browser, starting with the heaviest systems.
 - **Automatic quality settings:** measure the device on first play and choose sensible frame skip, shader and resolution settings, with a clear note when a game is too heavy for the device.
 - **Instant loading:** cache cores and BIOS files in the browser, and start fetching a game's core as soon as its card opens.
-- **Stream disc games on demand:** ✅ done for PlayStation, Sega CD, Saturn and PC Engine CD / TurboGrafx CD: games start in seconds, only the parts of the disc a game reads are fetched first, the rest downloads in the background, and the whole disc is kept on the device for the next launch. Still to come: PSP (its emulator reads the disc from a background thread, which needs a different approach) and future disc systems.
+- **Stream disc games on demand:** ✅ done for PlayStation, Sega CD, Saturn, PC Engine CD / TurboGrafx CD and PSP: games start in seconds, only the parts of the disc a game reads are fetched first, the rest downloads in the background, and the whole disc is kept on the device for the next launch. (PSP's emulator fetches the pieces itself from its own threads.) Still to come: future disc systems.
 - **Device speed check:** a built-in test showing what a browser or device supports (graphics acceleration, WebAssembly features, threads).
 
 ### Easier for newcomers

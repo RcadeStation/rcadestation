@@ -101,6 +101,57 @@ async def set_rank(uid: int, body: RankBody, me=Depends(require_user)):
     return people(me)
 
 
+def _demo_rows(sid: str) -> list[dict]:
+    """Placeholder builders (setting "demo_builders") that fill the boards until
+    real people upload. They are not accounts: they never sign in and appear
+    nowhere else. Shape: {"people": {"<key>": {name, avatar, rank}},
+    "boards": {"<system>": [{who, games, bytes, first_at, last_at, titles}]}}.
+    Remove a person from "people" (or the whole setting) to knock them off."""
+    demo = db.get_setting("demo_builders") or {}
+    people = demo.get("people") or {}
+    out = []
+    for i, b in enumerate((demo.get("boards") or {}).get(sid) or []):
+        p = people.get(b.get("who"))
+        if not p:
+            continue
+        out.append({"id": f"demo-{b['who']}", "username": p["name"], "avatar": p.get("avatar"), "is_admin": 0,
+                    "rank": p.get("rank", "contributor"), "games": b["games"], "files": b["games"],
+                    "bytes": b.get("bytes", 0), "first_at": b.get("first_at", 0), "last_at": b.get("last_at", 0),
+                    "titles": b.get("titles", []), "demo": True})
+    return out
+
+
+@router.get("/systems/{sid}/contributors")
+def system_contributors(sid: str, me=Depends(require_user)):
+    """Who added games to this system's library, with their place on the board.
+
+    Places go by games added (a multi-disc game counts once); people with the
+    same number share a place, listed by bytes then who started first.
+    Demo builders (see _demo_rows) are ranked alongside real people. Uploads by deleted
+    accounts are left out."""
+    if sid not in BY_ID:
+        raise HTTPException(404, "Unknown system")
+    rows = db.q("SELECT u.id, u.username, u.avatar, u.is_admin, COALESCE(u.rank, '') rank,"
+                " COUNT(DISTINCT p.title) games, COUNT(*) files, SUM(p.size) bytes,"
+                " MIN(p.created_at) first_at, MAX(p.created_at) last_at"
+                " FROM uploads p JOIN users u ON u.id = p.user_id WHERE p.system_id=?"
+                " GROUP BY u.id", (sid,))
+    for r in rows:
+        r["titles"] = [t["title"] for t in db.q(
+            "SELECT title, MAX(created_at) at FROM uploads WHERE system_id=? AND user_id=?"
+            " GROUP BY title ORDER BY at DESC LIMIT 200", (sid, r["id"]))]
+    rows += _demo_rows(sid)
+    rows.sort(key=lambda r: (-r["games"], -(r["bytes"] or 0), r["first_at"]))
+    place, prev = 0, None
+    for i, r in enumerate(rows):
+        if r["games"] != prev:
+            place, prev = i + 1, r["games"]
+        r["place"] = place
+    return {"people": rows,
+            "games": sum(r["games"] for r in rows),
+            "bytes": sum(r["bytes"] or 0 for r in rows)}
+
+
 # ---------------------------------------------------------------- uploads
 def _clean_name(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", posixpath.basename(name)).strip(" .") or "game"

@@ -9,6 +9,7 @@
   import GameTable from "../components/GameTable.svelte";
   import { savePrefs, applyTheme } from "../lib/state.svelte.js";
   import SystemBanner from "../components/SystemBanner.svelte";
+  import SystemContributors from "../components/SystemContributors.svelte";
   import CategoryRows from "../components/CategoryRows.svelte";
   import { CATEGORIES, categoryOf } from "../lib/genres.js";
   import { matchesCategory, categoryLabel } from "../components/CategoryRows.svelte";
@@ -90,7 +91,7 @@
 </script>
 
 <div class="page">
-  {#if system}<SystemBanner {system} count={games ? games.length : null} />{/if}
+  {#if system}<SystemBanner {system} count={games ? games.length : null} /><SystemContributors {system} />{/if}
   {#if system?.experimental}
     <div class="warn" style="margin-top: 1rem">Experimental: {system.short} games may run slowly on most computers, because browsers can't run this emulator at full speed. Lighter 2D games work best.</div>
   {/if}

@@ -142,13 +142,14 @@ function patchMultiDisc() {
         return (async () => {
           const hit = await romCache.get(path);
           if (hit) return { data: hit.data, headers: { "content-length": String(hit.size) } };
-          // a disc game not on this device yet: stream it (see discStream.js)
-          // (not for threaded cores yet: PSP reads its disc from a worker thread,
-          // and a read waiting on the network there stalls the page)
-          if (!window.EJS_threads && (path === this.config.gameUrl || Object.values(this.config.externalFiles || {}).includes(path))) {
+          // a disc game not on this device yet: stream it (see discStream.js).
+          // Threaded cores read from worker threads, where a read waiting on
+          // the page can stall it: only our PSP core, which streams by itself.
+          const coreFed = window.EJS_threads && path === this.config.gameUrl && discStream.coreStreams(this.Module);
+          if ((coreFed || !window.EJS_threads) && (path === this.config.gameUrl || Object.values(this.config.externalFiles || {}).includes(path))) {
             const tag = await romCache.tagOf(path).catch(() => null);
             if (tag && discStream.streamable(path, tag.size)) {
-              const st = new discStream.DiscStream(path, tag.size);
+              const st = coreFed ? new discStream.CoreFeed(path, tag.size) : new discStream.DiscStream(path, tag.size);
               if (path === this.config.gameUrl) this.rcadeStream = st;
               (this.rcadeStreams ||= []).push(st);
               return { data: discStream.placeholder(st), headers: { "content-length": "16" } };
@@ -170,6 +171,15 @@ function patchMultiDisc() {
         try { multiBind(this, e); } catch (err) { console.warn(err); }
         return r;
       };
+      // DOS games go to DOSBox Pure as the file from the URL, still
+      // percent-encoded ("Doom%20%28Shareware%29.zip"): its start menu shows
+      // that name and its saves are named after it. Decode it.
+      const origBase = cls.prototype.getBaseFileName;
+      cls.prototype.getBaseFileName = function (force) {
+        const name = origBase.call(this, force);
+        if (!force || typeof name !== "string" || this.getCore(true) !== "dos") return name;
+        try { return decodeURIComponent(name).replace(/[\/\\]/g, "_"); } catch { return name; }
+      };
       // surface EmulatorJS's own start-up errors (download failed, bad file…)
       const origErr = cls.prototype.startGameError;
       cls.prototype.startGameError = function (message) {
@@ -181,6 +191,12 @@ function patchMultiDisc() {
         if (typeof cb !== "function") return orig.call(this, data, msg, cb);
         // a streamed disc: let EmulatorJS write its stand-in, then make that file lazy
         const st = discStream.streamOf(data);
+        if (st instanceof discStream.CoreFeed) {
+          // the core reads the stand-in file itself; feed it the rest
+          st.start(() => this.gameManager?.Module || this.Module);
+          cb("!!notCompressedData", new Uint8Array(data));   // as bytes: an ArrayBuffer would be written empty
+          return Promise.resolve();
+        }
         if (st) {
           const FS = this.gameManager.FS;
           const write = FS.writeFile;
@@ -316,7 +332,9 @@ export function parseCoreOptions(text) {
 // transparency (see-through walls), forcing a region (changes game speed)
 // and Genesis lock-on cartridges (Game Genie, Action Replay).
 // RcadeStation exposes no way to alter game memory.
-export const BLOCKED_OPTION = /(game_?genie|_genie$|cheat|show_adv|advanced_options|show_.*options|^snes9x_layer_|^snes9x_gfx_(clip|transp)$|^snes9x_region$|^fceumm_region$|^genesis_plus_gx(_wide)?_(lock_on|region_detect)$|^fbneo-neogeo-mode$|^fbneo-allow-patched-romsets$)/i;
+// Also thread counts for cores built without threads: DeSmuME's "CPU cores"
+// above 1 froze the page for good (it waits on worker threads that can't exist).
+export const BLOCKED_OPTION = /(^desmume_num_cores$|game_?genie|_genie$|cheat|show_adv|advanced_options|show_.*options|^snes9x_layer_|^snes9x_gfx_(clip|transp)$|^snes9x_region$|^fceumm_region$|^genesis_plus_gx(_wide)?_(lock_on|region_detect)$|^fbneo-neogeo-mode$|^fbneo-allow-patched-romsets$)/i;
 
 /** Drop blocked keys from a set of core options (saved prefs, or a host's). */
 export const allowedOptions = (opts) => Object.fromEntries(Object.entries(opts || {}).filter(([k]) => !BLOCKED_OPTION.test(k)));

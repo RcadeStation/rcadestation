@@ -255,6 +255,20 @@ export const SHELLS = {
       lcd: { "*": "#121412" },
     },
   },
+  nds: {
+    // DSi XL render (Tatsuya79's handheld-border pack), drawn at exactly 4x DS
+    // pixels around a 64-line screen gap: the player sets DeSmuME's gap to
+    // `gap` while the border shows, so the hinge covers it. Both screens and
+    // the gap are one hole; the game is whole-number scaled for the LCD grid.
+    src: "/media/overlays/handheld/dsi-border.webp",
+    w: 2240, h: 2320,
+    screen: { x: 608, y: 264, w: 1024, h: 1792 },
+    hole: { x: 597, y: 252, w: 1047, h: 1815 },
+    view: { x: 160, y: 200, w: 1920, h: 1920 },   // a little of the rounded top/bottom runs off: 3x at 1440p
+    integer: true,
+    gap: 64,
+    lcd: { "*": "#0d0f0e" },
+  },
   psp: {
     // PSP-2000 photo; its 480x272 screen fills the glass at about 2.4x
     src: "/media/overlays/handheld/psp-border-clean.webp",   // silver trim repainted dark (L/R kept)
@@ -316,7 +330,7 @@ export const SYSTEM_VIDEO_DEFAULTS = {
   wsc: { shader: "wsc-lcd.glslp", border: true },
   lynx: { shader: "lynx-lcd.glslp", border: true },
   vb: { shader: "vb-led.glslp", border: true },
-  nds: { shader: "nds-lcd.glslp" },
+  nds: { shader: "nds-lcd.glslp", border: true },
   psp: { shader: "psp-lcd.glslp", border: true },
 };
 
@@ -341,8 +355,9 @@ export function resolveVideo(video, systemId, sysPrefs, keys) {
 /** Per-system core option defaults (same rule). */
 export const SYSTEM_CORE_DEFAULTS = {
   ws: { wswan_mono_palette: "wonderswan" },   // the real panel's grey tint
-  nds: { desmume_pointer_type: "touch" },       // a click taps the stylus right there (not a mouse-moved cursor)
-  gb: { gambatte_gb_colorization: "disabled" },   // plain greys in, so the LCD shader can map them to green
+  nds: { desmume_pointer_type: "touch", desmume_num_cores: "1" },   // touch: a click taps the stylus right there; 1 core: the build has no threads
+  gb: { gambatte_gb_colorization: "disabled" },
+  n64: { "mupen64plus-43screensize": "320x240" },   // native res: suits the CRT – Easymode default   // plain greys in, so the LCD shader can map them to green
   // the real PlayStation boot (logo and sound) before every game, with the console's own licence text
   psx: { pcsx_rearmed_show_bios_bootlogo: "enabled_no_pcsx" },
 };

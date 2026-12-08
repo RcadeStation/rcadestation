@@ -49,7 +49,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 |---|---|
 | ★ **Certified**: lag-free online multiplayer, watch mode | NES, Famicom Disk System, SNES, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System, Genesis / Mega Drive, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, Neo Geo Pocket / Color, Atari 2600, 5200 and 7800, ColecoVision |
 | **Arcade** (FinalBurn Neo) | Rollback multiplayer on Capcom CPS-1 / CPS-2 and Konami boards; other boards play online by streaming |
-| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga, PSP (needs HTTPS and a fast PC) |
+| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga, PSP (needs HTTPS and a fast PC), MS-DOS (DOSBox Pure; needs HTTPS) |
 
 Some systems need BIOS files dumped from your own hardware. **RcadeStation includes no games or BIOS files and never downloads them.**
 
@@ -124,7 +124,7 @@ Browsers limit some features on plain `http://` pages that aren't `localhost`:
 |---|---|---|
 | Library, accounts, most systems, multiplayer | ✓ | ✓ |
 | Controllers (Gamepad API) | Chrome/Edge ✓ (Firefox requires https) | ✓ |
-| PSP (needs threads / SharedArrayBuffer) | ✗ | ✓ |
+| PSP and MS-DOS (need threads / SharedArrayBuffer) | ✗ | ✓ |
 
 The simplest way to get HTTPS is a reverse proxy (Caddy, Nginx Proxy Manager, Traefik) or a **Cloudflare Tunnel** pointing a hostname at `http://<server>:8686`. RcadeStation already sends the cross-origin isolation headers threaded cores need.
 
@@ -169,6 +169,7 @@ Without a picture, the game simply plays full size.
 
 - Certification for Lynx, WonderSwan, 32X (some games) and Neo Geo (arcade) is in progress.
 - PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
+- MS-DOS uses the DOSBox Pure core from EmulatorJS 4.3.0-pre (the 4.2.3 one can't start games). DOS games are zips that DOSBox Pure mounts as they are; its start menu picks the program to run.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 
 See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
@@ -247,6 +248,7 @@ RcadeStation is released under the **GPL-3.0**.
 | `arcade` | [FunspotMuseum3.JPG](https://commons.wikimedia.org/wiki/File:FunspotMuseum3.JPG) | Found5dollar | CC BY-SA 3.0 |
 | `c64` | [Commodore-64-Computer-FL.png](https://commons.wikimedia.org/wiki/File:Commodore-64-Computer-FL.png) | Evan-Amos | Public domain |
 | `coleco` | [ColecoVision-wController-L.png](https://commons.wikimedia.org/wiki/File:ColecoVision-wController-L.png) | OliverGalvin | CC0 |
+| `dos` | [DeskPro 386S.jpg](https://commons.wikimedia.org/wiki/File:DeskPro_386S.jpg) | MBlairMartin | CC BY-SA 4.0 |
 | `fds` | [Nintendo-Famicom-Disk-System.png](https://commons.wikimedia.org/wiki/File:Nintendo-Famicom-Disk-System.png) | Evan-Amos | Public domain |
 | `gb` | [Game-Boy-FL.png](https://commons.wikimedia.org/wiki/File:Game-Boy-FL.png) | Transfrom JPEG version and remove white background. Original by Evan-Amos. | Public domain |
 | `gba` | [Nintendo-Game-Boy-Advance-Purple-FL.png](https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-Purple-FL.png) | Evan-Amos | Public domain |

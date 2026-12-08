@@ -207,4 +207,11 @@ export const SYSTEM_INFO = {
     cpu: "Motorola 68000 @ 7.16 MHz", ram: "512 KB (A500)", res: "320 × 256 to 640 × 512", colors: "32 (4,096 in HAM) of 4,096", media: "Floppy disk",
     history: "Its custom chips gave the Amiga multimedia abilities years ahead of its time: preemptive multitasking, stereo sampled sound and stunning graphics. It launched the demoscene and studios like Psygnosis, Team17 and DMA Design.",
   },
+  dos: {
+    released: "1981 (IBM PC) · DOS gaming until ~1997", generation: "IBM PC compatible", games: "8,000+ (MobyGames)",
+    cpu: "Intel 8088 @ 4.77 MHz up to Pentium @ 200 MHz (typical: 386 / 486 @ 25–66 MHz)", ram: "64 KB to 16 MB+ (typical: 1–8 MB)",
+    res: "320 × 200 (CGA / EGA / VGA) to 640 × 480 (VGA / SVGA)", colors: "4 (CGA) · 16 (EGA) · 256 of 262,144 (VGA)",
+    media: "5.25\" / 3.5\" floppy disk, CD-ROM",
+    history: "IBM's 1981 PC shipped with Microsoft's DOS, and cheap clones turned it into the world's most common computer. VGA graphics, Sound Blaster cards and CD-ROM drives made it the home of Sierra and LucasArts adventures, Wing Commander, Civilization, shareware, and id Software's Wolfenstein 3D and Doom, until Windows 95 and DirectX took over in the late 1990s.",
+  },
 };

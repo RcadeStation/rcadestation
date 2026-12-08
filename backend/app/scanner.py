@@ -24,7 +24,50 @@ from .systems import ARCADE_BIOS_SETS, BY_ID
 
 log = logging.getLogger("rcade.scan")
 
-DISC_RE = re.compile(r"\s*\((?:disc|disk|cd)\s*(\d+)(?:\s*of\s*\d+)?\)", re.I)
+# "(Disc 2)", "(CD 2 of 3)", and the dashed "Game - Disc 2" (before any tags)
+DISC_RE = re.compile(r"\s*(?:\((?:disc|disk|cd)\s*(\d+)(?:\s*of\s*\d+)?\)"
+                     r"|\s-\s(?:disc|disk|cd)\s*(\d+)(?=\s*(?:[(\[.]|$)))", re.I)
+
+
+def _disc_no(m: re.Match) -> int:
+    return int(m.group(1) or m.group(2))
+
+
+# Sets sold as one box whose discs carry their own titles, so no "(Disc N)".
+# (title before the tags) -> (set title, order of the discs). A number order
+# uses the trailing volume number; a list names the discs in play order.
+LIGHTSPAN = r"16 Tales|Every Child Can Succeed|Head to Toe|Science Is Elementary|Story Lane Theater|Write Away|Math Gallery - Collection"
+DISC_SETS = [
+    (re.compile(r"^(Arc the Lad Collection) - (.+)$", re.I),
+     ["arc the lad", "arc the lad ii", "arc the lad iii", "arc arena - monster tournament", "the making of arc the lad"]),
+    (re.compile(rf"^({LIGHTSPAN}) (\d+)$", re.I), None),   # Lightspan multi-disc programs
+]
+
+
+def _disc_slot(name: str):
+    """(set key, display stem, play order) of a disc that belongs to a set, else None."""
+    stem = _stem(name)
+    d = DISC_RE.search(stem)
+    disc = _disc_no(d) if d else 0
+    bare = DISC_RE.sub("", stem)
+    cut = re.search(r"\s*[(\[]", bare)
+    title, tags = (bare[:cut.start()], bare[cut.start():]) if cut else (bare, "")
+    for rx, order in DISC_SETS:
+        m = rx.match(title.strip())
+        if not m:
+            continue
+        part = m.group(2)
+        if order is None:
+            idx = int(part)
+        elif part.lower() in order:
+            idx = order.index(part.lower())
+        else:
+            idx = len(order)
+        return m.group(1).lower(), m.group(1) + tags, (idx, disc)
+    if d:
+        # everything before the disc number: later tags often differ per disc
+        return stem[:d.start()].strip().lower(), bare, (0, disc)
+    return None
 CUE_FILE_RE = re.compile(r'^\s*FILE\s+"?(.+?)"?\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\s*$', re.I | re.M)
 
 
@@ -114,26 +157,23 @@ def group_files(src, files: list[Entry], exts: set[str], disc: bool, system_id: 
     singles = [f for f in files if f.path not in owned and _ext(f.name) in exts and _ext(f.name) not in skip]
 
     if disc:
-        # Collapse "(Disc N)" siblings into one multi-disc game
-        sets: dict[tuple, list[tuple[int, Entry, list[str]]]] = defaultdict(list)
+        # Collapse "(Disc N)" siblings (and the boxed sets above) into one multi-disc game
+        sets: dict[tuple, list[tuple]] = defaultdict(list)
         rest = []
         for g in games:
-            m = DISC_RE.search(g["main"].name)
-            if m and _ext(g["main"].name) != "m3u":
-                # everything before "(Disc N)": later tags often differ per disc
-                key = (posixpath.dirname(g["main"].path), g["main"].name[:m.start()].strip())
-                sets[key].append((int(m.group(1)), g["main"], g["extra"]))
+            slot = _disc_slot(g["main"].name) if _ext(g["main"].name) != "m3u" else None
+            if slot:
+                sets[(posixpath.dirname(g["main"].path), slot[0])].append((slot[2], g["main"], g["extra"], slot[1]))
             else:
                 rest.append(g)
         for f in singles:
-            m = DISC_RE.search(f.name)
-            if m:
-                key = (posixpath.dirname(f.path), f.name[:m.start()].strip())
-                sets[key].append((int(m.group(1)), f, []))
+            slot = _disc_slot(f.name)
+            if slot:
+                sets[(posixpath.dirname(f.path), slot[0])].append((slot[2], f, [], slot[1]))
             else:
                 rest.append({"main": f, "extra": [], "size": f.size, "stem": _stem(f.name)})
         games = rest
-        for (d, stem), discs in sets.items():
+        for _key, discs in sets.items():
             discs.sort(key=lambda x: x[0])
             first = discs[0][1]
             if len(discs) == 1:  # a lone "(Disc 2)" is just a game
@@ -141,11 +181,11 @@ def group_files(src, files: list[Entry], exts: set[str], disc: bool, system_id: 
                               "size": sum(by_path[p].size for p in [first.path] + discs[0][2] if p in by_path)})
                 continue
             extra = []
-            for i, (n, e, ex) in enumerate(discs):
+            for i, (_n, e, ex, _s) in enumerate(discs):
                 if i:
                     extra.append(e.path)
                 extra.extend(ex)
-            g = {"main": first, "extra": extra, "stem": DISC_RE.sub("", _stem(first.name)), "multi": [e.path for _, e, _ in discs],
+            g = {"main": first, "extra": extra, "stem": discs[0][3], "multi": [e.path for _, e, _, _ in discs],
                  "size": sum(by_path[p].size for p in [first.path] + extra if p in by_path)}
             games.append(g)
     else:
@@ -196,7 +236,7 @@ def scan_folder(folder: dict, scan_id: int) -> tuple[int, int]:
         files.append(Entry(e.name, rel, False, e.size, e.mtime))
     games = group_files(_Rel(src, root), files, exts, system.disc, system.id)
 
-    existing = {r["rel_path"]: r for r in db.q("SELECT id, rel_path, size FROM games WHERE folder_id=?", (folder["id"],))}
+    existing = {r["rel_path"]: r for r in db.q("SELECT id, rel_path, size, title FROM games WHERE folder_id=?", (folder["id"],))}
     added = 0
     with db.tx() as c:
         for g in games:
@@ -207,6 +247,12 @@ def scan_folder(folder: dict, scan_id: int) -> tuple[int, int]:
             if row:
                 c.execute("UPDATE games SET extra_files=?, size=?, mtime=?, seen_scan=? WHERE id=?",
                           (extra, g["size"], main.mtime, scan_id, row["id"]))
+                # a disc that just became a set: it takes the set's title (unless
+                # someone renamed it), and gets matched again under that name
+                title = display_title(stem)
+                if g.get("multi") and row["title"] != title and row["title"] == display_title(_stem(main.name)):
+                    c.execute("UPDATE games SET title=?, sort_title=?, matched_name=NULL, scraped_at=NULL WHERE id=?",
+                              (title, sort_key(title), row["id"]))
             else:
                 title = display_title(stem)
                 c.execute(
