@@ -39,7 +39,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Discord integration:** optional webhook posts to your server, like new lobbies with a join link, weekly challenges and new additions.
 - **Discord Rich Presence:** shows "Playing RcadeStation" on your Discord profile, with the game and system, its cover art, an elapsed-time counter and a "Join lobby" button when you host netplay. Browsers can't reach the Discord app on your computer, so a small optional tray app does it. You sign it in once, and it follows what your RcadeStation server already knows you're playing, so it works in any browser with no extension.
 - **Friends and notifications:** follow players and get a nudge when a friend opens a lobby.
-- **Share a clip:** save the last 30 seconds of gameplay as a video to share.
+- **Share a clip:** save the last 30 seconds of gameplay to share, as a replay (see *Replays you can take over* below) with video export as an option.
 
 ### Self-hosting
 - **Setup check page:** a green tick for each item: HTTPS, TURN server, BIOS files, RetroAchievements and IGDB keys.
@@ -59,7 +59,11 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Link cable over the internet:** trade and battle in Pokémon, or play head-to-head Tetris, with a friend in another browser, as if a Game Boy link cable connected you. The link-cable data travels over the same connection netplay uses, through RcadeStation's patched cores. Game Boy and Game Boy Color first, Game Boy Advance after.
 - **Pass the controller:** the community beats a game together in relay. Each player gets a turn (a set time or one level), then the save goes to the next person in the queue. Anyone can follow the run live in watch mode.
 - **Watchers mess with the game:** people watching your session vote to trigger effects in your game, like low gravity, a swapped palette, extra enemies or reversed controls. The effects are memory edits, built on the game memory maps RetroAchievements already has. It's opt-in for the player, with an off switch at any time.
-- **Ghost race:** race a friend's recorded run, played back from their button presses in a small window beside your game. For lighter systems (NES, SNES, Game Boy, Genesis), where running two games at once stays smooth.
+- **Replays you can take over:** a session is recorded as button presses (a few KB instead of a video) and plays back in the browser at the original quality. Press **"Take over from here"** while watching to keep playing from that exact frame. The same recordings give:
+  - **Clips:** "share the last 30 seconds" as a tiny replay instead of a video.
+  - **Challenge links:** "beat this boss from here", where everyone starts at the same moment, with a timer and a leaderboard (this also powers the weekly challenge).
+  - **Attract mode:** when TV mode is left idle, it plays real replays from your players, like an arcade cabinet's demo loop.
+- **Ghost race:** race a friend's recorded run (a replay, see above) in a small window beside your game. For lighter systems (NES, SNES, Game Boy, Genesis), where running two games at once stays smooth.
 
 ### Matchmaking (idea, on the back burner)
 - **Quick match for fighting games and other head-to-head classics:** pick a game, press "Find a match", and get paired with someone waiting for the same game, ideally someone with a good connection to you. Could grow into casual and ranked queues with simple win/loss ratings. Worth doing once there are enough players online at once to make the queues work.
@@ -83,7 +87,6 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 
 ### Someday (ideas parking lot)
 Ideas we like that make most sense once RcadeStation has a bigger audience:
-- **Replays you can take over:** record only the button presses (a few KB instead of a video), watch at the original quality, and press "Take over from here" to keep playing from that frame. This would also give challenge links ("beat this boss from here") and an attract mode for TV mode.
 - **Play your real cartridges:** plug a USB cartridge reader (GBxCart, Retrode, Sanni) into your computer to copy your own cartridges, and to import the saves from them, right in the browser.
 - **Tap a card to play:** NFC cards printed with box art. Tap one with your phone to start the game on the TV, with the phone as the controller.
 - **Where you left off:** coming back after a while shows your last screenshot, total play time and where you are in the game ("Water Temple, 6h in"), using RetroAchievements' Rich Presence descriptions.
