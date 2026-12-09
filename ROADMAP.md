@@ -13,6 +13,8 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 ### Stability and trust
 - **Save safety:** ✅ done: every in-game save is backed up as it reaches the server (thinned out over time to hourly, daily and weekly copies), the game page has a save history with Restore and Download, and when two devices change the same save both copies are kept and you choose which one to play. A game open on two devices also warns you, and offers to load the newer save.
 - **Nightly boot tests:** every core boots a test game in a headless browser each night, so a broken core is caught before players find it.
+  - **Safe core updates:** when an upstream core gets new commits, the nightly job rebuilds it with RcadeStation's patches and boot-tests it. The new build replaces the current one only if it passes.
+  - **Speed regression check:** each core runs a fixed number of frames as fast as it can on the same machine every night. A build that's noticeably slower than the night before gets flagged. Real-world frame rate and audio stutter come from the core health dashboard below.
 - **Core health dashboard (admins):** opt-in reports on frame rate, audio stutter, crashes and boot failures per core and per game, to show where performance work matters most.
 
 ### A great mobile experience
@@ -35,6 +37,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 
 ### Community
 - **Discord integration:** optional webhook posts to your server, like new lobbies with a join link, weekly challenges and new additions.
+- **Discord Rich Presence:** shows "Playing RcadeStation" on your Discord profile, with the game and system, its cover art, an elapsed-time counter and a "Join lobby" button when you host netplay. Browsers can't reach the Discord app on your computer, so a small optional tray app does it. You sign it in once, and it follows what your RcadeStation server already knows you're playing, so it works in any browser with no extension.
 - **Friends and notifications:** follow players and get a nudge when a friend opens a lobby.
 - **Share a clip:** save the last 30 seconds of gameplay as a video to share.
 
@@ -49,7 +52,14 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Multi-pass shaders:** unlocks CRT-Royale, Guest-Advanced, Mega Bezel and other multi-pass presets.
 - **Run-ahead:** lower input latency on capable systems, with a latency and frame-time stats overlay.
 - **ROM patches:** apply IPS/BPS patches at load time (fan translations, bug fixes, quality-of-life hacks) without touching the original game file.
+- **Room lighting follows the game:** the colors at the edges of the screen drive your room lights, like Philips Ambilight. Home Assistant comes first, since it already reaches Zigbee, Hue and most other smart bulbs. WLED light strips and Hue directly could follow.
 - **Weekly challenge:** a featured game with the same starting point for everyone and a score or time leaderboard.
+
+### Play together, in new ways
+- **Link cable over the internet:** trade and battle in Pokémon, or play head-to-head Tetris, with a friend in another browser, as if a Game Boy link cable connected you. The link-cable data travels over the same connection netplay uses, through RcadeStation's patched cores. Game Boy and Game Boy Color first, Game Boy Advance after.
+- **Pass the controller:** the community beats a game together in relay. Each player gets a turn (a set time or one level), then the save goes to the next person in the queue. Anyone can follow the run live in watch mode.
+- **Watchers mess with the game:** people watching your session vote to trigger effects in your game, like low gravity, a swapped palette, extra enemies or reversed controls. The effects are memory edits, built on the game memory maps RetroAchievements already has. It's opt-in for the player, with an off switch at any time.
+- **Ghost race:** race a friend's recorded run, played back from their button presses in a small window beside your game. For lighter systems (NES, SNES, Game Boy, Genesis), where running two games at once stays smooth.
 
 ### Matchmaking (idea, on the back burner)
 - **Quick match for fighting games and other head-to-head classics:** pick a game, press "Find a match", and get paired with someone waiting for the same game, ideally someone with a good connection to you. Could grow into casual and ranked queues with simple win/loss ratings. Worth doing once there are enough players online at once to make the queues work.
@@ -70,6 +80,13 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - A full achievements runtime: unlocks, progress, Rich Presence, leaderboards, and offline unlocks that sync later.
 - A **hardcore mode** that meets RetroAchievements' compliance rules (no loading save states, rewind, slow motion or cheats).
 - RetroAchievements requires an emulator to be public for six months before it can apply for hardcore approval, so the application is planned for **mid-2027**. Until then, game pages show achievement sets and your progress.
+
+### Someday (ideas parking lot)
+Ideas we like that make most sense once RcadeStation has a bigger audience:
+- **Replays you can take over:** record only the button presses (a few KB instead of a video), watch at the original quality, and press "Take over from here" to keep playing from that frame. This would also give challenge links ("beat this boss from here") and an attract mode for TV mode.
+- **Play your real cartridges:** plug a USB cartridge reader (GBxCart, Retrode, Sanni) into your computer to copy your own cartridges, and to import the saves from them, right in the browser.
+- **Tap a card to play:** NFC cards printed with box art. Tap one with your phone to start the game on the TV, with the phone as the controller.
+- **Where you left off:** coming back after a while shows your last screenshot, total play time and where you are in the game ("Water Temple, 6h in"), using RetroAchievements' Rich Presence descriptions.
 
 ---
 

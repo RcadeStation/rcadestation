@@ -17,10 +17,11 @@ export const FEATURES = {
     { date: "2026-12-06", title: "Discover more", text: "\"Also on\" links between versions, trivia, and hidden-gem shelves." },
   ],
   upcoming: [
-    { status: "now", title: "Nightly core tests", text: "Every system boots a test game each night so breakages are caught early." },
+    { status: "now", title: "Nightly core tests", text: "Every system boots a test game each night, and core updates go live only after they pass." },
     { status: "next", title: "Phone as a controller", text: "Scan a code on the TV and your phone becomes a gamepad." },
-    { status: "next", title: "Faster heavy systems", text: "Tuning the cores that struggle in the browser, plus PSP disc streaming." },
-    { status: "next", title: "Discord & friends", text: "Lobby posts to Discord, follow friends, share clips." },
+    { status: "next", title: "Faster heavy systems", text: "Tuning the cores that struggle in the browser, starting with the heaviest systems." },
+    { status: "next", title: "Discord & friends", text: "Discord Rich Presence, lobby posts to Discord, follow friends, share clips." },
+    { status: "later", title: "Play together, in new ways", text: "Trade Pokémon over a link cable, relay playthroughs, ghost races, and watchers who mess with your game." },
     { status: "later", title: "RetroAchievements", text: "Hardcore achievements, planned for mid-2027." },
   ],
 };
