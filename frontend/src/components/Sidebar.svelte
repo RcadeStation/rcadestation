@@ -5,7 +5,7 @@
 
   let groups = $derived.by(() => {
     const g = new Map();
-    for (const s of app.systems.filter((x) => !x.experimental)) {   // experimental ones: search or a direct link
+    for (const s of [...app.systems.filter((x) => !x.experimental), ...app.shelved]) {   // experimental ones: search or a direct link
       if (!g.has(s.maker)) g.set(s.maker, []);
       g.get(s.maker).push(s);
     }
@@ -28,11 +28,11 @@
     {#each groups as [maker, systems]}
       <div class="maker">{maker}</div>
       {#each systems as s}
-        <a href={`/system/${s.id}`} class:on={route.path === `/system/${s.id}`} onclick={(e) => go(e, `/system/${s.id}`)}>
+        <a href={`/system/${s.id}`} class:on={route.path === `/system/${s.id}`} class:shelved={s.shelved} class:nogames={!s.shelved && !s.games} title={s.shelved ? `In the works: ${s.note}` : !s.games ? "No games yet: see what's missing" : undefined} onclick={(e) => go(e, `/system/${s.id}`)}>
           <span class="ico" style:--icon={`url(/sys-icons/${s.id}.png)`}></span>
           <span class="name">{s.name}</span>
           {#if s.certified}<span class="cert" title="RcadeStation Certified: lag-free multiplayer, watch mode, RetroAchievements-ready"><svg viewBox="0 0 24 24" aria-label="Certified"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" /></svg></span>{/if}
-          <span class="n">{s.games}</span>
+          {#if s.shelved}<span class="wip" aria-label="In the works"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L3.5 17.2a1.8 1.8 0 0 0 2.5 2.5l5.8-5.8a4 4 0 0 0 5.1-5.4l-2.6 2.6-2.3-.6-.6-2.3z" /></svg></span>{:else if s.games}<span class="n">{s.games}</span>{/if}
         </a>
       {/each}
     {:else}
@@ -63,6 +63,10 @@
   .systems .n { font-size: 0.75rem; opacity: 0.6; }
   .systems .cert { display: inline-flex; flex: none; margin-left: -0.3rem; }
   .systems .cert svg { width: 13px; height: 13px; fill: var(--gold, #ffc940); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--gold, #ffc940) 55%, transparent)); }
+  .systems a.shelved { opacity: 0.45; }
+  .systems a.shelved:hover, .systems a.shelved.on { opacity: 0.75; }
+  .systems .wip { display: inline-flex; flex: none; }
+  .systems .wip svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
   .none { padding: 1rem 0.75rem; font-size: 0.9rem; }
   .drawer-head { display: none; }
   /* phones: a drawer from the left, opened from the menu button */
@@ -78,4 +82,5 @@
     .close { all: unset; cursor: pointer; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; }
     .systems a { padding: 0.7rem 0.75rem; font-size: 1rem; }
   }
+  a.nogames:not(.on):not(:hover) .name, a.nogames:not(.on):not(:hover) .ico { opacity: 0.45; }
 </style>

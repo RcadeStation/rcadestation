@@ -32,7 +32,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 
 ### Easier for newcomers
 - **Phone as a controller:** scan a QR code on the TV and your phone becomes a gamepad. No controller needed, and friends can join by scanning too.
-- **Controller guide overlay:** hold a button in-game to see the original console's controller mapped onto yours, plus a one-line "how to play".
+- **Controller guide overlay:** ✅ first version done: the original console's controller drawn beside the game menu, with a tag on every button showing which button on your controller (or keyboard) presses it, from your own bindings. Buttons light up as you press them. A full-size guide in the menu doubles as a button tester, and it pops up once the first time you play each system. Drawings for NES, SNES, Genesis, Game Boy, GBA, N64 and PS1 (and the systems that share their layouts); the rest get a list. Still to come: real per-game button names for arcade games, and a one-line "how to play".
 - **First-visit onboarding:** "Which consoles did you grow up with?" fills the home page with games from those systems.
 
 ### Community
@@ -57,7 +57,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 
 ### Play together, in new ways
 - **Link cable over the internet:** trade and battle in Pokémon, or play head-to-head Tetris, with a friend in another browser, as if a Game Boy link cable connected you. The link-cable data travels over the same connection netplay uses, through RcadeStation's patched cores. Game Boy and Game Boy Color first, Game Boy Advance after.
-- **Pass the controller:** the community beats a game together in relay. Each player gets a turn (a set time or one level), then the save goes to the next person in the queue. Anyone can follow the run live in watch mode.
+- **Pass the controller:** ✅ first version done: the community beats a game together in relay. Each player gets a turn (a set time or one level), then the save goes to the next person in the queue. Anyone can follow the run live in watch mode.
 - **Watchers mess with the game:** people watching your session vote to trigger effects in your game, like low gravity, a swapped palette, extra enemies or reversed controls. The effects are memory edits, built on the game memory maps RetroAchievements already has. It's opt-in for the player, with an off switch at any time.
 - **Replays you can take over:** a session is recorded as button presses (a few KB instead of a video) and plays back in the browser at the original quality. Press **"Take over from here"** while watching to keep playing from that exact frame. The same recordings give:
   - **Clips:** "share the last 30 seconds" as a tiny replay instead of a video.
@@ -93,6 +93,8 @@ Ideas we like that make most sense once RcadeStation has a bigger audience:
 
 ---
 
-## Already done (0.2.0-beta)
+## Already done
 
-Browser play for 38 systems; online multiplayer with rollback netcode on certified systems; watch mode with chat; TV mode (beta); CRT – Hyllian, CRT – Easymode and LCD shaders; time to beat; collection tracking with contributor uploads; ranks; RetroAchievements progress. See the [releases](https://github.com/RcadeStation/rcadestation/releases) for details.
+**0.3.0-beta:** Pass the controller (relay playthroughs); controller guide; save safety (versioned saves, restore, two-device conflicts); phone layout, touch controls and install as an app; disc games stream instead of downloading first (PlayStation, Sega CD, Saturn, PC Engine CD, PSP); multi-disc sets; Library builders boards; a glossy CRT for watch mode; older browsers (Chrome 70+); every system listed from the start so contributors can fill it; new systems: ZX Spectrum, ZX81, Amstrad CPC, Commodore 128 and PET; MS-DOS and PS2 listed as in the works; Bluetooth Xbox pad fixes.
+
+**0.2.0-beta:** Browser play for 38 systems; online multiplayer with rollback netcode on certified systems; watch mode with chat; TV mode (beta); CRT – Hyllian, CRT – Easymode and LCD shaders; time to beat; collection tracking with contributor uploads; ranks; RetroAchievements progress. See the [releases](https://github.com/RcadeStation/rcadestation/releases) for details.

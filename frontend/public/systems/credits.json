@@ -232,5 +232,35 @@
   "author": "MBlairMartin",
   "license": "CC BY-SA 4.0",
   "source": "https://commons.wikimedia.org/wiki/File:DeskPro_386S.jpg"
+ },
+ "c128": {
+  "file": "Commodore-128.jpg",
+  "author": "Evan-Amos",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Commodore-128.jpg"
+ },
+ "pet": {
+  "file": "Commodore 2001 Series-IMG 0448b.jpg",
+  "author": "Rama & Musée Bolo",
+  "license": "CC BY-SA 2.0 fr",
+  "source": "https://commons.wikimedia.org/wiki/File:Commodore_2001_Series-IMG_0448b.jpg"
+ },
+ "zxs": {
+  "file": "ZXSpectrum48k.jpg",
+  "author": "Bill Bertram",
+  "license": "CC BY-SA 2.5",
+  "source": "https://commons.wikimedia.org/wiki/File:ZXSpectrum48k.jpg"
+ },
+ "zx81": {
+  "file": "Sinclair-ZX81.png",
+  "author": "Evan-Amos",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Sinclair-ZX81.png"
+ },
+ "cpc": {
+  "file": "Amstrad CPC464.jpg",
+  "author": "Bill Bertram",
+  "license": "CC BY-SA 2.5",
+  "source": "https://commons.wikimedia.org/wiki/File:Amstrad_CPC464.jpg"
  }
 }

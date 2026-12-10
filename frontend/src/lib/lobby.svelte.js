@@ -2,6 +2,7 @@
 // automatically. The game itself connects separately (see player/netplay.js).
 import { app, navigate, toast, route } from "./state.svelte.js";
 import { chime } from "./chime.js";
+import { onRelayMessage, loadRelays } from "./relay.svelte.js";
 
 export const lobby = $state({
   connected: false,
@@ -73,6 +74,13 @@ function handle(m) {
     case "me":
       lobby.current = m.lobby;
       lobby.chat = m.chat || [];
+      loadRelays();   // turns waiting on you (after a reload or reconnect)
+      break;
+    case "relays":
+    case "relay-turn":
+    case "relay-chat":
+    case "relay-request":
+      onRelayMessage(m);
       break;
     case "invite":
       lobby.invites = [...lobby.invites.filter((i) => i.lobby.id !== m.lobby.id), m];

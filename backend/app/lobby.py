@@ -409,7 +409,9 @@ async def handle(conn: Conn, msg: dict):
         if g:
             hub.activity[uid] = {"game_id": g["id"], "title": g["title"], "system": g["system_short"], "system_id": g["system_id"],
                                  "cover": g["cover"], "since": int(time.time()),
-                                 "mode": "multiplayer" if msg.get("lobby") else "solo"}
+                                 "mode": "multiplayer" if msg.get("lobby") else "relay" if msg.get("relay") else "solo"}
+            if msg.get("relay") and not msg.get("lobby"):
+                hub.activity[uid]["relay"] = int(msg["relay"])
         else:
             hub.activity.pop(uid, None)
         hub.presence_changed()

@@ -37,6 +37,7 @@ export const app = $state({
   user: null,
   prefs: structuredClone(DEFAULT_PREFS),
   systems: [],
+  shelved: [],
   gamepads: 0,
   padStyle: "xbox", // xbox | ps | nintendo: follows the controller in use
   toast: null,
@@ -60,7 +61,9 @@ export async function refreshStatus() {
 }
 
 export async function loadSystems() {
-  app.systems = await api.get("/api/systems");
+  const all = await api.get("/api/systems");
+  app.systems = all.filter((s) => !s.shelved);    // playable systems: everything that picks a game uses these
+  app.shelved = all.filter((s) => s.shelved);     // listed greyed out in the sidebar, never playable
   return app.systems;
 }
 

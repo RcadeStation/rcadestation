@@ -5,8 +5,9 @@
   // frees all of the core's memory, and the page keeps the user's
   // click activation, so audio is allowed to start.
   import { onMount } from "svelte";
-  import { app, loadSystems, navigate } from "../lib/state.svelte.js";
+  import { app, loadSystems, navigate, toast } from "../lib/state.svelte.js";
   import { send, lobby } from "../lib/lobby.svelte.js";
+  import { sayRelay } from "../lib/relay.svelte.js";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { autoFocus } from "../lib/gamepad.js";
@@ -23,6 +24,7 @@
     qs.set("host", p.netplay.host);
     if (p.netplay.sync) { qs.set("sync", "1"); qs.set("slots", (p.netplay.slots || []).join(",")); }
   }
+  if (p.relay) qs.set("relay", p.relay);
   if (p.watch) {
     qs.set("role", "watch");
     qs.set("source", p.watch.source);
@@ -34,7 +36,7 @@
   onMount(() => {
     // tell everyone what we're playing (user list), and name the tab for Discord-style tools
     if (p.watch) send("presence", { watching: p.watch.target });
-    else send("presence", { game_id: p.id, lobby: p.netplay?.lobby || null });
+    else send("presence", { game_id: p.id, lobby: p.netplay?.lobby || null, relay: p.relay || null });
     const prevTitle = document.title;
     if (!p.watch && document.documentElement.requestFullscreen && navigator.userActivation?.isActive) {
       document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
@@ -46,11 +48,16 @@
         if (p.netplay?.role === "host") send("end");
         close();
       }
+      if (e.data?.type === "rcade:relay-done" && e.data.msg) toast(String(e.data.msg));
       if (e.data?.type === "rcade:fullscreen") toggleFs();
       if (e.data?.type === "rcade:hud") { hudVol = Number(e.data.volume) || 0; if (!e.data.quiet) pokeHud(); }
       if (e.data?.type === "rcade:title") document.title = e.data.title;
       // in-game quick chat: the lobby in multiplayer, otherwise the people watching you
-      if (e.data?.type === "rcade:chat-send") send(p.netplay ? "chat" : "wchat", { text: String(e.data.text || "").slice(0, 300) });
+      if (e.data?.type === "rcade:chat-send") {
+        const text = String(e.data.text || "").slice(0, 300);
+        if (p.relay) sayRelay(p.relay, text);   // the relay's chat (everyone in it, kept with the relay)
+        else send(p.netplay ? "chat" : "wchat", { text });
+      }
     };
     window.addEventListener("message", onMsg);
     // lobby says the multiplayer game is over: guests leave; the host's own
@@ -61,6 +68,8 @@
     window.addEventListener("rcade:request-exit", onReqExit);
     const onChat = (e) => frame?.contentWindow?.postMessage({ type: "rcade:chat", msg: e.detail }, location.origin);
     window.addEventListener("rcade:chat", onChat);
+    const onRequest = (e) => frame?.contentWindow?.postMessage({ type: "rcade:relay-request", name: e.detail.name }, location.origin);
+    window.addEventListener("rcade:relay-request", onRequest);
     setTimeout(() => frame?.focus(), 50);
     // watching plays on a TV over the middle column; the rest of the site stays usable
     const fit = () => {
@@ -70,7 +79,7 @@
     };
     fit();
     window.addEventListener("resize", fit);
-    return () => { document.title = prevTitle; window.removeEventListener("message", onMsg); window.removeEventListener("rcade:netplay-end", onEnd); window.removeEventListener("rcade:chat", onChat); window.removeEventListener("rcade:request-exit", onReqExit); window.removeEventListener("resize", fit); };
+    return () => { document.title = prevTitle; window.removeEventListener("message", onMsg); window.removeEventListener("rcade:netplay-end", onEnd); window.removeEventListener("rcade:chat", onChat); window.removeEventListener("rcade:relay-request", onRequest); window.removeEventListener("rcade:request-exit", onReqExit); window.removeEventListener("resize", fit); };
   });
 
   let box = $state(null);       // the middle column, for the watch TV
@@ -124,6 +133,7 @@
     if (p.watch) send("unwatch");
     app.playing = null;
     if (p.netplay) navigate(`/multiplayer/${p.netplay.lobby}`);
+    if (p.relay) navigate(`/relay/${p.relay}`);
     window.dispatchEvent(new CustomEvent("rcade:played", { detail: { id } }));
     loadSystems().catch(() => {});
     setTimeout(() => {

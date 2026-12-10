@@ -89,7 +89,7 @@
   {:else if data}
     <section class="welcome">
       <Logo height={96} />
-      <p class="muted">{total.toLocaleString()} games · {app.systems.filter((s) => !s.experimental).length} systems</p>
+      <p class="muted">{total.toLocaleString()} games · {app.systems.filter((s) => !s.experimental && s.games).length} systems</p>
     </section>
   {/if}
 

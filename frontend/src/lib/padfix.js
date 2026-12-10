@@ -43,7 +43,20 @@ export function hatBase(p) {
 const XBOX_ID = /xbox|x-box|xinput|045e|2dc8|8bitdo|0e6f|24c6|046d.*c21|gamesir|microsoft/i;
 
 function looksXboxRaw(p) {
-  return p.mapping !== "standard" && XBOX_ID.test(p.id || "") && p.buttons.length >= 11 && p.buttons.length <= 15 && p.axes.length >= 6;
+  return p.mapping !== "standard" && XBOX_ID.test(p.id || "") && p.buttons.length >= 11 && p.buttons.length <= 16 && p.axes.length >= 6;
+}
+
+// Xbox pads on Bluetooth (the kernel's HID driver, not xpad) report another
+// raw order: right stick on axes 2/3, right trigger 4, left trigger 5, and 15-16
+// buttons A B C X Y Z LB RB LT RT Back Start Guide LS RS (Share). Read with the
+// USB order, the right stick came out as the triggers.
+// Resting triggers (-1) tell the two apart: axis 2 on USB, axis 4 on Bluetooth.
+// Without that, the Bluetooth pad's button count (15+, with 8 axes) decides;
+// xpad pads with a D-pad as buttons also have 15 but only 6 axes.
+function isBluetoothLayout(p, r0) {
+  if ((r0[2] ?? 0) < -0.5) return false;
+  if ((r0[4] ?? 0) < -0.5 && Math.abs(r0[2] ?? 0) < 0.3) return true;
+  return p.buttons.length >= 15 && p.axes.length >= 8;
 }
 
 function btn(on, value = on ? 1 : 0) {
@@ -75,6 +88,18 @@ function standardizeXbox(p) {
   const h = detectHat(p);
   const hat = h >= 0 ? hatDirs(ax[h]) : [];
   const dx = h < 0 && centred(6) ? ax[6] : 0, dy = h < 0 && centred(7) ? ax[7] : 0;
+  if (isBluetoothLayout(p, r0)) {
+    const lt = trig(5), rt = trig(4);
+    const buttons = [
+      btn(b(0)), btn(b(1)), btn(b(3)), btn(b(4)), btn(b(6)), btn(b(7)),
+      btn(lt > 0.5, lt), btn(rt > 0.5, rt),
+      btn(b(10)), btn(b(11)), btn(b(13)), btn(b(14)),
+      btn(hat.includes("up") || dy < -0.5), btn(hat.includes("down") || dy > 0.5),
+      btn(hat.includes("left") || dx < -0.5), btn(hat.includes("right") || dx > 0.5),
+      btn(b(12)),
+    ];
+    return proxied(p, buttons, [ax[0] || 0, ax[1] || 0, ax[2] || 0, ax[3] || 0]);
+  }
   const lt = trig(2), rt = trig(5);
   const buttons = [
     btn(b(0)), btn(b(1)), btn(b(2)), btn(b(3)), btn(b(4)), btn(b(5)),
@@ -84,7 +109,10 @@ function standardizeXbox(p) {
     btn(hat.includes("left") || dx < -0.5), btn(hat.includes("right") || dx > 0.5),
     btn(b(8)),
   ];
-  const axes = [ax[0] || 0, ax[1] || 0, ax[3] || 0, ax[4] || 0];
+  return proxied(p, buttons, [ax[0] || 0, ax[1] || 0, ax[3] || 0, ax[4] || 0]);
+}
+
+function proxied(p, buttons, axes) {
   return new Proxy(p, {
     get(t, k) {
       if (k === "buttons") return buttons;
@@ -97,7 +125,37 @@ function standardizeXbox(p) {
   });
 }
 
+// Firefox on Linux calls the Bluetooth Xbox pad "standard" but assumes the
+// right stick is on RX/RY and the triggers on Z/RZ. On this pad Z/RZ are the
+// right stick, so the stick comes out as LT/RT (a centred stick reads as LT half
+// pressed), and the real triggers land on axes 6/7. Firefox only reports a value
+// once it changes: until then a stick reads as centred and a trigger as released.
+const IS_FIREFOX = typeof navigator !== "undefined" && /firefox/i.test(navigator.userAgent || "");
+const ffSeen = new Map(); // pad index -> {b6, b7, a6low, a7low}
+function looksFirefoxBtXbox(p) {
+  return IS_FIREFOX && p.mapping === "standard" && p.axes.length === 8 && XBOX_ID.test(p.id || "");
+}
+function fixFirefoxBtXbox(p) {
+  if (!ffSeen.has(p.index)) ffSeen.set(p.index, {});
+  const seen = ffSeen.get(p.index);
+  const v6 = p.buttons[6]?.value || 0, v7 = p.buttons[7]?.value || 0;
+  if (v6) seen.b6 = true;
+  if (v7) seen.b7 = true;
+  const a6 = p.axes[6] || 0, a7 = p.axes[7] || 0;
+  if (a6 < -0.5) seen.a6low = true;
+  if (a7 < -0.5) seen.a7low = true;
+  const stick = (v, ok) => (ok ? v * 2 - 1 : 0);
+  const trig = (v, low) => (low ? Math.max(0, (v + 1) / 2) : Math.max(0, v));
+  const lt = trig(a7, seen.a7low), rt = trig(a6, seen.a6low);
+  const buttons = Array.from(p.buttons);
+  buttons[6] = btn(lt > 0.5, lt);
+  buttons[7] = btn(rt > 0.5, rt);
+  const axes = [p.axes[0] || 0, p.axes[1] || 0, stick(v6, seen.b6), stick(v7, seen.b7)];
+  return proxied(p, buttons, axes);
+}
+
 function wrap(p) {
+  if (p && looksFirefoxBtXbox(p)) return fixFirefoxBtXbox(p);
   if (!p || p.mapping === "standard") return p;
   if (looksXboxRaw(p)) return standardizeXbox(p);
   const h = detectHat(p);

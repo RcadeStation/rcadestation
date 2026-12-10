@@ -23,6 +23,7 @@
   import Help from "./views/Help.svelte";
   import Multiplayer from "./views/Multiplayer.svelte";
   import Lobby from "./views/Lobby.svelte";
+  import Relay from "./views/Relay.svelte";
   import { connectLobby } from "./lib/lobby.svelte.js";
 
   onMount(async () => {
@@ -33,7 +34,10 @@
     startGamepadNav({
       isSuspended: () => app.playing !== null,
       onConnectedCount: (n) => (app.gamepads = n),
-      onPadStyle: (st) => (app.padStyle = st),
+      onPadStyle: (st) => {
+        app.padStyle = st;
+        try { localStorage.setItem("rcade.pad", st); } catch {}   // the controller guide shows this pad
+      },
     });
     window.addEventListener("rcade:back", onBack);
     window.addEventListener("rcade:x", () => !app.sheet && navigate("/search"));
@@ -103,6 +107,8 @@
     if (p === "/multiplayer") return { c: Multiplayer };
     m = match("/multiplayer/:id");
     if (m) return { c: Lobby, props: { id: m.id }, key: "lobby-" + m.id };
+    m = match("/relay/:id");
+    if (m) return { c: Relay, props: { id: Number(m.id) }, key: "relay-" + m.id };
     m = match("/system/:id");
     if (m) return { c: Library, props: { systemId: m.id }, key: m.id };
     m = match("/settings/:tab");

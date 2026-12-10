@@ -8,7 +8,7 @@
     { to: "/", label: "Home", icon: "home", on: (p) => p === "/" },
     { to: "/favorites", label: "Favorites", icon: "star", on: (p) => p === "/favorites" },
     { to: "/search", label: "Search", icon: "search", on: (p) => p === "/search" },
-    { to: "/multiplayer", label: "Multiplayer", icon: "users", on: (p) => p.startsWith("/multiplayer") },
+    { to: "/multiplayer", label: "Multiplayer", icon: "users", on: (p) => p.startsWith("/multiplayer") || p.startsWith("/relay") },
     { to: "/settings", label: "Settings", icon: "settings", on: (p) => p.startsWith("/settings") || p === "/help" },
   ];
 </script>

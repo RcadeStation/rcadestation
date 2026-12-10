@@ -207,6 +207,31 @@ export const SYSTEM_INFO = {
     cpu: "Motorola 68000 @ 7.16 MHz", ram: "512 KB (A500)", res: "320 × 256 to 640 × 512", colors: "32 (4,096 in HAM) of 4,096", media: "Floppy disk",
     history: "Its custom chips gave the Amiga multimedia abilities years ahead of its time: preemptive multitasking, stereo sampled sound and stunning graphics. It launched the demoscene and studios like Psygnosis, Team17 and DMA Design.",
   },
+  c128: {
+    released: "1985", generation: "8-bit home computer", sold: "4–5 million",
+    cpu: "MOS 8502 @ 2 MHz + Zilog Z80 @ 4 MHz", ram: "128 KB", res: "320 × 200 (640 × 200 in 80 columns)", colors: "16", media: "Floppy / cassette / cartridge",
+    history: "Three computers in one box: a full Commodore 64, a faster C128 mode with an 80-column screen, and CP/M on its second processor, a Z80. Most owners used it to play C64 games, which it runs almost perfectly.",
+  },
+  pet: {
+    released: "1977", generation: "8-bit personal computer",
+    cpu: "MOS 6502 @ 1 MHz", ram: "4–8 KB (up to 32 KB)", res: "40 × 25 characters", colors: "Monochrome (green or white phosphor)", media: "Built-in cassette deck, floppy",
+    history: "One of the 1977 'trinity' with the Apple II and the TRS-80. Commodore's all-in-one PET came with its own screen, keyboard and tape deck, schools bought it by the thousand, and early hobbyists wrote their first games for it in BASIC.",
+  },
+  zxs: {
+    released: "1982", generation: "8-bit home computer", sold: "~5 million",
+    cpu: "Zilog Z80A @ 3.5 MHz", ram: "16 / 48 KB (128 KB on later models)", res: "256 × 192", colors: "15", media: "Cassette (3\" floppy on the +3)",
+    history: "Sinclair's rubber-keyed micro was Britain's computer of the 1980s. Cheap enough for every bedroom, it gave rise to the UK games industry, from Manic Miner and Jet Set Willy to Ultimate Play the Game, the studio that became Rare.",
+  },
+  zx81: {
+    released: "1981", generation: "8-bit home computer", sold: "~1.5 million",
+    cpu: "Zilog Z80A @ 3.25 MHz", ram: "1 KB (16 KB RAM pack)", res: "32 × 24 characters (64 × 48 block graphics)", colors: "Black and white", media: "Cassette",
+    history: "At £49.95 as a kit or £69.95 built, the ZX81 put a computer in hundreds of thousands of homes. Its processor also drew the screen, so the picture blanked whenever FAST mode was busy, and its flat membrane keyboard was famously hard to type on.",
+  },
+  cpc: {
+    released: "1984", generation: "8-bit home computer", sold: "~3 million",
+    cpu: "Zilog Z80A @ 4 MHz", ram: "64 KB (128 KB on the 6128)", res: "160 × 200 to 640 × 200", colors: "27 (up to 16 on screen)", media: "Cassette / 3\" floppy",
+    history: "Alan Sugar's Amstrad sold the CPC as a complete system with its own monitor and a built-in tape deck or disk drive: one plug and you were playing. A hit in Britain, France and Spain, it was home to much of Spain's 'golden age' of games.",
+  },
   dos: {
     released: "1981 (IBM PC) · DOS gaming until ~1997", generation: "IBM PC compatible", games: "8,000+ (MobyGames)",
     cpu: "Intel 8088 @ 4.77 MHz up to Pentium @ 200 MHz (typical: 386 / 486 @ 25–66 MHz)", ram: "64 KB to 16 MB+ (typical: 1–8 MB)",

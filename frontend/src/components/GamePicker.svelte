@@ -4,7 +4,7 @@
   import { app } from "../lib/state.svelte.js";
 
   let { onpick, initialSystem = null } = $props();
-  let system = $state(initialSystem || app.systems[0]?.id || "");
+  let system = $state(initialSystem || app.systems.find((s) => s.games)?.id || "");
   let q = $state("");
   let games = $state([]);
   let loading = $state(false);
@@ -33,7 +33,7 @@
 <div class="picker">
   <div class="row">
     <select class="input" bind:value={system} aria-label="System">
-      {#each app.systems as s}<option value={s.id}>{s.name}</option>{/each}
+      {#each app.systems.filter((s) => s.games) as s}<option value={s.id}>{s.name}</option>{/each}
     </select>
     <input class="input" placeholder="Search games…" bind:value={q} />
   </div>

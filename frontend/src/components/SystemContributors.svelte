@@ -78,7 +78,7 @@
       {/each}
     </ol>
   </section>
-{:else if data && canUpload}
+{:else if data && canUpload && system.release_list && system.games}
   <div class="sc empty muted small">Nobody has added a game to {system.short || system.name} yet. Upload one from <b>See missing</b> above to take 1st place.</div>
 {/if}
 

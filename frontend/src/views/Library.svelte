@@ -27,7 +27,16 @@
   function setView(v) { app.prefs.ui.libView = v; savePrefs(); }
   function setSize(v) { app.prefs.ui.cardSize = v; applyTheme(); savePrefs(); }
 
-  let system = $derived(app.systems.find((s) => s.id === systemId));
+  let system = $derived(app.systems.find((s) => s.id === systemId) || app.shelved.find((s) => s.id === systemId));
+  // a system with no games yet (every system is listed on a new server): invite people to add some
+  let empty = $derived(!!system && !favorites && Array.isArray(games) && games.length === 0);
+  let comp = $state(null);
+  $effect(() => {
+    const id = systemId;
+    comp = null;
+    if (empty) api.get(`/api/systems/${id}/completeness`).then((r) => { if (id === systemId) comp = r; }).catch(() => {});
+  });
+  let canUpload = $derived(!!app.user?.is_admin || ["contributor", "curator"].includes(app.user?.rank));
 
   onMount(() => {
     load();
@@ -91,13 +100,36 @@
 </script>
 
 <div class="page">
+  {#if system?.shelved}
+    <div class="warn shelf">
+      <b>In the works: {system.name} games can't be played yet.</b>
+      {system.note} We're working on it{system.games ? `, and the ${system.games.toLocaleString()} games already here will be playable once it's ready` : ""}.
+    </div>
+    <SystemBanner {system} count={system.games || null} shelved />
+  {:else}
   {#if system}<SystemBanner {system} count={games ? games.length : null} /><SystemContributors {system} />{/if}
   {#if system?.experimental}
     <div class="warn" style="margin-top: 1rem">Experimental: {system.short} games may run slowly on most computers, because browsers can't run this emulator at full speed. Lighter 2D games work best.</div>
   {/if}
-  {#if system && games}
+  {#if empty}
+    <div class="card emptysys">
+      <span class="ico" style:--icon={`url(/sys-icons/${system.id}.png)`}></span>
+      <div class="grow">
+        <h2>No {system.short} games here yet</h2>
+        {#if comp}
+          <p class="muted">There are {comp.total.toLocaleString()} official {comp.region_name} {system.short} releases.
+            {canUpload ? "Own some of them? Upload your dumps and they're playable for everyone here in a minute." : "People with the contributor rank can add the ones they own."}</p>
+        {:else}
+          <p class="muted">An admin can add a {system.short} folder in Settings › Library, and its games show up here after a scan.</p>
+        {/if}
+      </div>
+      {#if comp}<button class="btn primary" onclick={() => window.dispatchEvent(new CustomEvent("rcade:show-missing", { detail: system.id }))}>See what's missing</button>{/if}
+    </div>
+  {/if}
+  {#if system && games && !empty}
     <CategoryRows {games} selected={genre} onpick={(id) => { genre = id; deal++; }} />
   {/if}
+  {#if !empty}
   <header class="libhead">
     <div>
       {#if system}<div class="maker">{genre ? (categoryLabel(genre) || genres.find((g) => g.id === genre)?.name || "Category") : "All games"} · {genre.startsWith("legend:") && sort === "az" ? "most famous first" : "A – Z"}</div>{/if}
@@ -145,6 +177,8 @@
     </div>
   </header>
 
+  {/if}
+
   {#if system?.bios_missing?.length}
     <div class="warn">Missing BIOS for {system.short}: {system.bios_missing.join(", ")}. Games may not start until an admin adds it.</div>
   {/if}
@@ -166,8 +200,9 @@
     <GameIcons games={shown} />
   {:else if shown.length}
     {#key deal}<GameGrid games={shown} shuffle={deal > 0} />{/key}
-  {:else}
+  {:else if !empty}
     <div class="empty">{favorites ? "No favorites yet. Press ★ (or Y on a controller) on any game." : "No games match."}</div>
+  {/if}
   {/if}
 </div>
 
@@ -191,7 +226,15 @@
   .sysgroup { min-width: 0; width: 100%; }
   .sysgroup h2 { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 0 0.2rem; font-size: 1.1rem; }
   .sysgroup h2 .n { font-size: 0.85rem; font-weight: 500; color: var(--muted); }
+  .warn.shelf b { display: block; margin-bottom: 0.2rem; }
   .warn { margin-bottom: 1.5rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
   /* phones: the grid already fills the width, so no size slider */
   @media (max-width: 860px) { .size { display: none; } }
+  .emptysys { display: flex; align-items: center; gap: 1.2rem; margin: 1.2rem 0; padding: 1.3rem 1.5rem; }
+  .emptysys h2 { margin: 0 0 0.3rem; font-size: 1.15rem; }
+  .emptysys p { margin: 0; }
+  .emptysys .grow { flex: 1; }
+  .emptysys .ico { width: 54px; height: 44px; flex: none; background: var(--accent-2); opacity: 0.85;
+    -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+  @media (max-width: 640px) { .emptysys { flex-direction: column; align-items: flex-start; } }
 </style>

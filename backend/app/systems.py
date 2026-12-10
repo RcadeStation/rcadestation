@@ -40,6 +40,7 @@ class System:
     available: bool = True
     note: str = ""
     experimental: bool = False     # playable, but too slow in browsers for most games: kept off menus and home shelves
+    shelved: bool = False          # being worked on: listed greyed out with the note (even with no games), never playable
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -118,7 +119,7 @@ SYSTEMS: list[System] = [
            note="Needs HTTPS (e.g. a Cloudflare tunnel) for multithreading."),
     System("ps2", "PlayStation 2", "PS2", "Sony", 2000, "",
            ["iso", "chd", "cso"], "Sony - PlayStation 2", ["playstation 2", "ps2"],
-           available=False, note="No browser PS2 core is stable enough yet."),
+           available=False, shelved=True, note="No browser PS2 emulator is stable enough yet."),
     # ---- NEC
     # PC Engine (Japan) and TurboGrafx (North America) are listed separately:
     # different names, cases and HuCards, and different game libraries.
@@ -185,11 +186,28 @@ SYSTEMS: list[System] = [
     System("amiga", "Commodore Amiga", "Amiga", "Commodore", 1985, "puae",
            ["adf", "hdf", "lha", "ipf", "m3u", "zip"], "Commodore - Amiga", ["amiga"],
            [Bios("kick34005.A500", required=True), Bios("kick40068.A1200"), Bios("kick40063.A600")]),
+    System("c128", "Commodore 128", "C128", "Commodore", 1985, "vice_x128",
+           ["d64", "d71", "d81", "g64", "t64", "tap", "prg", "p00", "crt", "zip", "m3u"], "Commodore - 128",
+           ["commodore 128", "c128"]),
+    System("pet", "Commodore PET", "PET", "Commodore", 1977, "vice_xpet",
+           ["prg", "p00", "d64", "d80", "d82", "t64", "tap", "zip"], "Commodore - PET",
+           ["commodore pet", "cbm pet", "pet 2001"]),
+    # ---- Sinclair
+    System("zxs", "ZX Spectrum", "Spectrum", "Sinclair", 1982, "fuse",
+           ["tzx", "tap", "z80", "rzx", "sna", "zip"], "Sinclair - ZX Spectrum",
+           ["zx spectrum", "zxspectrum", "spectrum"]),
+    System("zx81", "ZX81", "ZX81", "Sinclair", 1981, "81",
+           ["p", "tzx", "t81", "zip"], "Sinclair - ZX 81", ["zx81", "zx 81"]),
+    # ---- Amstrad
+    System("cpc", "Amstrad CPC", "CPC", "Amstrad", 1984, "cap32",
+           ["dsk", "sna", "cdt", "tap", "voc", "cpr", "m3u", "zip"], "Amstrad - CPC",
+           ["amstrad cpc", "amstrad", "cpc 464", "cpc 6128", "cpc464", "cpc6128"]),
     # ---- PC
     System("dos", "MS-DOS PC", "DOS", "PC", 1981, "dosbox_pure",
            ["zip", "dosz", "exe", "com", "bat", "iso", "cue", "img", "ima", "vhd", "m3u"], "DOS",
            ["ms-dos", "msdos", "dos", "pc dos", "ibm pc"], threads=True,
-           available=False, note="Shelved until EmulatorJS ships a stable DOSBox Pure core."),
+           available=False, shelved=True,
+           note="EmulatorJS's DOSBox Pure core isn't stable enough yet."),
 ]
 
 BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}

@@ -257,10 +257,11 @@ def add_cartridge(sid: str, title: str, filename: str, data: bytes, me: dict) ->
     rom_name, rom = hit
     rom_name = _clean_name(rom_name)
 
-    folder = db.q1("SELECT f.*, (SELECT COUNT(*) FROM games g WHERE g.folder_id=f.id) n FROM folders f"
-                   " WHERE f.system_id=? ORDER BY n DESC LIMIT 1", (sid,))
-    if not folder:
-        raise HTTPException(400, f"No library folder is set up for {s.name}.")
+    from .libfolders import library_folder
+    try:
+        folder = library_folder(s)      # makes one for a system that has no folder yet
+    except RuntimeError:
+        raise HTTPException(400, f"There's nowhere to save {s.name} games: add a writable library folder in Settings.")
     src = get_source(db.q1("SELECT * FROM sources WHERE id=?", (folder["source_id"],)))
     rel = posixpath.join(folder["path"], rom_name) if folder["path"] else rom_name
 

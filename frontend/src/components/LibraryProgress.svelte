@@ -14,10 +14,13 @@
   let R = $derived({ c: rank("contributor").name, cu: rank("curator").name.toLowerCase(), a: rank("admin").name.toLowerCase() });
   let disc = $derived(!!app.systems.find((s) => s.id === systemId)?.disc);
   let up = $state({});            // title -> { state: "busy" | "done" | "error", msg }
+  let RP = $derived({ c: rank("contributor").plural.toLowerCase(), cu: rank("curator").plural.toLowerCase(), a: rank("admin").plural.toLowerCase() });
+  const focusNow = (node) => { setTimeout(() => node.focus(), 0); };
+  let gate = $state(null);        // title someone without the rank tried to upload: explains why they can't
   let picker;
   let picking = null;
   function pick(title) {
-    if (!canUpload) { up[title] = { state: "error", msg: `You need the ${R.c} rank to upload. Ask an ${R.a} or ${R.cu} to give it to you.` }; return; }
+    if (!canUpload) { gate = title; return; }      // no file picker: a pop-up says which rank it takes
     picking = title;
     picker.value = "";
     picker.click();
@@ -79,6 +82,13 @@
     api.get(`/api/systems/${id}/completeness`).then((r) => { if (id === systemId) c = r; }).catch(() => {});
   });
 
+  // the empty-system page's "See what's missing" button asks for the list
+  $effect(() => {
+    const on = (e) => { if (e.detail === systemId && c) showMissing(); };
+    window.addEventListener("rcade:show-missing", on);
+    return () => window.removeEventListener("rcade:show-missing", on);
+  });
+
   async function showMissing() {
     open = true;
     if (!missing) missing = (await api.get(`/api/systems/${systemId}/completeness?missing=true`)).missing;
@@ -99,6 +109,18 @@
       {#if c.owned < c.total}<button class="more" onclick={showMissing}>See missing ({(c.total - c.owned).toLocaleString()})</button>{/if}
     </div>
     <div class="bar"><span style:width={`${c.percent}%`}></span></div>
+  </div>
+{/if}
+
+{#if gate}
+  <div class="scrim gate" use:portal role="presentation" onclick={(e) => { if (e.target === e.currentTarget) gate = null; }}
+    onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); gate = null; } }}>
+    <div class="dlg small" role="alertdialog" aria-modal="true" aria-labelledby="gate-h" data-nav-scope>
+      <div class="lock"><Icon name="info" size={28} /></div>
+      <h2 id="gate-h">Uploading needs the {R.c} rank</h2>
+      <p class="muted">Only {RP.c}, {RP.cu} and {RP.a} can add games to the library. If you own <b>{gate}</b> and want to add your dump of it, ask an {R.a} or {R.cu} to give you the {R.c} rank.</p>
+      <button class="btn primary" onclick={() => (gate = null)} use:focusNow data-autofocus>OK</button>
+    </div>
   </div>
 {/if}
 
@@ -179,4 +201,11 @@
     background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--muted); }
   .note.ok { color: var(--text); }
   .foot { padding-top: 0.2rem; }
+  .scrim.gate { z-index: 310; }
+  .dlg.small { width: min(440px, 100%); align-items: center; text-align: center; gap: 0.7rem; padding: 1.6rem 1.5rem 1.3rem; }
+  .dlg.small h2 { margin: 0; font-size: 1.2rem; }
+  .dlg.small p { margin: 0 0 0.4rem; line-height: 1.5; }
+  .dlg.small .btn { min-width: 120px; }
+  .lock { width: 54px; height: 54px; display: grid; place-items: center; border-radius: 50%; color: var(--accent-2);
+    background: color-mix(in srgb, var(--accent-2) 16%, transparent); }
 </style>

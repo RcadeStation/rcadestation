@@ -9,12 +9,12 @@ export const FEATURES = {
     { icon: "clock", title: "Time to beat", text: "How long each game takes, from RetroAchievements players." },
   ],
   recent: [
+    { date: "2026-12-08", title: "Controller guide", text: "See the original controller with your own buttons on it, and watch them light up as you press. In the game menu." },
+    { date: "2026-12-08", title: "Pass the controller", text: "Beat a game together in relay: everyone takes a timed turn and the game passes to the next player, live or over days." },
     { date: "2026-12-07", title: "Save safety", text: "Every in-game save is backed up, with a save history to restore from and a warning when two devices play the same game." },
     { date: "2026-12-07", title: "Mega Bezel CRT for watching", text: "A port of the famous reflection shader: the game glows on the TV's plastic." },
     { date: "2026-12-07", title: "Chat alerts", text: "Stream-style chat on your game when someone watching writes, with a soft chime." },
     { date: "2026-12-06", title: "Disc games start in seconds", text: "PlayStation, Sega CD, Saturn and PC Engine CD stream instead of downloading first." },
-    { date: "2026-12-06", title: "Phones and tablets", text: "A new mobile layout with on-screen controls made for each console." },
-    { date: "2026-12-06", title: "Discover more", text: "\"Also on\" links between versions, trivia, and hidden-gem shelves." },
   ],
   upcoming: [
     { status: "now", title: "Nightly core tests", text: "Every system boots a test game each night, and core updates go live only after they pass." },

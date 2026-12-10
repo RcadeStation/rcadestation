@@ -3,7 +3,7 @@
   // its facts and a short history.
   import { SYSTEM_INFO } from "../lib/systemInfo.js";
   import LibraryProgress from "./LibraryProgress.svelte";
-  let { system, count = null } = $props();
+  let { system, count = null, shelved = false } = $props();
   let info = $derived(SYSTEM_INFO[system.id] || {});
   let photo = $derived(system.id === "arcade");
   let imgOk = $state(true);
@@ -26,8 +26,8 @@
       {system.maker} · {system.year}
     </div>
     <h1>{system.name}</h1>
-    {#if count !== null}<div class="count">{count.toLocaleString()} games in your library</div>{/if}
-    <LibraryProgress systemId={system.id} />
+    {#if count !== null}<div class="count">{count.toLocaleString()} {count === 1 ? "game" : "games"} in your library</div>{/if}
+    {#if !shelved}<LibraryProgress systemId={system.id} />{/if}
     {#if system.certified}
       <div class="cert" title="This system runs on a core RcadeStation rebuilt and tested">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" /></svg>

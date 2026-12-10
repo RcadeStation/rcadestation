@@ -171,6 +171,9 @@ def _migrate(c: sqlite3.Connection) -> None:
     # in-game save history (see saves.py)
     from .saves import init_tables as init_saves
     init_saves(c)
+    # Pass the controller relays (see relay.py)
+    from .relay import init_tables as init_relays
+    init_relays(c)
 
 
 def conn() -> sqlite3.Connection:

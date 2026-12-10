@@ -459,6 +459,10 @@
           <option value="open">Anyone who can reach the site</option>
         </select>
       </div>
+      <div class="opt">
+        <div><b>Show every system</b><div class="muted">List all playable systems in the sidebar, even ones with no games yet. Their pages show what's missing, so contributors can add games. Off: only systems with games are listed.</div></div>
+        <span class="toggle"><input type="checkbox" checked={admin.settings.show_all_systems ?? true} onchange={async (e) => { await saveSite({ show_all_systems: e.currentTarget.checked }); await loadSystems(); }} /><span></span></span>
+      </div>
       <div class="section-title">Multiplayer connections</div>
       <p class="muted small">Players connect directly to the host. STUN servers help them find a route through home routers. If friends on strict networks (some mobile or work connections) can't connect, add a TURN relay such as coturn.</p>
       <div class="card stack ice">

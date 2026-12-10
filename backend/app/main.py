@@ -21,6 +21,7 @@ from .api_contrib import router as contrib_router
 from .uploads import router as uploads_router
 from .ranks import get_ranks
 from .lobby import router as lobby_router
+from .relay import router as relay_router
 from .config import CORES_DIR, EJS_DIR, MEDIA_DIR, STATIC_DIR
 
 logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -28,7 +29,7 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.2.0-beta"
+VERSION = "0.3.0-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
@@ -55,6 +56,13 @@ def resume_scraping():
     threading.Thread(target=_cover_aspects, daemon=True).start()
     if db.q1("SELECT 1 FROM games WHERE scraped_at IS NULL LIMIT 1"):
         scanner.run_scrape_only()
+
+
+@app.on_event("startup")
+async def start_relays():
+    """Pass the controller: end turns that ran out and skip offers nobody took."""
+    from . import relay
+    relay.start_background()
 
 
 @app.middleware("http")
@@ -240,6 +248,7 @@ async def upload_avatar(request: Request):
 
 
 app.include_router(lobby_router)
+app.include_router(relay_router)
 app.include_router(admin_router)
 app.include_router(library_router)
 app.include_router(contrib_router)

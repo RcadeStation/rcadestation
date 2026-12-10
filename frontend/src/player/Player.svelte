@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { api, media, fmtAgo } from "../lib/api.js";
   import { SYSTEM_CORE_DEFAULTS, SHELLS, resolveVideo } from "../lib/prefs.js";
-  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, FF_KEYS, FF_SPEEDS } from "../lib/prefs.js";
+  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, FF_KEYS, FF_SPEEDS, KEYBOARD } from "../lib/prefs.js";
   import { STYLES, ffKeyName } from "../lib/padstyle.js";
   import RemapGrid from "../components/RemapGrid.svelte";
   import PadButton from "../components/PadButton.svelte";
@@ -20,6 +20,7 @@
   import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
   import { loadEmulator, parseCoreOptions, HIGHLIGHTS, BLOCKED_OPTION, allowedOptions, optionLabel, fnv, measureRefresh, pacingFor } from "./ejs.js";
   import Icon from "../components/Icon.svelte";
+  import ControllerGuide from "../components/ControllerGuide.svelte";
   import TouchPad from "./TouchPad.svelte";
   import { TOUCH_LAYOUTS } from "./touchLayouts.js";
   import { deviceHeaders } from "../lib/device.js";
@@ -37,6 +38,16 @@
   let syncConn = null;
   let syncStatus = $state(null);
   let isGB = $derived(["gb", "gbc"].includes(cfg?.system?.id));
+  // Pass the controller: this is your turn in a relay (the relay's save, not your own)
+  const relayId = qs.get("relay") ? Number(qs.get("relay")) : null;
+  const relayMode = !!relayId;
+  let relay = $state(null);       // the turn: {turn, remaining, next, has_state, has_save, ...}
+  let relayLeft = $state(null);   // seconds left in the turn
+  let relayEndAt = 0;             // performance.now() when the turn ends (timed turns)
+  let relayStartAt = 0;           // performance.now() when the turn began (manual turns count up)
+  let relayManual = $derived(relay?.mode === "manual");
+  let relayWarned = false;
+  let relayPassing = $state(false);
   // spectating someone else's game (input sync: only their inputs travel)
   const watchMode = qs.get("role") === "watch";
   const watchName = qs.get("wname") || "the player";
@@ -141,12 +152,29 @@
     }, 120);
   }
   let menu = $state(false);
+  // controller guide: beside the menu, full size from the menu, and once per system on first play
+  // The guide shows your controller. A page only sees a pad once a button is
+  // pressed on it, so remember the last one used on this browser; show the
+  // keyboard only if no pad was ever seen, or game keys are pressed in play.
+  const seenPad = (() => { try { return localStorage.getItem("rcade.pad"); } catch { return null; } })();
+  let lastInput = $state(seenPad ? "pad" : "keyboard");
+  let guideStyle = $derived(lastInput === "keyboard" ? "keyboard" : padStyle);
+  const GAME_KEYS = new Set(Object.values(KEYBOARD));
+  const KEYNAMES = { ArrowUp: "up arrow", ArrowDown: "down arrow", ArrowLeft: "left arrow", ArrowRight: "right arrow", Enter: "enter", Tab: "tab", " ": "space", Shift: "shift" };
+  function rememberPad(st) {
+    padStyle = st;
+    lastInput = "pad";
+    try { localStorage.setItem("rcade.pad", st); } catch {}
+  }
+  let firstGuide = $state(false);
+  let guideHold = $state(0);      // 0..1 while B is held to leave the full guide
+  let guideRelease = false;       // left the guide by holding B: the menu ignores pads until B is let go
   let panel = $state("main");
   let states = $state([]);
   let coreOpts = $state([]);
   let coreVals = $state({});
   let ff = $state(false);
-  let padStyle = $state("xbox");
+  let padStyle = $state((() => { try { return localStorage.getItem("rcade.pad") || "xbox"; } catch { return "xbox"; } })());
   let remapPlayer = $state(0);
   let popups;
   let discs = $state({ count: 0, current: 0 });
@@ -225,7 +253,16 @@
       sysPrefs = prefs.systems[cfg.system.id] || {};
 
       let saveBytes = null;
-      if (cfg.has_save && !watchMode) {
+      if (relayMode) {
+        relay = await api.post(`/api/relays/${relayId}/start`);
+        if (relay.game_id !== gameId) throw new Error("This relay is for a different game.");
+        if (relay.core_changed && relay.has_state) throw new Error("This relay's progress was saved with an earlier emulator for this system and can't be loaded.");
+        if (relay.has_save) {
+          const r = await api.get(`/api/relays/${relayId}/turns/${relay.turn}/resume/save`, { raw: true });
+          saveBytes = new Uint8Array(await r.arrayBuffer());
+          saveName = relay.save_name || null;
+        }
+      } else if (cfg.has_save && !watchMode) {
         const r = await api.get(`/api/games/${gameId}/save`, { raw: true });
         saveBytes = new Uint8Array(await r.arrayBuffer());
         saveName = decodeURIComponent(r.headers.get("X-Save-Name") || "");
@@ -271,13 +308,17 @@
       error = e.message || String(e);
     }
 
-    startGamepadNav({ isSuspended: () => !menu, onPadStyle: (st) => (padStyle = st) });
+    // (in the full controller guide every button is for testing: hold B to leave)
+    startGamepadNav({ isSuspended: () => !menu || panel === "guide" || guideRelease, onPadStyle: rememberPad });
     timers.push(setInterval(pollCombo, 16));
     timers.push(setInterval(tickPlaytime, 1000));
     timers.push(setInterval(syncSave, 20000));
     timers.push(setInterval(layout, 500));
     window.addEventListener("message", (e) => {
       if (e.origin === location.origin && e.data?.type === "rcade:exit-request") exitGame();
+      if (e.origin === location.origin && e.data?.type === "rcade:relay-request" && relayMode) {
+        popups?.push({ eyebrow: "Pass the controller", title: `${String(e.data.name || "Someone")} would like a turn`, subtitle: "Hand off from the menu when you're ready", duration: 6000 });
+      }
       if (e.origin === location.origin && e.data?.type === "rcade:set-volume" && prefs) setVolume(Math.max(0, Math.min(1, Number(e.data.volume) || 0)));
     });
     window.addEventListener("keydown", onKey, true);
@@ -289,7 +330,11 @@
       if (document.visibilityState === "hidden") { syncSave(); flushPlaytime(); }
       else checkNewerSave();
     });
-    if (!watchMode && !syncMode) checkNewerSave(true);
+    if (!watchMode && !syncMode && !relayMode) checkNewerSave(true);
+    if (relayMode) {
+      timers.push(setInterval(relayTick, 500));
+      timers.push(setInterval(() => relayCheckpoint().catch(() => {}), 120000));
+    }
   });
 
   onDestroy(() => { timers.forEach(clearInterval); clearInterval(loadTimer); });
@@ -350,7 +395,7 @@
     if (!cfg.psp_disc_id) try {   // (PSP saves are memory-stick folders: see memstick.js)
       const path = gm.getSaveFilePath();
       const want = path.replace(/^\/data\/saves\//, "");
-      if (saveName && want && saveName !== want && cfg.has_save) {
+      if (saveName && want && saveName !== want && (relayMode ? relay?.has_save : cfg.has_save)) {
         // first run with a save from elsewhere: move it to where this core looks
         const bytes = gm.FS.readFile(`/data/saves/${saveName}`);
         mkdirs(gm.FS, path);
@@ -383,11 +428,22 @@
     setTimeout(checkLoaded, 1500);
     if (!watchMode) api.post(`/api/games/${gameId}/playtime`, { seconds: 0, launch: true }).catch(() => {});
     playedSince = performance.now();
-    if (!watchMode && startSlot !== null && cfg.states.some((s) => s.slot === startSlot)) {
+    if (relayMode) {
+      if (relay.has_state) setTimeout(loadRelayState, 250);
+      relayStartAt = performance.now() - (relay.elapsed || 0) * 1000;
+      if (relay.mode === "manual") {
+        relayLeft = relay.elapsed || 0;
+        flash(`${relay.has_state ? "Your turn!" : "You're first!"} Hand off the controller from the menu when you're ready.`, 4500);
+      } else {
+        relayEndAt = performance.now() + relay.remaining * 1000;
+        flash(relay.has_state ? `Your turn! ${fmtClock(relay.remaining)} on the clock.` : `You're first! ${fmtClock(relay.remaining)} on the clock.`, 4000);
+      }
+    } else if (!watchMode && startSlot !== null && cfg.states.some((s) => s.slot === startSlot)) {
       setTimeout(() => loadState(startSlot, true), 250);
     }
     refreshStates();
     if (!watchMode) showAchievementSummary();
+    maybeFirstGuide();
     if (watchMode) { startWatching(gm); post("rcade:hud", { volume: prefs.audio.volume, quiet: true }); }
     else if (cfg.rollback && !inLobby) listenForSpectators(gm);
     ensurePads();
@@ -608,6 +664,15 @@
     }
     if (hit && !comboHeld) toggleMenu();
     comboHeld = hit;
+    if (lastInput !== "pad" && pads.some((p) => p.buttons.some((b) => b.pressed) || p.axes.some((a) => Math.abs(a) > 0.6))) lastInput = "pad";
+
+    // full controller guide: hold B (the east button) for a second to go back
+    const east = pads.some((p) => p.buttons[1]?.pressed);
+    if (guideRelease && !east) guideRelease = false;
+    if (menu && panel === "guide") {
+      guideHold = east ? Math.min(1, guideHold + 16 / 900) : 0;
+      if (guideHold >= 1) { guideHold = 0; guideRelease = true; panel = "main"; setTimeout(() => focusFirst(document.querySelector(".menu")), 30); }
+    } else if (guideHold) guideHold = 0;
 
     // fast-forward hotkey
     const key = prefs?.input.ffKey || "none";
@@ -629,6 +694,8 @@
   let ffHeld = false;
 
   function onKey(e) {
+    // game keys pressed while playing (or testing in the guide): show the keyboard
+    if ((!menu || panel === "guide") && GAME_KEYS.has(KEYNAMES[e.key] || e.key.toLowerCase())) lastInput = "keyboard";
     if (e.key === "F2") { e.preventDefault(); toggleStats(); return; }
     if (e.key === "F3" && hasShell) { e.preventDefault(); toggleBorder(); return; }
     if (e.key === "Escape" || e.key === "F1") {
@@ -697,7 +764,7 @@
 
   async function syncSave() {
     // a guest's copy runs the host's game: never write that over the guest's own save
-    if ((syncMode && !isLobbyHost) || watchMode || dropLocalSave) return;
+    if ((syncMode && !isLobbyHost) || watchMode || dropLocalSave || relayMode) return;
     if (!started || !emu?.gameManager) return;
     try {
       const data = cfg.psp_disc_id ? packSaves(emu.gameManager.FS, cfg.psp_disc_id) : emu.gameManager.getSaveFile(true);
@@ -720,7 +787,7 @@
   // Another device saved this game since this one loaded it (a phone left
   // open, a second tab): say so, and offer to load that save instead.
   async function checkNewerSave(boot = false) {
-    if (watchMode || (syncMode && !isLobbyHost)) return;
+    if (watchMode || (syncMode && !isLobbyHost) || relayMode) return;
     try {
       const h = await api.get(`/api/games/${gameId}/save/head`, { headers: deviceHeaders() });
       if (boot && h.active_elsewhere) flash(`You're also playing this on ${h.active_elsewhere}. If both save, both copies are kept.`, 6000);
@@ -732,6 +799,29 @@
     // reload without uploading this session's save first: the server's copy is the one wanted
     exiting = dropLocalSave = true;
     location.reload();
+  }
+
+  /** The core's screenshot is the picture before the frontend turns it, so a
+   *  vertical arcade game comes out lying on its side. When the picture's shape
+   *  doesn't match the game's on-screen shape, turn it the way RetroArch does
+   *  (90° anticlockwise, the usual rotation for vertical boards). */
+  async function upright(shot) {
+    if (!shot) return shot;
+    try {
+      const gm = emu.gameManager;
+      const ar = gm.getVideoDimensions("aspect");
+      const img = await createImageBitmap(new Blob([shot], { type: "image/png" }));
+      if (!ar || (ar < 1) === (img.width / img.height < 1)) { img.close?.(); return shot; }
+      const c = document.createElement("canvas");
+      c.width = img.height; c.height = img.width;
+      const g = c.getContext("2d");
+      g.translate(0, c.height);
+      g.rotate(-Math.PI / 2);
+      g.drawImage(img, 0, 0);
+      img.close?.();
+      const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      return blob ? new Uint8Array(await blob.arrayBuffer()) : shot;
+    } catch { return shot; }
   }
 
   // ------------------------------------------------------------ states
@@ -748,7 +838,7 @@
       await api.put(`/api/games/${gameId}/states/${slot}`, new Uint8Array(state), { headers: { "Content-Type": "application/octet-stream" } });
       try {
         const shot = menu ? menuShot : await Promise.race([emu.gameManager.screenshot(), new Promise((r) => setTimeout(() => r(null), 800))]);
-        if (shot) await api.put(`/api/games/${gameId}/states/${slot}/shot`, shot, { headers: { "Content-Type": "image/png" } });
+        if (shot) await api.put(`/api/games/${gameId}/states/${slot}/shot`, await upright(shot), { headers: { "Content-Type": "image/png" } });
       } catch {}
       await refreshStates();
       if (!quiet) flash(slot ? `Saved to slot ${slot}` : "Saved");
@@ -778,6 +868,93 @@
     } catch (e) {
       flash("Load failed: " + e.message);
     } finally { busy = ""; }
+  }
+
+  // ------------------------------------------------------------ controller guide
+  /** The first time someone plays a system, show its controller guide for a few seconds. */
+  function maybeFirstGuide() {
+    const sid = cfg.system.id;
+    if (watchMode || showTouch || prefs.ui.seenGuides?.[sid]) return;
+    prefs.ui.seenGuides = { ...(prefs.ui.seenGuides || {}), [sid]: 1 };
+    api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
+    setTimeout(() => {
+      firstGuide = true;
+      setTimeout(() => (firstGuide = false), 9000);
+    }, 1500);
+  }
+  const comboText = () => {
+    const st = STYLES[padStyle] || STYLES.xbox;
+    const c = prefs?.input.menuCombo || ["guide", "select+start"];
+    if (padCount === 0) return "Esc";
+    return [c.includes("guide") && st.home, c.includes("select+start") && `${st.select} + ${st.start}`, c.includes("l3+r3") && `${st.l3} + ${st.r3}`].filter(Boolean).join(" or ");
+  };
+
+  // ------------------------------------------------------------ relay (Pass the controller)
+  const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(Math.max(0, Math.floor(sec % 60))).padStart(2, "0")}`;
+
+  async function loadRelayState() {
+    try {
+      const r = await api.get(`/api/relays/${relayId}/turns/${relay.turn}/resume/state`, { raw: true });
+      emu.gameManager.loadState(new Uint8Array(await r.arrayBuffer()));
+      if (syncConn?.solo) setTimeout(() => syncConn?.resyncSpectators(), 400);
+    } catch (e) {
+      flash("Couldn't load the relay's progress: " + e.message, 6000);
+    }
+  }
+
+  function relayTick() {
+    if (relayPassing || !relayStartAt) return;
+    if (relayManual) { relayLeft = Math.round((performance.now() - relayStartAt) / 1000); return; }   // time played so far
+    if (!relayEndAt) return;
+    relayLeft = Math.max(0, Math.round((relayEndAt - performance.now()) / 1000));
+    if (relayLeft <= 60 && !relayWarned) {
+      relayWarned = true;
+      flash(relay.next ? `1 minute left, then ${relay.next} takes over` : "1 minute left in your turn", 5000);
+    }
+    if (relayLeft <= 0) relayPass("time");
+  }
+
+  /** Upload where the game is now: the state, the in-game save and a screenshot. */
+  async function relayCheckpoint(shotIn = null) {
+    if (!relayMode || !started || !emu?.gameManager?.supportsStates()) return;
+    const gm = emu.gameManager;
+    const base = `/api/relays/${relayId}/turns/${relay.turn}`;
+    const bin = { "Content-Type": "application/octet-stream" };
+    await api.put(`${base}/state`, new Uint8Array(gm.getState()), { headers: bin });
+    try {
+      const data = cfg.psp_disc_id ? packSaves(gm.FS, cfg.psp_disc_id) : gm.getSaveFile(true);
+      if (data?.length) await api.put(`${base}/save`, data, { headers: { ...bin, "X-Save-Name": encodeURIComponent(saveName || "save.srm") } });
+    } catch {}
+    try {
+      // (the core can only take a screenshot while running: the menu keeps the one it took on opening)
+      const shot = shotIn || (menu && menuShot ? menuShot : await Promise.race([gm.screenshot(), new Promise((r) => setTimeout(() => r(null), 800))]));
+      if (shot) await api.put(`${base}/shot`, await upright(shot), { headers: { "Content-Type": "image/png" } });
+    } catch {}
+  }
+
+  /** End the turn: save where the game is and hand it to the next player. */
+  async function relayPass(reason = "pass") {
+    if (relayPassing) return;
+    relayPassing = exiting = true;
+    let shot = menu ? menuShot : null;
+    if (!shot) try { shot = await Promise.race([emu.gameManager.screenshot(), new Promise((r) => setTimeout(() => r(null), 800))]); } catch {}
+    if (menu) { menu = false; panel = "main"; }
+    pauseEmu(true);
+    busy = reason === "time" ? "Time's up! Passing the controller…" : "Passing the controller…";
+    let msg = "Turn over.";
+    try {
+      await relayCheckpoint(shot);
+      const r = await api.post(`/api/relays/${relayId}/turns/${relay.turn}/pass`, { reason });
+      msg = r.grab ? "The controller is up for grabs. Thanks for playing!" : r.next ? `Passed the controller to ${r.next}` : "Turn saved. You're up again when your turn comes round.";
+    } catch (e) {
+      msg = e.status === 409 ? "Your turn had already ended; it was passed on with your last checkpoint." : "Couldn't pass the turn: " + e.message;
+    }
+    flushPlaytime();
+    syncConn?.end();
+    try { watchSig?.close(); } catch {}
+    post("rcade:relay-done", { relay: relayId, msg });
+    post("rcade:exit");
+    if (window.parent === window) location.href = `/relay/${relayId}`;
   }
 
   // ------------------------------------------------------------ settings
@@ -887,7 +1064,8 @@
     exiting = true;
     busy = "Saving your game…";
     try {
-      if (prefs.play.autoSaveOnExit && started && !syncMode && !watchMode && emu.gameManager.supportsStates()) await saveState(0, true);
+      if (relayMode) await relayCheckpoint(menu ? menuShot : null).catch(() => {});
+      else if (prefs.play.autoSaveOnExit && started && !syncMode && !watchMode && emu.gameManager.supportsStates()) await saveState(0, true);
       await syncSave();
       flushPlaytime();
     } catch {}
@@ -895,8 +1073,10 @@
     syncConn?.end();
     watchConn?.end();
     try { watchSig?.close(); } catch {}
+    if (relayMode) post("rcade:relay-done", { relay: relayId, msg: relayManual ? "It's still your turn. Come back from the relay page, or hand off the controller from the game menu."
+      : relayLeft > 0 ? `Your turn is still running: ${fmtClock(relayLeft)} left. Come back from the relay page.` : "" });
     post("rcade:exit");
-    if (window.parent === window) location.href = "/";
+    if (window.parent === window) location.href = relayMode ? `/relay/${relayId}` : "/";
   }
 
   let highlights = $derived(coreOpts.filter((o) => HIGHLIGHTS[o.key]));
@@ -952,7 +1132,24 @@
       onreset={TOUCH_LAYOUTS[touchLayoutId]?.reset && !syncMode ? touchReset : null} />
   {/if}
 
-  {#if menu}
+  {#if menu && panel === "guide"}
+    <div class="guide-full" role="dialog" aria-label="Controller guide">
+      <header>
+        <div>
+          <div class="sys display">{cfg.system.short}</div>
+          <div class="title">Controller guide</div>
+        </div>
+        <button class="btn" onclick={() => (panel = "main")}><Icon name="back" /> Back</button>
+      </header>
+      <ControllerGuide systemName={cfg.system.short} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
+      <div class="hold muted">
+        {#if padCount > 0}
+          <span class="ring" style:--p={guideHold}><PadButton btn="east" style={padStyle} /></span> Hold to go back
+        {:else}Esc to go back{/if}
+        · Change buttons under <button class="link" onclick={() => (panel = "controls")}>Remap controls</button>
+      </div>
+    </div>
+  {:else if menu}
     <div class="menu-wrap" role="presentation">
       <div class="menu" data-nav-scope role="dialog" aria-label="Game menu">
         <header>
@@ -971,7 +1168,11 @@
               <button onclick={() => (newerSave = null)}><Icon name="play" /> Keep playing here <span class="v">both copies kept</span></button>
             {/if}
             <button data-autofocus onclick={closeMenu}><Icon name="play" /> Resume</button>
-            {#if !syncMode && !watchMode}
+            {#if relayMode}
+              <button onclick={() => relayPass("pass")}><Icon name="users" /> {relayManual ? "Hand off the controller" : "Pass the controller"}
+                <span class="v">{relay?.next_rule === "grab" ? "to whoever wants it" : relay?.next ? `to ${relay.next}` : "end my turn"}{relayLeft !== null && !relayManual ? ` · ${fmtClock(relayLeft)} left` : ""}</span></button>
+            {/if}
+            {#if !syncMode && !watchMode && !relayMode}
               <button onclick={() => (panel = "save")}><Icon name="save" /> Save state</button>
               <button onclick={() => (panel = "load")} disabled={!states.length}><Icon name="folder" /> Load state</button>
             {/if}
@@ -980,14 +1181,15 @@
             {#if coreOpts.length && !watchMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
             {#if discs.count > 1 && !watchMode}<button onclick={() => (panel = "disc")}><Icon name="disc" /> Swap disc <span class="v">Disc {discs.current + 1} of {discs.count}</span></button>{/if}
             {#if !syncMode && !watchMode}<button onclick={() => (panel = "ff")}><Icon name="bolt" /> Fast forward <span class="v">{ff ? "On" : "Off"}</span></button>{/if}
-            {#if !watchMode}<button onclick={() => (panel = "controls")}><Icon name="pad" /> Controls for {cfg.system.short}</button>{/if}
+            {#if !watchMode}<button onclick={() => { firstGuide = false; panel = "guide"; }}><Icon name="pad" /> Controller guide <span class="v">see and test your buttons</span></button>{/if}
+            {#if !watchMode}<button onclick={() => (panel = "controls")}><Icon name="settings" /> Remap controls for {cfg.system.short}</button>{/if}
             <div class="vol"><Icon name="volume" /> <input type="range" min="0" max="1" step="0.05" value={prefs.audio.volume} oninput={(e) => setVolume(Number(e.currentTarget.value))} aria-label="Volume" /></div>
             <button onclick={() => post("rcade:fullscreen")}><Icon name="monitor" /> Toggle fullscreen</button>
             <button onclick={toggleStats}><Icon name="bolt" /> Performance stats <span class="v">{stats ? "On" : "Off"}</span></button>
-            {#if !syncMode && !watchMode}<button onclick={reset}><Icon name="restart" /> Reset game</button>{/if}
-            <button class="exit" onclick={exitGame}><Icon name="exit" /> {watchMode ? "Stop watching" : inLobby && isLobbyHost ? "End game for everyone" : inLobby ? "Leave game" : "Exit game"}</button>
+            {#if !syncMode && !watchMode && !relayMode}<button onclick={reset}><Icon name="restart" /> Reset game</button>{/if}
+            <button class="exit" onclick={exitGame}><Icon name="exit" /> {watchMode ? "Stop watching" : relayMode ? (relayManual ? "Leave for now (still your turn)" : "Leave for now (the clock keeps running)") : inLobby && isLobbyHost ? "End game for everyone" : inLobby ? "Leave game" : "Exit game"}</button>
           </div>
-          {#if inLobby || (!watchMode && spectators.length)}<QuickChat onsend={() => flash("Sent")} />{/if}
+          {#if inLobby || relayMode || (!watchMode && spectators.length)}<QuickChat onsend={() => flash("Sent")} />{/if}
         {:else if panel === "save" || panel === "load"}
           <div class="sub">
             <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> {panel === "save" ? "Save state" : "Load state"}</button>
@@ -1109,6 +1311,21 @@
           <span>Esc Close</span>
         </div>
       </div>
+      {#if panel === "main" && vw >= 1280 && !watchMode}
+        <aside class="guide-side" aria-label="Your controls">
+          <div class="gs-h">Your controls for {cfg.system.short}</div>
+          <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
+          <div class="muted small gs-f">Open <b>Controller guide</b> to try your own buttons.</div>
+        </aside>
+      {/if}
+    </div>
+  {/if}
+
+  {#if firstGuide && started && !menu}
+    <div class="guide-first" role="status">
+      <div class="gs-h">How to play {cfg.system.name}</div>
+      <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
+      <div class="muted small">See this any time in the menu ({comboText()}) → Controller guide</div>
     </div>
   {/if}
 
@@ -1182,6 +1399,11 @@
       <span class="live"></span> Hosting · {guests.filter((g) => g.state === "connected").length + 1} playing
     </div>
   {/if}
+  {#if relayMode && started && relayLeft !== null && !relayPassing}
+    <div class="relay-clock" class:low={!relayManual && relayLeft <= 60} class:menu-open={menu} aria-live="polite">
+      <Icon name="users" size={14} /> <b>{fmtClock(relayLeft)}</b>{#if relayManual}<span class="nx">your turn · hand off from the menu</span>{:else if relay?.next}<span class="nx">then {relay.next}</span>{/if}
+    </div>
+  {/if}
   {#if busy}<div class="busy"><div class="spinner"></div>{busy}</div>{/if}
   {#if newerSave && !menu && started}
     <div class="hosting newer-tag" title="Open the menu to load it"><Icon name="info" /> Newer save on {newerSave.device} · open the menu</div>
@@ -1217,7 +1439,7 @@
   .small { font-size: 0.85rem; }
   .err .t { color: var(--danger); }
 
-  .menu-wrap { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 4vh 1rem; background: rgba(4, 3, 14, 0.62); backdrop-filter: blur(4px); animation: fade 0.15s ease; }
+  .menu-wrap { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; gap: 1.2rem; padding: 4vh 1rem; background: rgba(4, 3, 14, 0.62); backdrop-filter: blur(4px); animation: fade 0.15s ease; }
   @keyframes fade { from { opacity: 0; } }
   .menu { width: min(480px, 94vw); max-height: 88vh; padding: 1.5rem 1.4rem 1.1rem; display: flex; flex-direction: column; gap: 0.9rem; overflow-y: auto;
     border-radius: 22px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface-solid) 90%, transparent);
@@ -1280,6 +1502,28 @@
   .hosting .live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
   .busy, .flash { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); padding: 0.7rem 1.2rem; border-radius: 12px; background: rgba(10, 8, 30, 0.9); border: 1px solid var(--line); display: flex; gap: 0.8rem; align-items: center; font-weight: 500; }
   .busy { top: 45%; }
+  .guide-side { width: min(700px, 46vw); padding: 1rem 1.1rem 0.8rem; border-radius: 22px; background: rgba(14, 12, 34, 0.92); border: 1px solid var(--line);
+    box-shadow: 0 30px 80px -20px #000; animation: fade 0.15s ease; }
+  .gs-f { text-align: center; margin-top: 0.2rem; }
+  .gs-h { font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin-bottom: 0.3rem; }
+  .guide-full { position: fixed; inset: 0; z-index: 21; display: flex; flex-direction: column; justify-content: center; gap: 0.8rem; padding: 2vh max(2vw, 0.8rem);
+    background: rgba(6, 5, 18, 0.94); backdrop-filter: blur(6px); animation: fade 0.15s ease; }
+  .guide-full header { display: flex; justify-content: space-between; align-items: center; width: min(1640px, 100%); margin: 0 auto; }
+  .guide-full :global(.guide) { width: min(1640px, 100%); margin: 0 auto; }
+  .guide-full .title { font-size: 1.5rem; font-weight: 800; }
+  .hold { display: flex; justify-content: center; align-items: center; gap: 0.5rem; font-size: 0.88rem; }
+  .ring { display: inline-grid; place-items: center; padding: 3px; border-radius: 50%; background: conic-gradient(var(--sky) calc(var(--p) * 360deg), transparent 0); }
+  .link { all: unset; cursor: pointer; color: var(--sky); text-decoration: underline; }
+  .guide-first { position: fixed; left: 50%; bottom: 3vh; transform: translateX(-50%); z-index: 15; width: min(820px, 94vw); padding: 0.8rem 1rem 0.7rem; border-radius: 20px;
+    background: rgba(10, 8, 28, 0.88); border: 1px solid var(--line); pointer-events: none; text-align: center; animation: guideIn 0.4s ease, guideOut 0.6s ease 8.4s forwards; }
+  @keyframes guideIn { from { opacity: 0; transform: translate(-50%, 12px); } }
+  @keyframes guideOut { to { opacity: 0; } }
+  .relay-clock { position: fixed; top: 0.8rem; right: 0.8rem; z-index: 17; display: flex; gap: 0.4rem; align-items: center; padding: 0.3rem 0.65rem; border-radius: 999px;
+    background: rgba(0,0,0,.55); color: #fff; font-size: 0.82rem; font-variant-numeric: tabular-nums; opacity: 0.75; pointer-events: none; transition: opacity .2s, background .2s; }
+  .relay-clock.menu-open { opacity: 1; }
+  .relay-clock.low { background: rgba(200, 40, 60, .85); opacity: 1; animation: pulse 1s ease-in-out infinite alternate; }
+  .relay-clock .nx { opacity: 0.75; font-size: 0.75rem; }
+  @keyframes pulse { to { transform: scale(1.06); } }
   .busy .spinner { width: 20px; height: 20px; border-width: 2px; }
   .flash { bottom: 2rem; animation: fade 0.2s; max-width: min(90vw, 560px); text-align: center; }
   .hosting.newer-tag { right: auto; left: 1rem; }

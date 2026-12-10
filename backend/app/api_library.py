@@ -19,7 +19,8 @@ from . import bios, db, psp, ra, saves, zipstream
 from .auth import require_user
 from .config import USER_DIR
 from .storage import LocalSource, get_source
-from .systems import BY_ID
+from .systems import BY_ID, SYSTEMS
+from .completeness import SKIP as COMPLETENESS_SKIP
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger("rcade.library")
@@ -50,6 +51,22 @@ def _hide_dups() -> bool:
 def _enabled() -> list[str]:
     # A system that was enabled and later shelved (available=False) stays hidden.
     return [i for i in db.get_setting("enabled_systems", []) or [] if i in BY_ID and BY_ID[i].available]
+
+
+def show_all() -> bool:
+    return db.get_setting("show_all_systems", True) is not False
+
+
+def _listed() -> list[str]:
+    """Systems in the sidebar: those with games, and (unless an admin turned it
+    off) every other playable one, empty, so people can see what's missing
+    and contribute it."""
+    en = _enabled()
+    if not show_all():
+        return en
+    # a system an admin switched off (it has folders) stays hidden; never-set-up ones are listed
+    mapped = {r["system_id"] for r in db.q("SELECT DISTINCT system_id FROM folders")}
+    return en + [s.id for s in SYSTEMS if s.available and s.id not in en and s.id not in mapped]
 
 
 def _game(gid: int) -> dict:
@@ -96,15 +113,23 @@ def systems(user=Depends(require_user)):
     counts = {r["system_id"]: r["n"] for r in db.q(f"SELECT system_id, COUNT(*) n FROM games{dup} GROUP BY system_id")}
     ars = _cover_aspects()
     out = []
-    for sid in en:
+    for sid in _listed():
         s = BY_ID.get(sid)
-        if s and counts.get(sid):
+        if s and (counts.get(sid) or show_all()):
             out.append({"id": s.id, "name": s.name, "short": s.short, "maker": s.maker, "year": s.year,
-                        "games": counts[sid], "threads": s.threads, "experimental": s.experimental, "disc": s.disc,
+                        "games": counts.get(sid, 0) if sid in en else 0,
+                        "release_list": sid not in COMPLETENESS_SKIP,   # has an official list: "% complete" and See missing "threads": s.threads, "experimental": s.experimental, "disc": s.disc,
                         # tested, patched core installed: rollback multiplayer + hardcore-safe settings
                         "certified": certified(s.core, s.id),
                         "bios_missing": bios.missing_required(s.id),
                         "cover_ar": ars.get(sid, 0.75)})
+    # systems being worked on: listed greyed out with the reason, never playable
+    for s in SYSTEMS:
+        if s.shelved:
+            out.append({"id": s.id, "name": s.name, "short": s.short, "maker": s.maker, "year": s.year,
+                        "games": counts.get(s.id, 0), "shelved": True, "note": s.note, "threads": s.threads,
+                        "experimental": False, "disc": s.disc, "certified": False, "bios_missing": [],
+                        "cover_ar": ars.get(s.id, 0.75)})
     out.sort(key=lambda s: (s["maker"].lower(), s["year"], s["name"]))
     return out
 

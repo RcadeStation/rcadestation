@@ -287,6 +287,7 @@ class SettingsIn(BaseModel):
     ranks: dict | None = None
     update_check: bool | None = None
     support_link: bool | None = None       # show "Support RcadeStation" (Ko-fi) links
+    show_all_systems: bool | None = None   # list every playable system, even with no games yet
     igdb: dict | None = None               # {client_id, client_secret}: time to beat (igdb.py)
     ra_site: dict | None = None            # {username, key}: RetroAchievements times for viewers without their own key (beat.py)
 
@@ -314,7 +315,8 @@ def get_settings():
                         "key": "••••••" if (db.get_setting("ra_site", {}) or {}).get("key") else ""},
             "setup_complete": db.get_setting("setup_complete", False),
             "ranks": get_ranks(),
-            "support_link": db.get_setting("support_link", True) is not False}
+            "support_link": db.get_setting("support_link", True) is not False,
+            "show_all_systems": db.get_setting("show_all_systems", True) is not False}
 
 
 @router.put("/settings")
@@ -412,6 +414,7 @@ def delete_user(uid: int, me: dict = Depends(require_admin)):
     if uid == me["id"]:
         raise HTTPException(400, "You can't delete yourself")
     db.run("DELETE FROM play_log WHERE user_id=?", (uid,))   # not tied to users by a foreign key
+    db.run("DELETE FROM relay_members WHERE user_id=?", (uid,))   # out of every relay queue (their open turn runs out)
     db.run("DELETE FROM users WHERE id=?", (uid,))
     return users()
 

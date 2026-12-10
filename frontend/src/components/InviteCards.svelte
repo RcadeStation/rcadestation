@@ -4,6 +4,7 @@
   import { lobby, acceptInvite, declineInvite } from "../lib/lobby.svelte.js";
   import { app } from "../lib/state.svelte.js";
   import Avatar from "./Avatar.svelte";
+  import RelayCards from "./RelayCards.svelte";
 </script>
 
 <div class="invites" data-nav-scope={lobby.invites.length && app.playing === null ? true : undefined}>
@@ -22,6 +23,7 @@
       </div>
     </div>
   {/each}
+  <RelayCards />
 </div>
 
 <style>

@@ -100,6 +100,16 @@ class LocalSource(Source):
     def exists(self, rel: str) -> bool:
         return self._abs(rel).exists()
 
+    def makedirs(self, rel: str) -> None:
+        self._abs(rel).mkdir(parents=True, exist_ok=True)
+
+    def writable(self, rel: str = "") -> bool:
+        """Can files be created here (or in the nearest folder that exists)? A read-only /roms mount can't."""
+        p = self._abs(rel)
+        while not p.exists() and p != self.root:
+            p = p.parent
+        return os.access(p, os.W_OK)
+
     def write_new(self, rel: str, data) -> None:
         """Create a file; never replaces one (FileExistsError)."""
         p = self._abs(rel)
@@ -187,6 +197,13 @@ class SMBSource(Source):
             if getattr(e, "errno", None) == 2:
                 return False
             raise
+
+    def makedirs(self, rel: str) -> None:
+        import smbclient
+        self._retry(lambda: smbclient.makedirs(self._unc(rel), exist_ok=True, **self.auth))
+
+    def writable(self, rel: str = "") -> bool:
+        return True     # the share account decides; a failed write says so
 
     def write_new(self, rel: str, data) -> None:
         """Create a file; never replaces one (FileExistsError)."""

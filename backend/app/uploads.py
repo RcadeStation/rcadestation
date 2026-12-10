@@ -321,10 +321,38 @@ def _add_disc(j: dict, s, me: dict):
         out, final = work / "disc.chd", f"{stem}.chd"
         _chdman("createcd", "-i", str(work / "disc.cue"), "-o", str(out), "-f")
 
-    folder = db.q1("SELECT f.*, (SELECT COUNT(*) FROM games g WHERE g.folder_id=f.id) n FROM folders f"
-                   " WHERE f.system_id=? ORDER BY n DESC LIMIT 1", (s.id,))
-    if not folder:
-        raise HTTPException(400, f"No library folder is set up for {s.name}.")
+    gid = _store(j, s, me, out, final, stem, name)
+    saved = sum(p.stat().st_size for p in tracks) - out.stat().st_size
+    j.update(state="done", game_id=gid, file_name=final,
+             msg=f"Added as {final}" + (f" (converted to CHD, {saved / 1048576:.0f} MB smaller)" if saved > (8 << 20) and not chd else "")
+             + ". Thank you!")
+    _after(s, gid)
+
+
+def _after(s, gid: int | None) -> None:
+    """Box art, description and duplicate grouping for a new game, in the background."""
+    if not gid:
+        return
+
+    def run():
+        try:
+            from .scanner import dedupe
+            from .scraper import scrape_system
+            scrape_system(s.id, [gid])
+            dedupe([s.id])
+        except Exception as e:
+            log.warning("after-upload scrape failed: %s", e)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _store(j: dict, s, me: dict, out: Path, final: str, stem: str, name: str) -> int | None:
+    """Save a verified upload to the system's library folder, list it the way a
+    scan would, and record who added it. Returns the game id."""
+    from .libfolders import library_folder
+    try:
+        folder = library_folder(s)      # makes one for a system that has no folder yet
+    except RuntimeError:
+        raise HTTPException(400, f"There's nowhere to save {s.name} games: add a writable library folder in Settings.")
     src = get_source(db.q1("SELECT * FROM sources WHERE id=?", (folder["source_id"],)))
     rel = posixpath.join(folder["path"], final) if folder["path"] else final
     j["msg"] = "Saving it to the library…"
@@ -337,7 +365,7 @@ def _add_disc(j: dict, s, me: dict):
         except Exception as e:
             if isinstance(e, FileExistsError) or getattr(e, "errno", None) == 17:
                 raise HTTPException(409, f"{final} is already in the library folder (a rescan will list it).")
-            log.warning("disc upload write failed: %s", e)
+            log.warning("upload write failed: %s", e)
             raise HTTPException(500, "Couldn't save the file to the library.")
         # list it the way a scan would: discs of one game are grouped into one entry
         from .scanner import scan_folder
@@ -350,17 +378,4 @@ def _add_disc(j: dict, s, me: dict):
         db.run("INSERT INTO uploads(user_id, game_id, system_id, title, file_name, size, sha1, created_at) VALUES(?,?,?,?,?,?,?,?)",
                (me["id"], gid, s.id, j["title"], final, out.stat().st_size, _sha1(out) if out.stat().st_size < (1 << 30) else "", now))
     log.info("%s added %s (%s) to %s", me["username"], final, j["title"], s.id)
-    saved = sum(p.stat().st_size for p in tracks) - out.stat().st_size
-    j.update(state="done", game_id=gid, file_name=final,
-             msg=f"Added as {final}" + (f" (converted to CHD, {saved / 1048576:.0f} MB smaller)" if saved > (8 << 20) and not chd else "")
-             + ". Thank you!")
-    if gid:
-        def after():
-            try:
-                from .scanner import dedupe
-                from .scraper import scrape_system
-                scrape_system(s.id, [gid])
-                dedupe([s.id])
-            except Exception as e:
-                log.warning("after-upload scrape failed: %s", e)
-        threading.Thread(target=after, daemon=True).start()
+    return gid

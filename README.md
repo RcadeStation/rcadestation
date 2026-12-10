@@ -5,13 +5,16 @@
 <p align="center"><b>Your own retro game library, in the browser, with friends.</b><br>
 Self-hosted. Point it at your own game folders (local or on a network share) and play from any browser, with a controller, alone or online with lag-free rollback netplay.</p>
 
-<p align="center"><i>Public beta (0.2.0-beta). Feedback and bug reports welcome.</i></p>
+<p align="center"><i>Public beta (0.3.0-beta). Feedback and bug reports welcome.</i><br>
+<a href="https://discord.gg/5yS9CZftSW"><b>Join the RcadeStation Discord</b></a> for help, news and people to play with.</p>
 
 <p align="center"><img src="docs/screenshots/home.webp" width="900" alt="The home page: a daily pick with why it was chosen, live rooms and discovery shelves"></p>
 
 ## Highlights
 
 - **Lag-free online multiplayer.** Every player runs the game on their own machine; inputs are exchanged and late ones are fixed with *rollback*, so playing together feels like playing alone. Systems marked ★ are **RcadeStation Certified**: their cores are patched and tested so both machines stay frame-for-frame identical.
+- **Pass the controller.** Beat a game together in relay: players queue up and take turns (timed, or hand off when ready), the game travels from player to player as a save, and anyone can watch the run live. Relay chat follows the run, and the player sees it in their game.
+- **Controller guide.** The console's original controller drawn next to the one in your hands: press a button and it lights up on both, so you always know which button is which. Doubles as a button tester, and pops up the first time you play each system.
 - **Watch anyone's game.** Spectate from the player list on a glossy black CRT that reflects the game on its bezel (a port of the Mega Bezel reflection shader), and chat with the player while they play.
 - **TV mode (beta).** A couch-friendly crossbar interface, driven entirely by a controller: categories by maker, search with an on-screen keyboard, triggers jump letter to letter.
 - **CRT and LCD looks.** TV and monitor consoles start on **CRT – Easymode**; **CRT – Hyllian** (a one-pass port of libretro's crt-hyllian with its Sony Wega colour LUT), zFast and others are a click away, per system or for everything. Handhelds get LCD shaders, including a Game Boy dot-matrix screen, and can play inside a picture of the console ([handheld borders](#handheld-console-borders)).
@@ -49,7 +52,9 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 |---|---|
 | ★ **Certified**: lag-free online multiplayer, watch mode | NES, Famicom Disk System, SNES, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System, Genesis / Mega Drive, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, Neo Geo Pocket / Color, Atari 2600, 5200 and 7800, ColecoVision |
 | **Arcade** (FinalBurn Neo) | Rollback multiplayer on Capcom CPS-1 / CPS-2 and Konami boards; other boards play online by streaming |
-| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / VIC-20 / Plus/4 / Amiga, PSP (needs HTTPS and a fast PC) |
+| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / 128 / VIC-20 / Plus/4 / PET / Amiga, ZX Spectrum, ZX81, Amstrad CPC, PSP (needs HTTPS and a fast PC) |
+
+Every playable system is listed from the start, even before you have games for it: its page shows what's missing, and people with the contributor rank can add games they own (an admin can turn this off in **Settings → Site**).
 
 Some systems need BIOS files dumped from your own hardware. **RcadeStation includes no games or BIOS files and never downloads them.**
 
@@ -140,6 +145,8 @@ Controller: press **Guide/Home** (or hold **Select + Start**, or press Esc) in a
 
 Host a room from **Multiplayer**, pick a game and invite people from the player list (or share the room). On ★ systems everyone runs the game locally with rollback; other systems stream the host's game. Peers connect directly (WebRTC); for players behind strict NATs, add a TURN server in **Settings → Site**.
 
+**Pass the controller** (in **Multiplayer → Create**) starts a relay instead: people join a queue and take turns playing the same game, with timed turns or hand-off-when-ready, and either a fixed order or whoever grabs the controller next. The game moves between players as a save state plus the in-game save, checkpointed every 2 minutes, so a closed tab loses little. Turns never touch anyone's own saves.
+
 ## RetroAchievements
 
 Link your account in **Settings → RetroAchievements** with your username and Web API key (retroachievements.org → Settings → Keys). Each game's page then shows its achievement set and your progress, matched by ROM hash (cartridge systems for now). Unlocking achievements in RcadeStation will come once the integration is approved by the RetroAchievements team.
@@ -169,7 +176,7 @@ Without a picture, the game simply plays full size.
 
 - Certification for Lynx, WonderSwan, 32X (some games) and Neo Geo (arcade) is in progress.
 - PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
-- MS-DOS is shelved for now. EmulatorJS 4.2.3's DOSBox Pure core can't start games, and the 4.3.0-pre core it would use runs most games but crashes on some (Quake) and its uploads, cover art and start menu don't fit the rest of the library. It comes back once EmulatorJS ships a stable DOS core.
+- MS-DOS and PlayStation 2 are in the works: they're listed greyed out, but their games can't be played yet. EmulatorJS 4.2.3's DOSBox Pure core can't start games, and the 4.3.0-pre core runs most games but crashes on some (Quake); no browser PS2 emulator is stable enough yet.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 
 See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
@@ -177,6 +184,8 @@ See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster 
 ## Support RcadeStation
 
 RcadeStation is free and open source, made in spare time. If you enjoy it, you can help keep it going on **[Ko-fi](https://ko-fi.com/rcadestation)** ♥
+
+Questions, setup help, or just want to find people to play with? Join the **[RcadeStation Discord](https://discord.gg/5yS9CZftSW)**.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to help, and [SECURITY.md](SECURITY.md) to report a security problem.
 
@@ -246,8 +255,10 @@ RcadeStation is released under the **GPL-3.0**.
 | `a7800` | [Atari-7800-Console-Set.png](https://commons.wikimedia.org/wiki/File:Atari-7800-Console-Set.png) | Evan-Amos | CC BY-SA 3.0 |
 | `amiga` | [Amiga500 system.jpg](https://commons.wikimedia.org/wiki/File:Amiga500_system.jpg) | Bill Bertram | CC BY-SA 2.5 |
 | `arcade` | [FunspotMuseum3.JPG](https://commons.wikimedia.org/wiki/File:FunspotMuseum3.JPG) | Found5dollar | CC BY-SA 3.0 |
+| `c128` | [Commodore-128.jpg](https://commons.wikimedia.org/wiki/File:Commodore-128.jpg) | Evan-Amos | CC BY-SA 3.0 |
 | `c64` | [Commodore-64-Computer-FL.png](https://commons.wikimedia.org/wiki/File:Commodore-64-Computer-FL.png) | Evan-Amos | Public domain |
 | `coleco` | [ColecoVision-wController-L.png](https://commons.wikimedia.org/wiki/File:ColecoVision-wController-L.png) | OliverGalvin | CC0 |
+| `cpc` | [Amstrad CPC464.jpg](https://commons.wikimedia.org/wiki/File:Amstrad_CPC464.jpg) | Bill Bertram | CC BY-SA 2.5 |
 | `dos` | [DeskPro 386S.jpg](https://commons.wikimedia.org/wiki/File:DeskPro_386S.jpg) | MBlairMartin | CC BY-SA 4.0 |
 | `fds` | [Nintendo-Famicom-Disk-System.png](https://commons.wikimedia.org/wiki/File:Nintendo-Famicom-Disk-System.png) | Evan-Amos | Public domain |
 | `gb` | [Game-Boy-FL.png](https://commons.wikimedia.org/wiki/File:Game-Boy-FL.png) | Transfrom JPEG version and remove white background. Original by Evan-Amos. | Public domain |
@@ -265,6 +276,7 @@ RcadeStation is released under the **GPL-3.0**.
 | `pce` | [TurboGrafx16-Console-Set.png](https://commons.wikimedia.org/wiki/File:TurboGrafx16-Console-Set.png) | Evan-Amos | Public domain |
 | `pcecd` | [NEC-TurboGrafx-16-CD-FL.png](https://commons.wikimedia.org/wiki/File:NEC-TurboGrafx-16-CD-FL.png) | Evan-Amos | Public domain |
 | `pcfx` | [NEC-PC-FX-FR.jpg](https://commons.wikimedia.org/wiki/File:NEC-PC-FX-FR.jpg) | Evan-Amos | Public domain |
+| `pet` | [Commodore 2001 Series-IMG 0448b.jpg](https://commons.wikimedia.org/wiki/File:Commodore_2001_Series-IMG_0448b.jpg) | Rama & Musée Bolo | CC BY-SA 2.0 fr |
 | `plus4` | [Commodore Plus-4.jpg](https://commons.wikimedia.org/wiki/File:Commodore_Plus-4.jpg) | Jumbo1435 | CC BY-SA 3.0 |
 | `psp` | [Psp-1000.jpg](https://commons.wikimedia.org/wiki/File:Psp-1000.jpg) | Evan-Amos | Public domain |
 | `psx` | [PSX-Console-wController.png](https://commons.wikimedia.org/wiki/File:PSX-Console-wController.png) | Evan-Amos | Public domain |
@@ -278,6 +290,8 @@ RcadeStation is released under the **GPL-3.0**.
 | `vic20` | [Commodore-VIC-20-FL.png](https://commons.wikimedia.org/wiki/File:Commodore-VIC-20-FL.png) | OliverGalvin | CC0 |
 | `ws` | [WonderSwan-Black-Left.png](https://commons.wikimedia.org/wiki/File:WonderSwan-Black-Left.png) | Evan-Amos | CC0 |
 | `wsc` | [WonderSwan-Color-Blue-Left.png](https://commons.wikimedia.org/wiki/File:WonderSwan-Color-Blue-Left.png) | Evan-Amos | CC0 |
+| `zx81` | [Sinclair-ZX81.png](https://commons.wikimedia.org/wiki/File:Sinclair-ZX81.png) | Evan-Amos | CC BY-SA 3.0 |
+| `zxs` | [ZXSpectrum48k.jpg](https://commons.wikimedia.org/wiki/File:ZXSpectrum48k.jpg) | Bill Bertram | CC BY-SA 2.5 |
 
 Photos were cut out from their backgrounds and resized; otherwise unmodified.
 </details>
