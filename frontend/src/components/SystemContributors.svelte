@@ -11,13 +11,16 @@
   let data = $state(null);
   let open = $state(null);        // id of the person whose games are listed
 
+  // The system list reloads after every game. Only a real change of system may
+  // clear this section, or the page below it jumps.
+  let sid = $derived(system.id);
   function load() {
-    const id = system.id;
-    api.get(`/api/systems/${id}/contributors`).then((r) => { if (id === system.id) data = r; }).catch(() => {});
+    const id = sid;
+    api.get(`/api/systems/${id}/contributors`).then((r) => { if (id === sid) data = r; }).catch(() => {});
   }
-  $effect(() => { system.id; data = null; open = null; load(); });
+  $effect(() => { sid; data = null; open = null; load(); });
   $effect(() => {
-    const on = (e) => { if (e.detail?.systemId === system.id) load(); };
+    const on = (e) => { if (e.detail?.systemId === sid) load(); };
     window.addEventListener("rcade:library-changed", on);
     return () => window.removeEventListener("rcade:library-changed", on);
   });

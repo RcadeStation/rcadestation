@@ -87,6 +87,9 @@ def current_user(request: Request) -> dict | None:
     tok = request.cookies.get(COOKIE)
     if not tok:
         return None
+    if tok.startswith("bt."):           # the boot test browser: read-only, not an account
+        from .boottest import session_user
+        return session_user(tok)
     u = db.q1("SELECT u.id, u.username, u.is_admin, u.rank, u.prefs, u.ra_username, u.avatar FROM sessions s JOIN users u ON u.id=s.user_id"
               " WHERE s.token=? AND s.expires_at>?", (token_key(tok), int(time.time())))
     return u

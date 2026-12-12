@@ -147,17 +147,31 @@ export function buttonsFor(systemId) {
   return SYSTEM_BUTTONS[systemId] || RETRO_BUTTONS;
 }
 
-export const FF_KEYS = [
-  { id: "none", name: "No button (menu only)" },
-  { id: "select+rb", name: "Select + RB / R1" },
-  { id: "select+rt", name: "Select + RT / R2" },
-  { id: "r3", name: "Right stick click (R3)" },
-  { id: "l3", name: "Left stick click (L3)" },
-  { id: "rt", name: "RT / R2" },
-];
+/** Controller buttons that can run fast forward or rewind (ids → standard-mapping
+ *  button numbers, all held together). A lone button still reaches the game too:
+ *  pick one the game doesn't use. */
+export const HOTKEY_BUTTONS = {
+  "select+rb": [8, 5], "select+rt": [8, 7], "select+lb": [8, 4], "select+lt": [8, 6],
+  rt: [7], lt: [6], rb: [5], lb: [4], r3: [11], l3: [10],
+};
+export const HOTKEYS = ["none", ...Object.keys(HOTKEY_BUTTONS)];
 export const FF_SPEEDS = [
   { id: "2", name: "2×" }, { id: "3", name: "3×" }, { id: "4", name: "4×" }, { id: "6", name: "6×" }, { id: "unlimited", name: "As fast as possible" },
 ];
+/** Rewind speed is RetroArch's rewind granularity: how many frames each step goes back
+ *  (a bigger step also keeps a longer history in the same memory). */
+export const RW_SPEEDS = [
+  { id: "1", name: "Slow (1×)" }, { id: "2", name: "Normal (2×)" }, { id: "4", name: "Fast (4×)" }, { id: "8", name: "Very fast (8×)" },
+];
+/** Systems whose save states are small enough to keep a rewind history every
+ *  few frames without slowing the game. Disc systems, N64 and newer are left out. */
+export const REWIND_SYSTEMS = new Set(["nes", "fds", "snes", "gb", "gbc", "gba", "vb", "sg1000", "sms", "md", "gg", "32x",
+  "pce", "tg16", "sgx", "ngp", "ngpc", "ws", "wsc", "a2600", "a5200", "a7800", "lynx", "coleco"]);
+/** Is this hotkey held on any of these pads? */
+export function hotkeyHeld(id, pads) {
+  const want = HOTKEY_BUTTONS[id];
+  return !!want && pads.some((p) => want.every((i) => p.buttons[i]?.pressed));
+}
 
 export const MENU_COMBOS = [
   { id: "guide", name: "Guide / Home button" },
@@ -168,7 +182,9 @@ export const MENU_COMBOS = [
 /** Console shells drawn around handheld games. The pictures are RetroArch's
  *  console-border photos (slang-shaders handheld/console-border/resources),
  *  which carry the makers' logos, so they are not part of RcadeStation: an
- *  admin puts them in data/media/overlays/handheld/. Without one, no shell.
+ *  admin downloads them (Settings › Systems, backend/app/borders.py) or puts
+ *  them in data/media/overlays/handheld/. Without one, no shell.
+ *  - alt:    a second picture to try when src isn't there (same geometry)
  *  Coordinates are in the picture's pixels:
  *  - screen: where the game goes (the border's 4x size, centred on its hole)
  *  - hole:   the opening in the picture (screen plus the LCD's blank margin)
@@ -272,6 +288,7 @@ export const SHELLS = {
   psp: {
     // PSP-2000 photo; its 480x272 screen fills the glass at about 2.4x
     src: "/media/overlays/handheld/psp-border-clean.webp",   // silver trim repainted dark (L/R kept)
+    alt: "/media/overlays/handheld/psp border.png",           // libretro's original, as downloaded
     w: 3200, h: 1600,
     screen: { x: 1017, y: 470, w: 1164, h: 660 },
     hole: { x: 1017, y: 468, w: 1164, h: 665 },
@@ -370,6 +387,7 @@ export const DEFAULT_PREFS = {
     layout: "positional", menuCombo: ["guide", "select+start"], touchPad: "auto",
     custom: {}, // {player: {retroIndex: label}} for every system
     ffKey: "select+rb", ffMode: "toggle", ffSpeed: "3",
+    rwKey: "none", rwSpeed: "2",   // rewind: off until a button is picked (it costs a little speed)
   },
   systems: {}, // per-system overrides: {shader, aspect, integer, coreOptions: {...}, controls: {player: {retroIndex: label}}}
   play: { autoResume: true, autoSaveOnExit: true },

@@ -10,7 +10,7 @@
   import { sayRelay } from "../lib/relay.svelte.js";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
-  import { autoFocus } from "../lib/gamepad.js";
+  import { keepPlace } from "../lib/gamepad.js";
 
   let frame;
   const p = app.playing;
@@ -31,7 +31,6 @@
     qs.set("wname", p.watch.name || "");
   }
   const src = `/player/${p.id}${qs.toString() ? "?" + qs : ""}`;
-  const returnFocus = document.activeElement;
 
   onMount(() => {
     // tell everyone what we're playing (user list), and name the tab for Discord-style tools
@@ -136,10 +135,7 @@
     if (p.relay) navigate(`/relay/${p.relay}`);
     window.dispatchEvent(new CustomEvent("rcade:played", { detail: { id } }));
     loadSystems().catch(() => {});
-    setTimeout(() => {
-      if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
-      else autoFocus();
-    }, 60);
+    keepPlace(id);   // back to the game you just left, not the top of the page
   }
 </script>
 

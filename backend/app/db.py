@@ -174,6 +174,12 @@ def _migrate(c: sqlite3.Connection) -> None:
     # Pass the controller relays (see relay.py)
     from .relay import init_tables as init_relays
     init_relays(c)
+    # nightly boot tests (see boottest.py)
+    from .boottest import init_tables as init_boottest
+    init_boottest(c)
+    # safe core updates (see coreupdate.py)
+    from .coreupdate import init_tables as init_coreupdate
+    init_coreupdate(c)
 
 
 def conn() -> sqlite3.Connection:

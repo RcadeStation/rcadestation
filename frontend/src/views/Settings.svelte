@@ -21,6 +21,9 @@
   import BiosPanel from "./admin/BiosPanel.svelte";
   import ScanPanel from "./admin/ScanPanel.svelte";
   import ContributorsPanel from "./admin/ContributorsPanel.svelte";
+  import BootTestPanel from "./admin/BootTestPanel.svelte";
+  import CoreUpdatePanel from "./admin/CoreUpdatePanel.svelte";
+  import BordersPanel from "./admin/BordersPanel.svelte";
   import { SUPPORT_URL } from "../lib/support.js";
   import { rank, DEFAULT_RANKS } from "../lib/ranks.js";
   import { upd, loadUpdate, checkNow, installUpdate, notesHtml } from "../lib/updates.svelte.js";
@@ -40,6 +43,7 @@
     { id: "library", name: "Library", icon: "folder" },
     { id: "systems", name: "Systems", icon: "grid" },
     { id: "bios", name: "BIOS", icon: "chip" },
+    { id: "boottest", name: "Boot tests", icon: "check" },
     { id: "users", name: "Users", icon: "users" },
     { id: "site", name: "Site", icon: "server" },
   ];
@@ -421,10 +425,16 @@
           </div>
         {/each}
       </div>
+      <BordersPanel />
 
     {:else if tab === "bios"}
       <h2>BIOS</h2>
       {#if admin.systems.length}<BiosPanel systems={admin.systems} sources={admin.sources} />{/if}
+
+    {:else if tab === "boottest"}
+      <h2>Boot tests</h2>
+      <BootTestPanel />
+      <CoreUpdatePanel />
 
     {:else if tab === "contributors" && (app.user?.is_admin || app.user?.rank === "curator")}
       <ContributorsPanel />

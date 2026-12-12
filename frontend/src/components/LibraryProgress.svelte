@@ -76,10 +76,13 @@
   let missing = $state(null);
   let filter = $state("");
 
+  // The system list reloads after every game. Only a real change of system may
+  // clear this section, or the page below it jumps.
+  let sid = $derived(systemId);
   $effect(() => {
-    const id = systemId;
+    const id = sid;
     c = null; missing = null; open = false;
-    api.get(`/api/systems/${id}/completeness`).then((r) => { if (id === systemId) c = r; }).catch(() => {});
+    api.get(`/api/systems/${id}/completeness`).then((r) => { if (id === sid) c = r; }).catch(() => {});
   });
 
   // the empty-system page's "See what's missing" button asks for the list
@@ -135,7 +138,7 @@
         <button class="btn round" onclick={() => (open = false)} aria-label="Close" data-autofocus><Icon name="close" /></button>
       </header>
       {#if canUpload && disc}
-        <div class="note ok"><Icon name="check" size={16} /> <span>You're a {R.c}: own one of these? Upload your dump of it: pick the <b>.cue</b> and all its <b>.bin</b> tracks together, a <b>.zip</b> of them, or a <b>.chd</b>{systemId === "psp" ? " (or the .iso)" : ""}. Every track is checked against Redump's records, and discs are stored as CHD to save space. Multi-disc games: upload each disc.</span></div>
+        <div class="note ok"><Icon name="check" size={16} /> <span>You're a {R.c}: own one of these? Upload your dump of it: the <b>.bin</b> file (with its <b>.cue</b> if the disc has several tracks: select them all together), a <b>.zip</b> of the folder, or a <b>.chd</b>{systemId === "psp" ? " (or the .iso)" : ""}. Every track is checked against Redump's records, and discs are stored as CHD to save space. Multi-disc games: upload each disc.</span></div>
       {:else if canUpload}
         <div class="note ok"><Icon name="check" size={16} /> <span>You're a {R.c}: own one of these? Upload your dump of it. Only an unmodified dump that matches No-Intro's records is accepted.</span></div>
       {:else}

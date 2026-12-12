@@ -20,6 +20,10 @@ Use the issue templates. For a game that doesn't work, include the system, the
 game's file name (not the file), your browser and whether the system has the
 ★ Certified badge.
 
+Reports and ideas (here or in the Discord's #bug-reports and #feature-ideas)
+are reviewed once a week. Fixes and accepted ideas ship in the Saturday release;
+see *Release schedule* in the README.
+
 ## Development setup
 
 See *Development* in the README. In short: the backend is FastAPI

@@ -257,6 +257,33 @@ def _present_stems(sid: str) -> set[str]:
     return out
 
 
+SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
+
+
+def _make_cue(j: dict, tracks: list[Path], data: list) -> Path:
+    """No cue sheet came with the upload. A single-track disc (Redump names its
+    file without "(Track N)") gets one written here, so a lone .bin is enough;
+    a disc with CD-audio tracks needs the real one, or its music would be lost."""
+    multi = any(re.search(r"\(Track \d+\)", n, re.I) for n, _, _ in data)
+    if multi or len(tracks) != 1:
+        raise HTTPException(422, f"{j['title']} has music tracks as well as the game data, so it needs its cue sheet: "
+                                 "pick the .cue and every .bin file together (Ctrl-click or Shift-click them), "
+                                 "or put them in one .zip.")
+    p = tracks[0]
+    with p.open("rb") as f:
+        head = f.read(16)
+    size = p.stat().st_size
+    if head[:12] == SYNC and size % 2352 == 0:
+        mode = "MODE2/2352" if head[15] == 2 else "MODE1/2352"
+    elif size % 2048 == 0:
+        mode = "MODE1/2048"
+    else:
+        raise HTTPException(422, "That disc image has an unusual layout: upload it with its .cue file.")
+    cue = p.with_name("generated.cue")
+    cue.write_text(f'FILE "{p.name}" BINARY\n  TRACK 01 {mode}\n    INDEX 01 00:00:00\n')
+    return cue
+
+
 def _add_disc(j: dict, s, me: dict):
     tracks, cue, chd = _tracks(j, s)
     if not tracks:
@@ -297,7 +324,7 @@ def _add_disc(j: dict, s, me: dict):
         out, final = chd, f"{stem}.chd"
     else:
         if not cue:
-            raise HTTPException(422, "Include the disc's .cue file with its tracks.")
+            cue = _make_cue(j, tracks, data)
         j["msg"] = "Converting to CHD (smaller, and quicker to start)…"
         by_name = {p.name.lower(): p for p in tracks}
         dat_name = {h: n for n, _, h in data}

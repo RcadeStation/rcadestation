@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.3.0-beta"
+VERSION = "0.3.1-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
@@ -41,6 +41,8 @@ def resume_scraping():
     updates.start_background()  # "Update available" for admins
     from .gameinfo import start_filler
     start_filler()              # platforms and origins for the discovery shelves (IGDB, when set up)
+    from .boottest import token as boottest_token
+    boottest_token()            # the secret the boot test runner reads from the data folder
     from .cores import seed_bundled
     copied = seed_bundled()     # patched cores shipped in the image
     if copied:
@@ -63,6 +65,15 @@ async def start_relays():
     """Pass the controller: end turns that ran out and skip offers nobody took."""
     from . import relay
     relay.start_background()
+
+
+@app.middleware("http")
+async def read_only_guard(request: Request, call_next):
+    """The boot test browser (a "bt." session, see boottest.py) only looks: it may
+    load pages, games and BIOS files, and every change it tries is refused."""
+    if request.method not in ("GET", "HEAD", "OPTIONS") and (request.cookies.get(auth.COOKIE) or "").startswith("bt."):
+        return JSONResponse({"detail": "The boot test browser can't change anything"}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -253,6 +264,14 @@ app.include_router(admin_router)
 app.include_router(library_router)
 app.include_router(contrib_router)
 app.include_router(uploads_router)
+from . import boottest  # noqa: E402
+app.include_router(boottest.runner)
+app.include_router(boottest.admin)
+from . import coreupdate  # noqa: E402
+app.include_router(coreupdate.builder)
+app.include_router(coreupdate.admin)
+from . import borders  # noqa: E402
+app.include_router(borders.admin)
 
 # Site-local extensions: modules in app/local/ (kept out of releases) get setup(app).
 import importlib
@@ -277,20 +296,26 @@ class CachedStatic(StaticFiles):
 
 
 @app.get("/ejsv/{ver}/{path:path}", include_in_schema=False)
-def ejs_versioned(ver: str, path: str):
+def ejs_versioned(ver: str, path: str, request: Request):
     """EmulatorJS under a versioned path (see cores.version()): cacheable for
-    good, because a new core install means a new path."""
+    good, because a new core install means a new path. A "cand-" path is the
+    boot test browser trying a candidate core (see coreupdate.py)."""
     parts = path.split("/")
+    cand = ver.startswith("cand-")
+    if cand and not (request.cookies.get(auth.COOKIE) or "").startswith("bt."):
+        raise HTTPException(404)
     if len(parts) == 3 and parts[:2] == ["data", "cores"]:
-        r = _core_file(parts[2])
+        f = cand and coreupdate.candidate_file(ver, parts[2])
+        r = FileResponse(f) if f else _core_file(parts[2])
     elif len(parts) == 4 and parts[:3] == ["data", "cores", "reports"]:
-        r = _core_file(parts[3], "reports")
+        f = cand and coreupdate.candidate_file(ver, parts[3], "reports")
+        r = FileResponse(f) if f else _core_file(parts[3], "reports")
     else:
         f = (EJS_DIR / path).resolve()
         if EJS_DIR.resolve() not in f.parents or not f.is_file():
             raise HTTPException(404)
         r = FileResponse(f)
-    r.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    r.headers["Cache-Control"] = "private, no-store" if cand else "public, max-age=31536000, immutable"
     return r
 
 

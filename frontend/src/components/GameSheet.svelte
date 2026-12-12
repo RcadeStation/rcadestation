@@ -3,7 +3,7 @@
   import { api, media, fmtTime, fmtAgo, fmtBytes } from "../lib/api.js";
   import { app, toast } from "../lib/state.svelte.js";
   import { launch, toggleFav } from "../lib/actions.js";
-  import { autoFocus } from "../lib/gamepad.js";
+  import { keepPlace, autoFocus } from "../lib/gamepad.js";
   import Icon from "./Icon.svelte";
   import ArtPicker from "./ArtPicker.svelte";
   import Avatar from "./Avatar.svelte";
@@ -21,6 +21,7 @@
     window.addEventListener("rcade:y", y);
     window.addEventListener("rcade:start", start);
     return () => {
+      if (app.playing === null) keepPlace(null, 400);   // closed: back to the card it was opened from
       window.removeEventListener("rcade:y", y);
       window.removeEventListener("rcade:start", start);
     };

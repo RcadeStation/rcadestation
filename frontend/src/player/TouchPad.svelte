@@ -9,11 +9,18 @@
   import { touchLayout } from "./touchLayouts.js";
 
   // portrait: `top` = where the game ends (px); the controls fill the space below it
-  let { systemId, variant = false, send, onmenu, onreset = null, portrait = false, top = 0 } = $props();
+  let { systemId, variant = false, fighting = false, send, onmenu, onreset = null, portrait = false, top = 0 } = $props();
 
-  let L = $derived(touchLayout(systemId, variant));
+  let L = $derived(touchLayout(systemId, variant, fighting));
   let usesStick = $derived((L.pad || "dpad").startsWith("stick"));
-  let usesDpad = $derived((L.pad || "dpad") !== "stick");
+  let usesDpad = $derived(["dpad", "stick+dpad"].includes(L.pad || "dpad"));
+  let usesJoy = $derived(L.pad === "joy8");
+  // the arcade lever leans the way it's pushed, diagonals included
+  let lever = $derived.by(() => {
+    const x = (down[7] ? 1 : 0) - (down[6] ? 1 : 0), y = (down[5] ? 1 : 0) - (down[4] ? 1 : 0);
+    const k = x && y ? 0.71 : 1;
+    return { x: x * k, y: y * k };
+  });
 
   // ---- press bookkeeping: every pointer holds a set of slots; a slot is down
   // while any pointer holds it.
@@ -43,25 +50,41 @@
   }
   const full = (s) => (ANALOG(s) ? 0x7fff : 1);
 
-  // ---- d-pads: 8-way, with diagonals in 45-degree sectors
-  function dirs(el, x, y, slots) {
+  // ---- d-pads: 8-way, with diagonals in 45-degree sectors. The arcade lever
+  // (joy8) gives diagonals 55 degrees and a smaller centre, so fighting-game
+  // motions (down, down-forward, forward) don't skip the diagonal or drop to neutral.
+  function dirs(el, x, y, slots, thr = 0.38, dead = 0.12, c = null) {
     const r = el.getBoundingClientRect();
-    const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
+    const dx = x - (c ? c.x : r.left + r.width / 2), dy = y - (c ? c.y : r.top + r.height / 2);
     const len = Math.hypot(dx, dy), m = new Map();
-    if (len < r.width * 0.12) return m;
+    if (len < r.width * dead) return m;
     const [up, dn, lf, rt] = slots;
-    if (dy / len < -0.38) m.set(up, full(up));
-    if (dy / len > 0.38) m.set(dn, full(dn));
-    if (dx / len < -0.38) m.set(lf, full(lf));
-    if (dx / len > 0.38) m.set(rt, full(rt));
+    if (dy / len < -thr) m.set(up, full(up));
+    if (dy / len > thr) m.set(dn, full(dn));
+    if (dx / len < -thr) m.set(lf, full(lf));
+    if (dx / len > thr) m.set(rt, full(rt));
     return m;
+  }
+
+  // ---- sticks: the centre starts in the middle and is dragged along once the
+  // thumb goes past the rim. With a fixed centre, a thumb that had wandered off
+  // to the right kept reading "right" until it came all the way back.
+  let centre = null;
+  function drag(el, x, y, reach) {
+    if (!centre) {
+      const r = el.getBoundingClientRect();
+      centre = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    const dx = x - centre.x, dy = y - centre.y, len = Math.hypot(dx, dy), max = el.offsetWidth * reach;
+    if (len > max) { centre.x += dx * (1 - max / len); centre.y += dy * (1 - max / len); }
+    return centre;
   }
 
   // ---- analog stick: right 16, left 17, down 18, up 19
   let knob = $state({ x: 0, y: 0 });
   function stick(el, x, y) {
-    const r = el.getBoundingClientRect(), rad = r.width / 2;
-    let dx = (x - (r.left + rad)) / rad, dy = (y - (r.top + rad)) / rad;
+    const rad = el.offsetWidth / 2, c = drag(el, x, y, 0.5);
+    let dx = (x - c.x) / rad, dy = (y - c.y) / rad;
     const len = Math.hypot(dx, dy);
     if (len > 1) { dx /= len; dy /= len; }
     knob = { x: dx, y: dy };
@@ -101,12 +124,22 @@
     };
   }
   const active = new Set();   // pointers currently down on an area
+  // A stick follows one finger at a time, the newest. Two fingers (or one whose
+  // lift never arrived) would otherwise add up and hold a direction.
+  let stickBy = null;
   function move(kind, slots, e) {
     if (e.type === "pointerdown") active.add(e.pointerId);
     if (!active.has(e.pointerId)) return;
     const el = e.currentTarget;
+    if ((kind === "joy" || kind === "stick") && stickBy !== e.pointerId) {
+      if (stickBy !== null && e.type !== "pointerdown") return;
+      if (stickBy !== null) setHeld(stickBy, new Map());
+      stickBy = e.pointerId;
+      centre = null;
+    }
     let m;
     if (kind === "dpad") m = dirs(el, e.clientX, e.clientY, slots);
+    else if (kind === "joy") m = dirs(el, e.clientX, e.clientY, slots, 0.3, 0.08, drag(el, e.clientX, e.clientY, 0.42));
     else if (kind === "stick") m = stick(el, e.clientX, e.clientY);
     else if (kind === "face") m = face(el, e.clientX, e.clientY);
     else m = new Map([[slots, full(slots)]]);
@@ -115,13 +148,24 @@
   function end(kind, e) {
     if (!active.has(e.pointerId)) return;
     active.delete(e.pointerId);
-    if (kind === "stick") knob = { x: 0, y: 0 };
+    if (stickBy === e.pointerId) { stickBy = null; centre = null; knob = { x: 0, y: 0 }; }
     setHeld(e.pointerId, new Map());
   }
 
-  // let go of everything when the pad goes away (menu opened, pad hidden)
-  onDestroy(() => { for (const id of [...held.keys()]) setHeld(id, new Map()); });
+  // let go of everything when the pad goes away (menu opened, pad hidden), and
+  // whenever no finger is left on the glass or the page loses the screen: phones
+  // don't always report a lift (notification shade, gestures, app switching)
+  function releaseAll() {
+    for (const id of [...held.keys()]) setHeld(id, new Map());
+    active.clear();
+    stickBy = null; centre = null; knob = { x: 0, y: 0 };
+  }
+  onDestroy(releaseAll);
+  const lifted = (e) => { if (!e.touches.length) releaseAll(); };
 </script>
+
+<svelte:window ontouchend={lifted} ontouchcancel={lifted} onblur={releaseAll} onpagehide={releaseAll} />
+<svelte:document onvisibilitychange={() => document.hidden && releaseAll()} />
 
 <div class="tp" class:portrait style:--top={`${top}px`} aria-hidden="true">
   <div class="bar">
@@ -144,7 +188,12 @@
         <span class="arm l" class:on={down[6]}></span><span class="arm r" class:on={down[7]}></span><span class="hub"></span>
       </div>
     {/if}
-    {#if usesStick}
+    {#if usesJoy}
+      <div class="joy" {...area("joy", [4, 5, 6, 7])}>
+        {#each [0, 45, 90, 135, 180, 225, 270, 315] as a}<span class="gw" style:transform={`rotate(${a}deg)`}><span class="gate"></span></span>{/each}
+        <div class="shaft" style:transform={`translate(${lever.x * 30}%, ${lever.y * 30}%)`}><div class="ball"></div></div>
+      </div>
+    {:else if usesStick}
       <div class="stick" class:compact={usesDpad} {...area("stick")}>
         <div class="knob" style:transform={`translate(${knob.x * 34}%, ${knob.y * 34}%)`}></div>
       </div>
@@ -241,6 +290,14 @@
   /* analog stick */
   .stick { position: relative; width: calc(var(--u) * 2.4); height: calc(var(--u) * 2.4); border-radius: 50%; display: grid; place-items: center; }
   .stick.compact { width: calc(var(--u) * 1.9); height: calc(var(--u) * 1.9); }
+  .joy { position: relative; width: calc(var(--u) * 2.4); height: calc(var(--u) * 2.4); border-radius: 50%; display: grid; place-items: center;
+         pointer-events: auto; touch-action: none; background: radial-gradient(circle, rgba(0, 0, 0, 0.35) 0 34%, rgba(255, 255, 255, 0.10) 35% 100%);
+         border: 1.5px solid rgba(255, 255, 255, 0.35); }
+  .gw { position: absolute; inset: 0; pointer-events: none; }
+  .gate { position: absolute; top: 7%; left: 46.5%; width: 7%; height: 7%; border-radius: 50%; background: rgba(255, 255, 255, 0.45); }
+  .shaft { grid-area: 1 / 1; width: 48%; height: 48%; display: grid; place-items: center; transition: transform 40ms linear; }
+  .ball { width: 100%; height: 100%; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ff8a9a, #e0294b 55%, #8c1028);
+          box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45); }
   .knob { width: 46%; height: 46%; border-radius: 50%; background: rgba(255, 255, 255, 0.38); border: 1.5px solid rgba(255, 255, 255, 0.55); }
 
   /* face buttons; each shape places its buttons in a grid */

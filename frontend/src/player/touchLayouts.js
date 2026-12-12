@@ -4,7 +4,8 @@
 // lib/prefs.js, which uses the same slots for remapping).
 //
 // A layout:
-//   pad:     "dpad" (default), "stick" (analog only), or "stick+dpad"
+//   pad:     "dpad" (default), "stick" (analog only), "stick+dpad", or "joy8"
+//            (an arcade stick: digital 8-way with roomy diagonals, drawn as a ball-top lever)
 //   face:    the main buttons, as [slot, label], in the shape given by `shape`:
 //              "one"     a single button
 //              "pair"    two, set diagonally like a NES / Game Boy pad (first = lower left)
@@ -56,14 +57,18 @@ export const TOUCH_LAYOUTS = {
   a5200: { face: [[B, "1"], [A, "2"]], shape: "pair", center: [[START, "Start"]] },
   a7800: { face: [[B, "1"], [A, "2"]], shape: "pair", center: [[SEL, "Select"], [START, "Pause"]] },
   coleco: { face: [[A, "L"], [B, "R"]], shape: "pair" },
-  arcade: { face: [[X, "4"], [Y, "3"], [A, "2"], [B, "1"]], shape: "diamond", left: [[L, "5"]], right: [[R, "6"]], center: [[SEL, "Coin"], [START, "Start"]] },
+  arcade: { pad: "joy8", face: [[X, "4"], [Y, "3"], [A, "2"], [B, "1"]], shape: "diamond", left: [[L, "5"]], right: [[R, "6"]], center: [[SEL, "Coin"], [START, "Start"]] },
   c64: JOYSTICK, vic20: JOYSTICK, plus4: JOYSTICK,
   amiga: { face: [[B, "Fire"], [A, "2"]], shape: "pair" },
   dos: { face: [[X, "3"], [Y, "4"], [A, "2"], [B, "1"]], shape: "diamond", left: [[L, "L"]], right: [[R, "R"]], center: [[SEL, "Select"], [START, "Start"]] },
 };
 
-/** The layout for a system; `variant` = true picks its alternative (Genesis 6-button). */
-export function touchLayout(systemId, variant = false) {
-  const t = TOUCH_LAYOUTS[systemId] || SNES;
-  return variant && t.alt ? { ...t, ...t.alt } : t;
+/** The layout for a system; `variant` = true picks its alternative (Genesis
+ *  6-button). Fighting games get the arcade stick instead of the d-pad on every
+ *  console (N64 keeps its analog stick, which its games read). */
+export function touchLayout(systemId, variant = false, fighting = false) {
+  let t = TOUCH_LAYOUTS[systemId] || SNES;
+  if (variant && t.alt) t = { ...t, ...t.alt };
+  if (t.pad !== "stick" && fighting) t = { ...t, pad: "joy8" };
+  return t;
 }

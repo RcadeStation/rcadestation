@@ -5,7 +5,7 @@
 <p align="center"><b>Your own retro game library, in the browser, with friends.</b><br>
 Self-hosted. Point it at your own game folders (local or on a network share) and play from any browser, with a controller, alone or online with lag-free rollback netplay.</p>
 
-<p align="center"><i>Public beta (0.3.0-beta). Feedback and bug reports welcome.</i><br>
+<p align="center"><i>Public beta (0.3.1-beta). Feedback and bug reports welcome.</i><br>
 <a href="https://discord.gg/5yS9CZftSW"><b>Join the RcadeStation Discord</b></a> for help, news and people to play with.</p>
 
 <p align="center"><img src="docs/screenshots/home.webp" width="900" alt="The home page: a daily pick with why it was chosen, live rooms and discovery shelves"></p>
@@ -109,6 +109,16 @@ When a new version is released, admins see **Update available** in the app with 
 
 One-click install needs the small `rcadestation-updater` helper from the compose file above. It has access to Docker, so it publishes no ports, only answers RcadeStation (with a secret kept in the data folder) and can only update the RcadeStation container; if the new version doesn't start, it restores the old one. Prefer to do it yourself? Leave the helper out and run `docker compose pull && docker compose up -d`.
 
+### Release schedule
+
+Updates come out **once a week, on Saturdays**, as one bigger release instead of lots of small ones. Each week the bug reports and ideas from the Discord's **#bug-reports** and **#feature-ideas** channels and from GitHub Issues are reviewed and tested, then either included in that week's release or not. Every release is checked by a person before it goes out, so now and then one slips a day or a week. Urgent fixes (lost saves, security) don't wait for Saturday.
+
+Version numbers: the weekly releases count up the last number (0.3.1, 0.3.2…). A big new feature bumps the middle one (0.4.0).
+
+### Nightly boot tests (optional)
+
+The compose file also has an optional `rcadestation-boottest` service: headless Chromium (about 1 GB) that boots one game per system every night and shows the results, with a picture from each game, in Settings → Boot tests. Start it with `docker compose --profile boottest up -d`. It publishes no ports and only reads the data folder (for its shared secret). In the browser it plays as a read-only visitor that can't change anything, so tests never touch saves or play statistics.
+
 The update check is the only request RcadeStation makes on its own (to `api.github.com`, every few hours); you can turn it off in Settings → Site.
 
 ### Build from source
@@ -162,12 +172,14 @@ Every card also links to HowLongToBeat's search for the game. Without either key
 
 ## Handheld console borders
 
-Game Boy, Game Boy Color, Game Boy Advance, Game Gear, Neo Geo Pocket Color, WonderSwan / Color, Lynx, Virtual Boy and PSP games can play inside a picture of the console, at a whole-number scale that keeps LCD shaders sharp. The pictures carry the console makers' logos, so **RcadeStation doesn't include them**: put the ones you want in `data/media/overlays/handheld/` and they're used automatically (turn them off per system in the in-game Display menu).
+Game Boy, Game Boy Color, Game Boy Advance, Game Gear, Neo Geo Pocket Color, WonderSwan / Color, Lynx, Virtual Boy and PSP games can play inside a picture of the console, at a whole-number scale that keeps LCD shaders sharp. The pictures carry the console makers' logos, so **RcadeStation doesn't include them**. Instead, **Settings → Systems → Download console borders** fetches them onto your server from libretro's GitHub (the same pictures RetroArch uses, pinned and checksum-checked). They're on by default once they're there; players can turn them off per system in the in-game Display menu (or F3). You can also put the files in `data/media/overlays/handheld/` yourself:
 
 | File | Where it comes from |
 |---|---|
 | `dmg-border-square-4x.png`, `color-border-square-4x.png`, `gba-border-square-4x.png`, `gg-border-square-4x.png`, `ngpc-border-square-4x.png` | libretro [slang-shaders](https://github.com/libretro/slang-shaders), `handheld/console-border/resources/` |
 | `Bandai-WonderSwan-{Horizontal,Vertical}-Bezel-16x9-2560x1440.webp`, `Bandai-WonderSwan-Color-{Horizontal,Vertical}-Bezel-16x9-2560x1440.webp`, `Atari-Lynx-Horizontal-Bezel-16x9-2560x1440.webp`, `Nintendo-Virtual-Boy-Bezel-16x9-2560x1440.webp` | libretro [overlay-borders](https://github.com/libretro/overlay-borders), Nosh01 1440 Plain set, converted to WebP under these names |
+| `psp border.png` | libretro slang-shaders, as above |
+| `dsi-border.webp` (DS) | not on libretro's GitHub: add your own DS border (a 2240x2320 picture with the screens' hole) if you have one |
 | `psp-border-clean.webp` | slang-shaders' PSP console border (same folder as above), converted to WebP under this name |
 
 Without a picture, the game simply plays full size.
@@ -220,6 +232,7 @@ backend/app/
   lobby.py        live connection: presence, lobbies, chat, watch
   cores.py        which systems have RcadeStation-patched (rollback) cores
   arcade_meta.py  arcade genre / series / Arcade Legends from FBNeo's driver list
+  boottest.py     nightly boot tests: schedule, test games, results (runner: tools/boottest)
 cores/            patches + build scripts for the rollback-ready cores
 frontend/src/
   App.svelte      shell + routing

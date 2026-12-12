@@ -35,8 +35,60 @@ export function startGamepadNav({ isSuspended, onConnectedCount, onPadStyle } = 
   window.addEventListener("keydown", (e) => {
     if (e.key.startsWith("Arrow") || e.key === "Tab") document.body.classList.add("pad-mode");
   });
+  // remember the last page control used (not ones in dialogs), see keepPlace()
+  document.addEventListener("focusin", (e) => { if (!e.target.closest?.("[data-nav-scope], iframe")) lastEl = e.target; });
   countPads();
   loop();
+}
+
+// ------------------------------------------------------------ keeping your place
+// Closing a dialog or a game removes whatever had focus, and reloading a list
+// can drop it too. Without this the next D-pad press would start over at the
+// first control on the page (Home in the top bar).
+let lastEl = null;
+let placeTimer = 0;
+
+function usable(el, root = document.body) {
+  return !!el && el.isConnected && el !== document.body && root.contains(el) && visible(el);
+}
+
+/** Where to go back to: the control last used, or the card of game `id` when
+ *  that control is gone or belongs to another game. */
+function placeFor(id) {
+  const ok = usable(lastEl);
+  const its = ok ? lastEl.closest("[data-game-id]")?.dataset.gameId : null;
+  if (ok && (!id || !its || Number(its) === id)) return lastEl;
+  const card = id ? Array.from(document.querySelectorAll(`main [data-game-id="${id}"]`)).find(visible) : null;
+  return card || (ok ? lastEl : null);
+}
+
+/** Put focus back on the page for the next `ms`, as often as it gets lost
+ *  (the lists reload and reorder after a game). Stops as soon as the player
+ *  moves on to something else. */
+export function keepPlace(id = null, ms = 2500) {
+  clearInterval(placeTimer);
+  const until = performance.now() + ms;
+  let placed = null, size = "";
+  const tick = () => {
+    const cur = document.activeElement;
+    const lost = !cur || cur === document.body || cur.tagName === "IFRAME";
+    if (performance.now() > until || (placed && !lost && cur !== placed)) return clearInterval(placeTimer);
+    if (suspended() || document.querySelector("[data-nav-scope]")) return;
+    if (lost) {
+      const el = placeFor(id);
+      if (el) { el.focus({ preventScroll: true }); placed = el; }
+      else if (until - performance.now() < ms - 600) autoFocus(document.querySelector("main"));   // nothing to go back to
+    }
+    // leaving full screen changes the layout: bring it back if it's mostly
+    // hidden, but otherwise leave the scrolling alone (the player may be using the wheel)
+    const now = `${innerWidth}x${innerHeight}`;
+    if (placed && document.activeElement === placed && now !== size) {
+      size = now;
+      const r = placed.getBoundingClientRect(), mid = r.top + r.height / 2;
+      if (mid < 0 || mid > innerHeight) placed.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
+  placeTimer = setInterval(tick, 80);
 }
 
 function countPads() {
@@ -213,7 +265,7 @@ function press(key, repeat = false) {
       if (el && el !== document.body) {
         if (el.tagName === "SELECT") openPicker(el);
         else el.click();
-      } else focusFirst();
+      } else resume(scope());
       return;
     }
     case "b": return fire("rcade:back");
@@ -265,6 +317,12 @@ export function focusFirst(root = scope()) {
   if (el) focusEl(el);
 }
 
+/** Nothing is focused: carry on from the last control used, else the first one. */
+function resume(root) {
+  if (usable(lastEl, root)) focusEl(lastEl);
+  else focusFirst(root);
+}
+
 function focusEl(el) {
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -279,7 +337,7 @@ function zoneOf(el) {
 function move(dir, repeat = false) {
   const root = scope();
   const cur = document.activeElement;
-  if (!cur || cur === document.body || !root.contains(cur)) return focusFirst(root);
+  if (!cur || cur === document.body || !root.contains(cur)) return resume(root);
 
   // Inputs/selects: left/right edit in place
   if (cur.tagName === "SELECT" && (dir === "left" || dir === "right")) return cycleSelect(cur, dir === "left" ? -1 : 1);

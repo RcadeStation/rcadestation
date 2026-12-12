@@ -2,8 +2,8 @@
   import { onMount, onDestroy } from "svelte";
   import { api, media, fmtAgo } from "../lib/api.js";
   import { SYSTEM_CORE_DEFAULTS, SHELLS, resolveVideo } from "../lib/prefs.js";
-  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, FF_KEYS, FF_SPEEDS, KEYBOARD } from "../lib/prefs.js";
-  import { STYLES, ffKeyName } from "../lib/padstyle.js";
+  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, REWIND_SYSTEMS, hotkeyHeld, labelsOf, KEYBOARD } from "../lib/prefs.js";
+  import { STYLES, ffKeyName, labelButton } from "../lib/padstyle.js";
   import RemapGrid from "../components/RemapGrid.svelte";
   import PadButton from "../components/PadButton.svelte";
   import AchievementPopups from "./AchievementPopups.svelte";
@@ -22,6 +22,7 @@
   import Icon from "../components/Icon.svelte";
   import ControllerGuide from "../components/ControllerGuide.svelte";
   import TouchPad from "./TouchPad.svelte";
+  import { isFighting } from "../lib/genres.js";
   import { TOUCH_LAYOUTS } from "./touchLayouts.js";
   import { deviceHeaders } from "../lib/device.js";
 
@@ -82,6 +83,16 @@
   let emu = null;
   let started = $state(false);
   let error = $state("");
+  // nightly boot test (tools/boottest): the test browser reads how the start went from window.__rcadeBoot
+  const bootTest = qs.get("boottest") === "1";
+  const bootT0 = performance.now();
+  if (bootTest) window.__rcadeBoot = { state: "loading", error: "", startMs: null };
+  $effect(() => {
+    const b = bootTest && window.__rcadeBoot;
+    if (!b) return;
+    if (error) { b.state = "error"; b.error = error; }
+    else if (started && b.state === "loading") { b.state = "started"; b.startMs = Math.round(performance.now() - bootT0); }
+  });
   let status = $state("Getting things ready…");
   // loading progress: EmulatorJS writes each step ("Download Game Data 45%",
   // "Decompress Game Data 80%"...) into its status line. We read that and turn it
@@ -174,6 +185,8 @@
   let coreOpts = $state([]);
   let coreVals = $state({});
   let ff = $state(false);
+  let rewinding = false;
+  let rewindOn = $state(false);   // rewind history kept by this run (chosen at boot: RetroArch can't switch it on later)
   let padStyle = $state((() => { try { return localStorage.getItem("rcade.pad") || "xbox"; } catch { return "xbox"; } })());
   let remapPlayer = $state(0);
   let popups;
@@ -245,7 +258,8 @@
       // copy so a shared computer never mixes saves between accounts.
       await clearLocalSaves();
 
-      cfg = await api.get(`/api/games/${gameId}/play`);
+      // boot test of a core update: "cores=installed" asks for the installed core, to compare speed with the new build
+      cfg = await api.get(`/api/games/${gameId}/play${bootTest && qs.get("cores") === "installed" ? "?installed=1" : ""}`);
       prefs = mergePrefs(cfg.prefs);
       document.documentElement.dataset.theme = prefs.ui.theme;
       document.title = `${cfg.game.title} · RcadeStation`;
@@ -281,6 +295,9 @@
       if (watchMode) video.shader = watchShader;   // spectators see the game through a CRT shader
       cfg.prefs_video = video;
       const options = { ...(SYSTEM_CORE_DEFAULTS[cfg.system.id] || {}), ...allowedOptions(sysPrefs.coreOptions) };
+      // rewind keeps a state every few frames: only when a button is picked, on light systems, playing alone
+      rewindOn = rewindAllowed() && (prefs.input.rwKey || "none") !== "none";
+      if (rewindOn) options.rewindEnabled = "enabled";
 
       pacing = pacingFor(await measureRefresh());
       hookDownloads();
@@ -292,7 +309,7 @@
         pacing,
         cfg, element: "#game", controls: buildControls(prefs.input, sysPrefs.controls), options,
         volume: prefs.audio.volume, color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4d6bff",
-        threads, saveBytes, saveName, netplay: syncMode,
+        threads, saveBytes, saveName, netplay: syncMode || (bootTest && cfg.rollback),   // boot test: rollback games are checked as netplay runs them
         hooks: {
           start: onStart,
           exit: () => { if (!started && !exiting) error = "The emulator couldn't start this game (unsupported file, or a BIOS is missing)."; },
@@ -322,8 +339,9 @@
       if (e.origin === location.origin && e.data?.type === "rcade:set-volume" && prefs) setVolume(Math.max(0, Math.min(1, Number(e.data.volume) || 0)));
     });
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("resize", () => { vw = innerWidth; vh = innerHeight; layout(); });
-    window.addEventListener("rcade:back", () => menu && (panel === "main" ? closeMenu() : (panel = "main")));
+    window.addEventListener("rcade:back", () => menu && (panel === "main" ? closeMenu() : goBack()));
     window.addEventListener("pagehide", flushPlaytime);
     window.addEventListener("touchstart", () => { if (!touchDevice) { touchDevice = true; } }, { passive: true, once: true });
     document.addEventListener("visibilitychange", () => {
@@ -405,6 +423,7 @@
       saveName = want;
     } catch (e) { console.warn(e); }
     applyFFSpeed();
+    applyRewindSpeed();
     coreOpts = parseCoreOptions(gm.getCoreOptions()).filter((o) => !BLOCKED_OPTION.test(o.key));
     coreVals = Object.fromEntries(coreOpts.map((o) => [o.key, (sysPrefs.coreOptions || {})[o.key] ?? (SYSTEM_CORE_DEFAULTS[cfg.system.id] || {})[o.key] ?? o.def]));
     try { discs = { count: gm.getDiskCount(), current: gm.getCurrentDisk() }; } catch {}
@@ -417,7 +436,11 @@
     // message for a file it can't mount, so it skips this check.
     const checkLoaded = () => {
       try {
-        if (!NO_LOAD_CHECK.has(cfg.system.id) && gm.supportsStates() && !String(gm.functions.saveStateInfo()).endsWith("|1")) {
+        const info = String(gm.functions.saveStateInfo());
+        // cores that can't take save states (Jaguar, Plus/4) report a zero size:
+        // their game is loaded if frames are coming (found by the nightly boot test)
+        if (/^Size is zero/.test(info) && gm.getFrameNum() > 30) return;
+        if (!NO_LOAD_CHECK.has(cfg.system.id) && gm.supportsStates() && !info.endsWith("|1")) {
           if (performance.now() < loadDeadline) return setTimeout(checkLoaded, 1500);
           pauseEmu(true);
           started = false;
@@ -558,7 +581,8 @@
     if (!emu?.gameManager || !started) { box = { w: vw, h: vh }; return; }
     const S0 = SHELLS[cfg?.system?.id];
     const S = portrait && S0?.portrait ? S0.portrait : S0;
-    const useShell = S && curVideo.border && !watchMode && !touchPortrait && !shellMissing.includes(S.src);
+    const src = shellSrc(S);
+    const useShell = src && curVideo.border && !watchMode && !touchPortrait;
     syncScreenGap(useShell ? S : null);
     if (useShell) { layoutShell(S); return; }
     const v = { ...prefs.video, ...pick(sysPrefs, ["aspect", "integer"]) };
@@ -633,6 +657,12 @@
 
   /** Handheld with its console shell: fit the shell's framing to the window
    *  and put the game exactly in the shell's screen hole. */
+  /** The shell picture this server has: its src, else its alt; null when neither. */
+  function shellSrc(S) {
+    if (!S) return null;
+    return [S.src, S.alt].find((u) => u && !shellMissing.includes(u)) || null;
+  }
+
   function layoutShell(S) {
     // game rows on screen: a game turned upright (WonderSwan) shows its width as rows
     // (DS: two 192-line screens and the gap we just asked for, which the core shows a frame later)
@@ -644,7 +674,7 @@
     const x0 = vw / 2 - (R.x + R.w / 2) * k, y0 = vh / 2 - (R.y + R.h / 2) * k;
     const r = (v) => Math.round(v);
     box = { w: r(S.screen.w * k), h: r(S.screen.h * k), x: r(x0 + S.screen.x * k), y: r(y0 + S.screen.y * k) };
-    shell = { src: S.src, x: r(x0), y: r(y0), w: r(S.w * k), h: r(S.h * k), lcd: S.lcd[curVideo.shader] || S.lcd["*"],
+    shell = { src: shellSrc(S), x: r(x0), y: r(y0), w: r(S.w * k), h: r(S.h * k), lcd: S.lcd[curVideo.shader] || S.lcd["*"],
       hole: { x: r(x0 + S.hole.x * k), y: r(y0 + S.hole.y * k), w: r(S.hole.w * k), h: r(S.hole.h * k) } };
   }
 
@@ -671,39 +701,55 @@
     if (guideRelease && !east) guideRelease = false;
     if (menu && panel === "guide") {
       guideHold = east ? Math.min(1, guideHold + 16 / 900) : 0;
-      if (guideHold >= 1) { guideHold = 0; guideRelease = true; panel = "main"; setTimeout(() => focusFirst(document.querySelector(".menu")), 30); }
+      if (guideHold >= 1) { guideHold = 0; guideRelease = true; goBack(); }
     } else if (guideHold) guideHold = 0;
 
-    // fast-forward hotkey
-    const key = prefs?.input.ffKey || "none";
-    let ffHit = false;
-    if (key !== "none" && started && !menu) {
-      for (const p of pads) {
-        const b = (i) => p.buttons[i]?.pressed;
-        if ((key === "select+rb" && b(8) && b(5)) || (key === "select+rt" && b(8) && b(7)) ||
-            (key === "r3" && b(11)) || (key === "l3" && b(10)) || (key === "rt" && b(7))) ffHit = true;
-      }
-    }
+    // fast-forward and rewind hotkeys (only while playing)
+    const live = started && !menu;
+    const ffHit = live && hotkeyHeld(prefs?.input.ffKey, pads);
     if (prefs?.input.ffMode === "hold") {
       if (ffHit !== ffHeld) setFF(ffHit, true);
     } else if (ffHit && !ffHeld) {
       setFF(!ff);
     }
     ffHeld = ffHit;
+    const rwHit = live && hotkeyHeld(prefs?.input.rwKey, pads);
+    if (rwHit !== rwPadHeld) { rwPadHeld = rwHit; setRewind(rwHit || rwKeyHeld); }
   }
   let ffHeld = false;
+  let rwPadHeld = false, rwKeyHeld = false, spaceHeld = false;
 
   function onKey(e) {
     // game keys pressed while playing (or testing in the guide): show the keyboard
     if ((!menu || panel === "guide") && GAME_KEYS.has(KEYNAMES[e.key] || e.key.toLowerCase())) lastInput = "keyboard";
     if (e.key === "F2") { e.preventDefault(); toggleStats(); return; }
     if (e.key === "F3" && hasShell) { e.preventDefault(); toggleBorder(); return; }
+    // RetroArch's keys: Space fast forward (toggle or hold, as set), Backspace rewind (hold)
+    if (!menu && started && (e.key === " " || e.key === "Backspace") && !e.target?.closest?.("input, textarea, select")) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (e.key === " ") {
+        spaceHeld = true;
+        if (syncMode || watchMode) return;
+        if (prefs.input.ffMode === "hold") setFF(true, true); else toggleFF();
+      } else { rwKeyHeld = true; setRewind(true); }
+      return;
+    }
     if (e.key === "Escape" || e.key === "F1") {
       e.preventDefault();
       e.stopPropagation();
-      if (menu && panel !== "main") panel = "main";
+      if (menu && panel !== "main") goBack();
       else toggleMenu();
     }
+  }
+  function onKeyUp(e) {
+    if (e.key === " " && spaceHeld) { spaceHeld = false; if (prefs.input.ffMode === "hold" && ff) setFF(false, true); }
+    if (e.key === "Backspace" && rwKeyHeld) { rwKeyHeld = false; setRewind(rwPadHeld); }
+  }
+  /** One step back: the full controller guide returns to Controls, everything else to the main menu. */
+  function goBack() {
+    panel = panel === "guide" ? "controls" : "main";
+    setTimeout(() => focusFirst(document.querySelector(".menu")), 30);
   }
 
   function pauseEmu(on) {
@@ -874,7 +920,7 @@
   /** The first time someone plays a system, show its controller guide for a few seconds. */
   function maybeFirstGuide() {
     const sid = cfg.system.id;
-    if (watchMode || showTouch || prefs.ui.seenGuides?.[sid]) return;
+    if (bootTest || watchMode || showTouch || prefs.ui.seenGuides?.[sid]) return;
     prefs.ui.seenGuides = { ...(prefs.ui.seenGuides || {}), [sid]: 1 };
     api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
     setTimeout(() => {
@@ -970,6 +1016,7 @@
   function setVideo(key, val) {
     // watching: a shader picked here is for this session only, not your own games
     if (watchMode && key === "shader") { watchShader = val; emu.enableShader(val); layout(); return; }
+    if (key === "border" && touchDevice) key = "borderTouch";
     sysPrefs[key] = val;
     saveSysPrefs();
     if (key === "shader") emu.enableShader(val);
@@ -1016,7 +1063,40 @@
     else emu.gameManager.toggleFastForward(on ? 1 : 0);
     if (!quiet) flash(on ? "⏩ Fast forward on" : "Fast forward off");
   }
-  function toggleFF() { setFF(!ff); }
+  function toggleFF() { if (!syncMode && !watchMode) setFF(!ff); }
+  /** Rewind can run here at all: a light system, playing alone (a sync game or a
+   *  spectator's copy would fall out of step). */
+  function rewindAllowed() {
+    return REWIND_SYSTEMS.has(cfg?.system?.id) && !syncMode && !watchMode;
+  }
+  function setRewind(on) {
+    if (on === rewinding) return;
+    if (on && !rewindOn) {
+      if ((prefs.input.rwKey || "none") !== "none" && rewindAllowed()) flash("Rewind starts working the next time you start a game");
+      else if (!rewindAllowed()) flash(`Rewind isn't available for ${cfg.system.short}${syncMode ? " in multiplayer" : ""}`);
+      return;
+    }
+    if (on && syncConn) { flash("Rewind is paused while someone is watching"); return; }
+    rewinding = on;
+    try { emu.gameManager.functions.toggleRewind(on ? 1 : 0); } catch (e) { console.warn("[rewind]", e); }
+  }
+  function applyRewindSpeed() {
+    if (!rewindOn) return;
+    try { emu.gameManager.setRewindGranularity(parseInt(prefs.input.rwSpeed || "2", 10)); } catch {}
+  }
+  /** A single button picked as a hotkey that this system's player 1 also uses. */
+  function hotkeyClash(id) {
+    if (!id || id.includes("+")) return "";
+    const map = playerMapping(prefs.input, sysPrefs.controls, 0);
+    const hit = buttonsFor(cfg.system.id).find((b) => labelsOf(map[b.i]).some((l) => labelButton(l) === id));
+    return hit ? hit.name : "";
+  }
+  function armReset() {
+    if (resetArmed) { clearTimeout(resetArmT); resetArmed = false; reset(); return; }
+    resetArmed = true;
+    clearTimeout(resetArmT);
+    resetArmT = setTimeout(() => (resetArmed = false), 3000);
+  }
   function applyFFSpeed() {
     const v = prefs.input.ffSpeed || "3";
     try { emu.gameManager.setFastForwardRatio(v === "unlimited" ? 0 : parseFloat(v)); } catch {}
@@ -1024,6 +1104,8 @@
   function setInputPref(key, val) {
     prefs.input[key] = val;
     if (key === "ffSpeed") { applyFFSpeed(); if (ff && syncConn?.solo) syncConn.setSpeed(ffRatio()); }
+    if (key === "rwSpeed") applyRewindSpeed();
+    if (key === "rwKey" && val !== "none" && !rewindOn && rewindAllowed()) flash("Rewind starts working the next time you start a game");
     api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
   }
 
@@ -1081,8 +1163,11 @@
 
   let highlights = $derived(coreOpts.filter((o) => HIGHLIGHTS[o.key]));
   let others = $derived(coreOpts.filter((o) => !HIGHLIGHTS[o.key]));
-  let hasShell = $derived(!!SHELLS[cfg?.system?.id] && !watchMode && !shellMissing.includes(SHELLS[cfg?.system?.id]?.src));
-  let curVideo = $derived(prefs ? { ...resolveVideo(prefs.video, cfg?.system?.id, sysPrefs, ["shader", "aspect", "smooth", "integer", "border"]), ...(watchMode ? { shader: watchShader } : {}) } : {});
+  let hasShell = $derived(!!shellSrc(SHELLS[cfg?.system?.id]) && !watchMode);
+  // phones and tablets: no console border unless asked for there (too cramped), the LCD shader stays.
+  // Their choice is kept apart (borderTouch), since prefs follow the account to the PC too.
+  let curVideo = $derived(prefs ? { ...resolveVideo(prefs.video, cfg?.system?.id, sysPrefs, ["shader", "aspect", "smooth", "integer", "border"]),
+    ...(touchDevice ? { border: !!sysPrefs.borderTouch } : {}), ...(watchMode ? { shader: watchShader } : {}) } : {});
 </script>
 
 <svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />
@@ -1128,7 +1213,7 @@
   {/if}
 
   {#if showTouch && !menu}
-    <TouchPad systemId={touchLayoutId} variant={!!sysPrefs.touchAlt} portrait={touchPortrait} top={touchPortrait ? (box.y || 0) + box.h : 0} send={touchSend} onmenu={openMenu}
+    <TouchPad systemId={touchLayoutId} fighting={isFighting(cfg?.game)} variant={!!sysPrefs.touchAlt} portrait={touchPortrait} top={touchPortrait ? (box.y || 0) + box.h : 0} send={touchSend} onmenu={openMenu}
       onreset={TOUCH_LAYOUTS[touchLayoutId]?.reset && !syncMode ? touchReset : null} />
   {/if}
 
@@ -1139,14 +1224,13 @@
           <div class="sys display">{cfg.system.short}</div>
           <div class="title">Controller guide</div>
         </div>
-        <button class="btn" onclick={() => (panel = "main")}><Icon name="back" /> Back</button>
+        <button class="btn" onclick={goBack}><Icon name="back" /> Controls</button>
       </header>
       <ControllerGuide systemName={cfg.system.short} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
       <div class="hold muted">
         {#if padCount > 0}
-          <span class="ring" style:--p={guideHold}><PadButton btn="east" style={padStyle} /></span> Hold to go back
-        {:else}Esc to go back{/if}
-        · Change buttons under <button class="link" onclick={() => (panel = "controls")}>Remap controls</button>
+          <span class="ring" style:--p={guideHold}><PadButton btn="east" style={padStyle} /></span> Hold to go back to Controls
+        {:else}Esc to go back to Controls{/if}
       </div>
     </div>
   {:else if menu}
@@ -1172,21 +1256,21 @@
               <button onclick={() => relayPass("pass")}><Icon name="users" /> {relayManual ? "Hand off the controller" : "Pass the controller"}
                 <span class="v">{relay?.next_rule === "grab" ? "to whoever wants it" : relay?.next ? `to ${relay.next}` : "end my turn"}{relayLeft !== null && !relayManual ? ` · ${fmtClock(relayLeft)} left` : ""}</span></button>
             {/if}
+            <div class="sep"></div>
             {#if !syncMode && !watchMode && !relayMode}
               <button onclick={() => (panel = "save")}><Icon name="save" /> Save state</button>
               <button onclick={() => (panel = "load")} disabled={!states.length}><Icon name="folder" /> Load state</button>
             {/if}
-            <button onclick={() => (panel = "display")}><Icon name="monitor" /> Display & shaders</button>
-            {#if hasShell}<button onclick={toggleBorder}><Icon name="monitor" /> Console border <span class="v">{curVideo.border ? "On" : "Off"} · F3</span></button>{/if}
-            {#if coreOpts.length && !watchMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
             {#if discs.count > 1 && !watchMode}<button onclick={() => (panel = "disc")}><Icon name="disc" /> Swap disc <span class="v">Disc {discs.current + 1} of {discs.count}</span></button>{/if}
-            {#if !syncMode && !watchMode}<button onclick={() => (panel = "ff")}><Icon name="bolt" /> Fast forward <span class="v">{ff ? "On" : "Off"}</span></button>{/if}
-            {#if !watchMode}<button onclick={() => { firstGuide = false; panel = "guide"; }}><Icon name="pad" /> Controller guide <span class="v">see and test your buttons</span></button>{/if}
-            {#if !watchMode}<button onclick={() => (panel = "controls")}><Icon name="settings" /> Remap controls for {cfg.system.short}</button>{/if}
-            <div class="vol"><Icon name="volume" /> <input type="range" min="0" max="1" step="0.05" value={prefs.audio.volume} oninput={(e) => setVolume(Number(e.currentTarget.value))} aria-label="Volume" /></div>
-            <button onclick={() => post("rcade:fullscreen")}><Icon name="monitor" /> Toggle fullscreen</button>
-            <button onclick={toggleStats}><Icon name="bolt" /> Performance stats <span class="v">{stats ? "On" : "Off"}</span></button>
-            {#if !syncMode && !watchMode && !relayMode}<button onclick={reset}><Icon name="restart" /> Reset game</button>{/if}
+            <div class="sep"></div>
+            <label class="vol"><Icon name="volume" /> <span>Volume</span>
+              <input type="range" min="0" max="1" step="0.05" value={prefs.audio.volume} oninput={(e) => setVolume(Number(e.currentTarget.value))} aria-label="Volume" />
+              <span class="v">{Math.round(prefs.audio.volume * 100)}%</span></label>
+            <button onclick={() => (panel = "display")}><Icon name="monitor" /> Display <span class="v">shaders, border, fullscreen</span></button>
+            {#if !watchMode}<button onclick={() => { firstGuide = false; panel = "controls"; }}><Icon name="pad" /> Controls <span class="v">buttons, fast forward{rewindAllowed() ? ", rewind" : ""}</span></button>{/if}
+            {#if coreOpts.length && !watchMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
+            <div class="sep"></div>
+            {#if !syncMode && !watchMode && !relayMode}<button class:armed={resetArmed} onclick={armReset}><Icon name="restart" /> {resetArmed ? "Press again to reset" : "Reset game"} {#if resetArmed}<span class="v">unsaved progress is lost</span>{/if}</button>{/if}
             <button class="exit" onclick={exitGame}><Icon name="exit" /> {watchMode ? "Stop watching" : relayMode ? (relayManual ? "Leave for now (still your turn)" : "Leave for now (the clock keeps running)") : inLobby && isLobbyHost ? "End game for everyone" : inLobby ? "Leave game" : "Exit game"}</button>
           </div>
           {#if inLobby || relayMode || (!watchMode && spectators.length)}<QuickChat onsend={() => flash("Sent")} />{/if}
@@ -1210,8 +1294,8 @@
           </div>
         {:else if panel === "display"}
           <div class="sub">
-            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Display & shaders</button>
-            <p class="muted small">Saved for every {cfg.system.short} game.</p>
+            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Display</button>
+            <p class="muted small">Shader, aspect, border and scaling are saved for every {cfg.system.short} game.</p>
             <div class="opts">
               <label class="o"><span>Shader</span>
                 <select class="input" value={curVideo.shader} onchange={(e) => setVideo("shader", e.currentTarget.value)}>
@@ -1222,7 +1306,7 @@
                   {#each ASPECTS as a}<option value={a.id}>{a.name}</option>{/each}
                 </select></label>
               {#if SHELLS[cfg.system.id]}
-                <label class="o"><span>Console border</span>
+                <label class="o"><span>Console border <span class="key">F3</span></span>
                   <select class="input" value={curVideo.border ? "1" : ""} onchange={(e) => setVideo("border", !!e.currentTarget.value)}>
                     <option value="1">On</option><option value="">Off</option>
                   </select></label>
@@ -1231,6 +1315,8 @@
                 <select class="input" value={curVideo.integer ? "1" : ""} onchange={(e) => setVideo("integer", !!e.currentTarget.value)}>
                   <option value="">Off</option><option value="1">On</option>
                 </select></label>
+              <button class="o" onclick={() => post("rcade:fullscreen")}><span>Fullscreen</span><span class="v">Toggle</span></button>
+              <button class="o" onclick={toggleStats}><span>Performance stats <span class="key">F2</span></span><span class="v">{stats ? "On" : "Off"}</span></button>
             </div>
           </div>
         {:else if panel === "core"}
@@ -1247,27 +1333,6 @@
               {/each}
             </div>
           </div>
-        {:else if panel === "ff"}
-          <div class="sub">
-            <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Fast forward</button>
-            <div class="opts">
-              <button class="o hl" data-autofocus onclick={toggleFF}><span>Fast forward</span><span class="v">{ff ? "On" : "Off"}</span></button>
-              <label class="o"><span>Speed</span>
-                <select class="input" value={prefs.input.ffSpeed} onchange={(e) => setInputPref("ffSpeed", e.currentTarget.value)}>
-                  {#each FF_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
-                </select></label>
-              <label class="o"><span>Button</span>
-                <select class="input" value={prefs.input.ffKey} onchange={(e) => setInputPref("ffKey", e.currentTarget.value)}>
-                  {#each FF_KEYS as k}<option value={k.id}>{ffKeyName(k.id, padStyle)}</option>{/each}
-                </select></label>
-              <label class="o"><span>Button mode</span>
-                <select class="input" value={prefs.input.ffMode} onchange={(e) => setInputPref("ffMode", e.currentTarget.value)}>
-                  <option value="toggle">Press to toggle</option>
-                  <option value="hold">Hold to speed up</option>
-                </select></label>
-            </div>
-            <p class="muted small">The button works in every game. Pick one this game doesn't use.</p>
-          </div>
         {:else if panel === "controls"}
           <div class="sub">
             <button class="back" onclick={() => (panel = "main")}><Icon name="back" /> Controls for {cfg.system.name}</button>
@@ -1276,22 +1341,66 @@
                 <button class="btn small" class:primary={remapPlayer === p} onclick={() => (remapPlayer = p)}>P{p + 1}</button>
               {/each}
               <span class="grow"></span>
+              <button class="btn small" onclick={() => (panel = "guide")}><Icon name="pad" /> Test buttons</button>
               <button class="btn small" onclick={resetRemap}>Reset</button>
             </div>
-            <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it; + adds a second one. Saved for every {cfg.system.short} game.</p>
-            {#if touchDevice}
-              <div class="row touch-opts">
-                <button class="btn small" class:primary={prefs.input.touchPad !== "off"} onclick={() => { prefs.input.touchPad = prefs.input.touchPad === "off" ? "auto" : "off"; api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {}); }}>
-                  On-screen controls: {prefs.input.touchPad === "off" ? "Off" : "On"}</button>
-                {#if TOUCH_LAYOUTS[cfg.system.id]?.alt}
-                  <button class="btn small" onclick={() => { sysPrefs.touchAlt = !sysPrefs.touchAlt; saveSysPrefs(); }}>
-                    {sysPrefs.touchAlt ? TOUCH_LAYOUTS[cfg.system.id].alt.name : "3-button pad"}</button>
-                {/if}
-              </div>
-            {/if}
             <div class="scroll">
+              <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it; + adds a second one. Saved for every {cfg.system.short} game.</p>
+              {#if touchDevice}
+                <div class="row touch-opts">
+                  <button class="btn small" class:primary={prefs.input.touchPad !== "off"} onclick={() => { prefs.input.touchPad = prefs.input.touchPad === "off" ? "auto" : "off"; api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {}); }}>
+                    On-screen controls: {prefs.input.touchPad === "off" ? "Off" : "On"}</button>
+                  {#if TOUCH_LAYOUTS[cfg.system.id]?.alt}
+                    <button class="btn small" onclick={() => { sysPrefs.touchAlt = !sysPrefs.touchAlt; saveSysPrefs(); }}>
+                      {sysPrefs.touchAlt ? TOUCH_LAYOUTS[cfg.system.id].alt.name : "3-button pad"}</button>
+                  {/if}
+                </div>
+              {/if}
               <RemapGrid compact buttons={buttonsFor(cfg.system.id)} mapping={playerMapping(prefs.input, sysPrefs.controls, remapPlayer)}
                 style={padStyle} onassign={remap} />
+
+              {#if !syncMode}
+                <div class="div">Fast forward · every system</div>
+                <div class="opts">
+                  {#if touchDevice || prefs.input.ffKey === "none"}
+                    <button class="o hl" onclick={toggleFF}><span>Fast forward now</span><span class="v">{ff ? "On" : "Off"}</span></button>
+                  {/if}
+                  <label class="o"><span>Button</span>
+                    <select class="input" value={prefs.input.ffKey} onchange={(e) => setInputPref("ffKey", e.currentTarget.value)}>
+                      {#each HOTKEYS as k}<option value={k}>{ffKeyName(k, padStyle)}</option>{/each}
+                    </select></label>
+                  <label class="o"><span>Button mode</span>
+                    <select class="input" value={prefs.input.ffMode} onchange={(e) => setInputPref("ffMode", e.currentTarget.value)}>
+                      <option value="toggle">Press to toggle</option>
+                      <option value="hold">Hold to speed up</option>
+                    </select></label>
+                  <label class="o"><span>Speed</span>
+                    <select class="input" value={prefs.input.ffSpeed} onchange={(e) => setInputPref("ffSpeed", e.currentTarget.value)}>
+                      {#each FF_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
+                    </select></label>
+                </div>
+                {#if hotkeyClash(prefs.input.ffKey)}<p class="warn small"><Icon name="info" /> {ffKeyName(prefs.input.ffKey, padStyle)} is also {hotkeyClash(prefs.input.ffKey)} in {cfg.system.short} games.</p>{/if}
+
+                <div class="div">Rewind · every system</div>
+                {#if rewindAllowed()}
+                  <div class="opts">
+                    <label class="o"><span>Button <span class="muted">(hold)</span></span>
+                      <select class="input" value={prefs.input.rwKey || "none"} onchange={(e) => setInputPref("rwKey", e.currentTarget.value)}>
+                        {#each HOTKEYS as k}<option value={k}>{k === "none" ? "Off" : ffKeyName(k, padStyle)}</option>{/each}
+                      </select></label>
+                    <label class="o"><span>Speed</span>
+                      <select class="input" value={prefs.input.rwSpeed || "2"} onchange={(e) => setInputPref("rwSpeed", e.currentTarget.value)} disabled={(prefs.input.rwKey || "none") === "none"}>
+                        {#each RW_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
+                      </select></label>
+                  </div>
+                  {#if prefs.input.rwKey && prefs.input.rwKey !== "none" && prefs.input.rwKey === prefs.input.ffKey}<p class="warn small"><Icon name="info" /> Fast forward and rewind are on the same button.</p>
+                  {:else if hotkeyClash(prefs.input.rwKey)}<p class="warn small"><Icon name="info" /> {ffKeyName(prefs.input.rwKey, padStyle)} is also {hotkeyClash(prefs.input.rwKey)} in {cfg.system.short} games.</p>{/if}
+                  {#if prefs.input.rwKey && prefs.input.rwKey !== "none" && !rewindOn}<p class="muted small">Rewind starts working the next time you start a game.</p>{/if}
+                {:else}
+                  <p class="muted small">Not available for {cfg.system.short}: its save states are too big to keep a rewind history without slowing the game. The button you pick on an NES, SNES, Genesis or handheld game works here too.</p>
+                {/if}
+                <p class="muted small">On a keyboard: <span class="key">Space</span> fast forward{rewindOn ? ", hold " : ""}{#if rewindOn}<span class="key">Backspace</span> to rewind{/if}.</p>
+              {/if}
             </div>
           </div>
         {:else if panel === "disc"}
@@ -1315,7 +1424,7 @@
         <aside class="guide-side" aria-label="Your controls">
           <div class="gs-h">Your controls for {cfg.system.short}</div>
           <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
-          <div class="muted small gs-f">Open <b>Controller guide</b> to try your own buttons.</div>
+          <div class="muted small gs-f">Open <b>Controls</b> to change or test your buttons.</div>
         </aside>
       {/if}
     </div>
@@ -1325,7 +1434,7 @@
     <div class="guide-first" role="status">
       <div class="gs-h">How to play {cfg.system.name}</div>
       <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
-      <div class="muted small">See this any time in the menu ({comboText()}) → Controller guide</div>
+      <div class="muted small">See this any time in the menu ({comboText()}) → Controls</div>
     </div>
   {/if}
 
@@ -1459,8 +1568,14 @@
   .items button:disabled { opacity: 0.4; }
   .v { margin-left: auto; color: var(--sky); font-size: 0.9rem; font-weight: 600; text-align: right; }
   .exit { color: var(--danger) !important; margin-top: 0.4rem; }
-  .vol { display: flex; gap: 0.8rem; align-items: center; padding: 0.6rem 1rem; }
-  .vol input { flex: 1; accent-color: var(--accent-2); }
+  .vol { display: flex; gap: 0.8rem; align-items: center; padding: 0.6rem 1rem; font-size: 1.02rem; font-weight: 500; }
+  .vol input { flex: 1; min-width: 0; accent-color: var(--accent-2); }
+  .vol .v { min-width: 2.6rem; text-align: right; }
+  .sep { height: 1px; margin: 0.3rem 0.6rem; background: var(--line); }
+  .sep:first-child, .sep + .sep { display: none; }
+  .items button.armed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent) !important; }
+  .key { display: inline-block; padding: 0 0.35rem; margin-left: 0.25rem; border: 1px solid var(--line); border-radius: 5px; font-size: 0.72rem; font-weight: 600; color: var(--muted); vertical-align: 0.1em; }
+  .warn { display: flex; gap: 0.4rem; align-items: center; color: var(--warn, #f5b942); margin: 0.2rem 0 0; }
   .back { color: var(--muted); font-weight: 600; }
   .sub { display: grid; gap: 0.8rem; }
   .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
@@ -1513,7 +1628,6 @@
   .guide-full .title { font-size: 1.5rem; font-weight: 800; }
   .hold { display: flex; justify-content: center; align-items: center; gap: 0.5rem; font-size: 0.88rem; }
   .ring { display: inline-grid; place-items: center; padding: 3px; border-radius: 50%; background: conic-gradient(var(--sky) calc(var(--p) * 360deg), transparent 0); }
-  .link { all: unset; cursor: pointer; color: var(--sky); text-decoration: underline; }
   .guide-first { position: fixed; left: 50%; bottom: 3vh; transform: translateX(-50%); z-index: 15; width: min(820px, 94vw); padding: 0.8rem 1rem 0.7rem; border-radius: 20px;
     background: rgba(10, 8, 28, 0.88); border: 1px solid var(--line); pointer-events: none; text-align: center; animation: guideIn 0.4s ease, guideOut 0.6s ease 8.4s forwards; }
   @keyframes guideIn { from { opacity: 0; transform: translate(-50%, 12px); } }

@@ -1,6 +1,6 @@
 <script>
   import { app, savePrefs } from "../../lib/state.svelte.js";
-  import { RETRO_BUTTONS, MENU_COMBOS, FF_KEYS, FF_SPEEDS, buttonsFor, playerMapping } from "../../lib/prefs.js";
+  import { RETRO_BUTTONS, MENU_COMBOS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, buttonsFor, playerMapping } from "../../lib/prefs.js";
   import { STYLES, ffKeyName } from "../../lib/padstyle.js";
   import RemapGrid from "../../components/RemapGrid.svelte";
   import PadTester from "../../components/PadTester.svelte";
@@ -59,10 +59,10 @@
   </div>
 
   <div class="opt">
-    <div><b>Fast forward button</b><div class="muted">Also available in the in-game menu.</div></div>
+    <div><b>Fast forward button</b><div class="muted">Space on a keyboard. Also in the in-game menu under Controls.</div></div>
     <div class="row">
       <select class="input" bind:value={input.ffKey} onchange={savePrefs}>
-        {#each FF_KEYS as k}<option value={k.id}>{ffKeyName(k.id, app.padStyle)}</option>{/each}
+        {#each HOTKEYS as k}<option value={k}>{ffKeyName(k, app.padStyle)}</option>{/each}
       </select>
       <select class="input" bind:value={input.ffMode} onchange={savePrefs} disabled={input.ffKey === "none"}>
         <option value="toggle">Press to toggle</option>
@@ -70,6 +70,19 @@
       </select>
       <select class="input" bind:value={input.ffSpeed} onchange={savePrefs}>
         {#each FF_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
+      </select>
+    </div>
+  </div>
+
+  <div class="opt">
+    <div><b>Rewind button</b><div class="muted">Hold it to go back in time (Backspace on a keyboard). Cartridge and handheld systems only, playing alone.
+      A lone button also reaches the game, so pick one it doesn't use.</div></div>
+    <div class="row">
+      <select class="input" bind:value={input.rwKey} onchange={savePrefs}>
+        {#each HOTKEYS as k}<option value={k}>{k === "none" ? "Off" : ffKeyName(k, app.padStyle)}</option>{/each}
+      </select>
+      <select class="input" bind:value={input.rwSpeed} onchange={savePrefs} disabled={input.rwKey === "none"}>
+        {#each RW_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
       </select>
     </div>
   </div>

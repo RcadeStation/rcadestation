@@ -668,19 +668,19 @@ router.add_api_route("/bios/{system_id}.zip", bios_zip, methods=["HEAD"], includ
 
 # ---------------------------------------------------------------- play session
 @router.get("/games/{gid}/play")
-def play(gid: int, user=Depends(require_user)):
+def play(gid: int, installed: bool = False, user=Depends(require_user)):
     g = _game(gid)
     s = BY_ID[g["system_id"]]
     prefs = json.loads(user["prefs"] or "{}")
     has_bios = bool(bios.files_for(s.id))
     name = _rom_name(g)
     return {
-        "game": {"id": g["id"], "title": g["title"], "system_id": s.id, "cover": g["cover"], "snap": g["snap"]},
+        "game": {"id": g["id"], "title": g["title"], "system_id": s.id, "cover": g["cover"], "snap": g["snap"], "genre": g["genre"]},
         "system": {"id": s.id, "name": s.name, "short": s.short},
         "core": s.core,
         "threads": s.threads,
         "rollback": rollback_game(g["id"]),
-        "ejs_path": f"/ejsv/{cores_version()}/data/",
+        "ejs_path": _ejs_path(user, s.core, installed),
         "rom_url": f"/api/games/{gid}/rom/{urllib.parse.quote(name)}",
         "rom_name": name,
         "external_files": _external_files(g),
@@ -694,6 +694,16 @@ def play(gid: int, user=Depends(require_user)):
         "has_save": bool(db.q1("SELECT 1 FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))),
         "psp_disc_id": _psp_disc_id(g) if s.id == "psp" else None,
     }
+
+
+def _ejs_path(user: dict, core: str, installed: bool = False) -> str:
+    """Where the player loads EmulatorJS and the core from. During a core-update
+    test the boot test browser gets the candidate build instead (coreupdate.py)."""
+    if user.get("boottest") and not installed:
+        from . import coreupdate
+        if core in coreupdate.under_test():
+            return f"/ejsv/{coreupdate.candidate_version(core)}/data/"
+    return f"/ejsv/{cores_version()}/data/"
 
 
 def _psp_disc_id(g: dict) -> str | None:

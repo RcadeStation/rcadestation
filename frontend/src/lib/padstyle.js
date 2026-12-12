@@ -69,15 +69,17 @@ export function labelButton(label) {
   return LABEL_BTN[label] || null;
 }
 
-/** Fast-forward hotkey names in the connected controller's terms. */
+/** Fast-forward / rewind hotkey names in the connected controller's terms. */
 export function ffKeyName(id, style = "xbox") {
   const s = STYLES[style] || STYLES.xbox;
   return {
-    none: "No button (menu only)",
+    none: "No button",
     "select+rb": `${s.select} + ${s.rb}`,
     "select+rt": `${s.select} + ${s.rt}`,
+    "select+lb": `${s.select} + ${s.lb}`,
+    "select+lt": `${s.select} + ${s.lt}`,
+    rt: s.rt, lt: s.lt, rb: s.rb, lb: s.lb,
     r3: `Right stick click (${s.r3})`,
     l3: `Left stick click (${s.l3})`,
-    rt: s.rt,
   }[id] || id;
 }

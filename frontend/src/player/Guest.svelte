@@ -12,6 +12,7 @@
   import ChatPopups from "./ChatPopups.svelte";
   import QuickChat from "./QuickChat.svelte";
   import TouchPad from "./TouchPad.svelte";
+  import { isFighting } from "../lib/genres.js";
 
   const gameId = Number(location.pathname.split("/")[2]);
   const qs = new URLSearchParams(location.search);
@@ -138,7 +139,7 @@
 <div class="stage">
   <video bind:this={videoEl} playsinline autoplay class:on={!!stream} class:above-pad={showTouch && vh > vw}></video>
   {#if showTouch}
-    <TouchPad systemId={cfg?.system?.id} variant={!!prefs?.systems[cfg?.system?.id]?.touchAlt} portrait={vh > vw} top={Math.round(vh * 0.55)}
+    <TouchPad systemId={cfg?.system?.id} fighting={isFighting(cfg?.game)} variant={!!prefs?.systems[cfg?.system?.id]?.touchAlt} portrait={vh > vw} top={Math.round(vh * 0.55)}
       send={(slot, v) => { if (v) touch.set(slot, v); else touch.delete(slot); }}
       onmenu={() => { menu = true; setTimeout(() => focusFirst(document.querySelector(".gmenu")), 30); }} />
   {/if}

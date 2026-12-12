@@ -34,3 +34,42 @@ services:
     healthcheck:
       disable: true
 
+  # Nightly boot tests (optional, about 1 GB): headless Chromium boots one
+  # game per system each night, so a broken core shows up in Settings › Boot
+  # tests before players find it. Start it with:
+  #   docker compose --profile boottest up -d
+  # It needs no ports and only reads the data folder (for its shared secret).
+  rcadestation-boottest:
+    image: ghcr.io/rcadestation/rcadestation-boottest:latest
+    build: tools/boottest
+    container_name: rcadestation-boottest
+    profiles: ["boottest"]
+    restart: unless-stopped
+    environment:
+      - RCADE_URL=http://rcadestation:8080
+      - TZ=UTC
+    volumes:
+      - ./data:/data:ro
+    shm_size: 1gb
+
+  # Optional: safe core updates (tools/coreupdate). Each night it rebuilds the
+  # patched cores whose upstream source changed; RcadeStation boot-tests each
+  # new build and installs it only if it passes (Settings › Boot tests).
+  # Needs the boot test runner above, the Docker socket and the source tree
+  # (the cores/ build image is made from it). WORK must be the same path on the
+  # host and in the container. Start it with:
+  #   docker compose --profile boottest --profile coreupdate up -d
+  rcadestation-coreupdate:
+    build: tools/coreupdate
+    container_name: rcadestation-coreupdate
+    profiles: ["coreupdate"]
+    restart: unless-stopped
+    environment:
+      - RCADE_URL=http://rcadestation:8080
+      - CORES_SRC=/src/cores
+      - WORK=${PWD}/corebuild
+    volumes:
+      - ./data:/data:ro
+      - ./cores:/src/cores:ro
+      - ./corebuild:${PWD}/corebuild
+      - /var/run/docker.sock:/var/run/docker.sock

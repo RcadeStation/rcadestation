@@ -124,7 +124,7 @@
   {#if recent.length}
     <div class="section-title">Jump back in</div>
     <div class="resume-wrap">
-      <button class="resume" onclick={() => launch(recent[0].id, { slot: 0 })} style:--snap={recent[0].snap ? `url(${media(recent[0].snap)})` : "none"} title={recent[0].title}>
+      <button class="resume" data-game-id={recent[0].id} onclick={() => launch(recent[0].id, { slot: 0 })} style:--snap={recent[0].snap ? `url(${media(recent[0].snap)})` : "none"} title={recent[0].title}>
         {#if recent[0].cover}<img src={media(recent[0].cover)} alt="" />{/if}
         <span class="resume-t">{recent[0].title}</span>
         <span class="resume-go"><Icon name="play" size={16} /> Resume</span>
@@ -138,7 +138,7 @@
     <div class="section-title">Around RcadeStation</div>
     <div class="wall">
       {#each wall as w (w.key)}
-        <button class="tile" onclick={() => (app.sheet = w.game.id)}
+        <button class="tile" data-game-id={w.game.id} onclick={() => (app.sheet = w.game.id)}
           title={`${w.game.title} · ${w.people.map(who).join(" & ")} · ${w.live ? "live now" : fmtAgo(w.at)}`}>
           {#if w.game.cover}<img src={media(w.game.cover)} alt="" />{:else}<span class="nocover">{w.game.title}</span>{/if}
           <span class="faces">
