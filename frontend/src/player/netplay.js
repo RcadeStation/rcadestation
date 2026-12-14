@@ -102,6 +102,18 @@ export function host({ lobbyId, canvas, onInput, onGuests, ice }) {
     const peer = { pc, dc: null, slot, name, sid, started: Date.now() };
     peers.set(uid, peer);
     for (const t of video.getVideoTracks()) { t.contentHint = "motion"; pc.addTrack(t, video); }
+    // the game's sound (tapAudio); lost by mistake in 92aa1b2, so guests heard
+    // nothing. A guest can knock before the game has made any sound (no track
+    // yet): the slot is there from the start and gets the track when it comes.
+    const audioSender = pc.addTransceiver("audio", { direction: "sendonly", streams: [video] }).sender;
+    const giveSound = () => {
+      const t = window.__rcadeAudioTap?.stream?.getAudioTracks()[0];
+      if (t) { audioSender.replaceTrack(t).catch(() => {}); return true; }
+      return false;
+    };
+    if (!giveSound()) {
+      const wait = setInterval(() => { if (giveSound() || pc.connectionState === "closed") clearInterval(wait); }, 500);
+    }
     // Use H.264 only where the browser can hardware-encode it ("power efficient");
     // otherwise keep the default (VP8), which is the faster software encoder.
     if (await h264Hardware()) {

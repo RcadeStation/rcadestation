@@ -1,9 +1,9 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { api, media, fmtAgo } from "../lib/api.js";
   import { SYSTEM_CORE_DEFAULTS, SHELLS, resolveVideo } from "../lib/prefs.js";
-  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, REWIND_SYSTEMS, hotkeyHeld, labelsOf, KEYBOARD } from "../lib/prefs.js";
-  import { STYLES, ffKeyName, labelButton } from "../lib/padstyle.js";
+  import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, REWIND_SYSTEMS, hotkeyHeld, hotkeyOn, shouldersBusy, comboTriggers, labelsOf, remapKey, KEYBOARD } from "../lib/prefs.js";
+  import { STYLES, ffKeyName, labelButton, styleOf, menuKeys, backHeld } from "../lib/padstyle.js";
   import RemapGrid from "../components/RemapGrid.svelte";
   import PadButton from "../components/PadButton.svelte";
   import AchievementPopups from "./AchievementPopups.svelte";
@@ -11,14 +11,17 @@
   import { packName, packSaves } from "./memstick.js";
   import { syncSession } from "./sync.js";
   import { registerGbShader, writeShaderTextures } from "./gbShader.js";
+  import LinkScreen from "./LinkScreen.svelte";
   import { registerLcdShaders, GRID_SHADERS, LCD_SYSTEMS } from "./lcdShader.js";
   import { registerCrtHyllian, writeCrtTextures } from "./crtHyllian.js";
+  import { can3D, CAMERAS, Nes3D } from "./nes3d.js";
   import { watchSession } from "./watch.js";
   import { signalling } from "./netplay.js";
   import ChatPopups from "./ChatPopups.svelte";
   import QuickChat from "./QuickChat.svelte";
   import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
-  import { loadEmulator, parseCoreOptions, HIGHLIGHTS, BLOCKED_OPTION, allowedOptions, optionLabel, fnv, measureRefresh, pacingFor } from "./ejs.js";
+  import { linkSaver, loadCart } from "./linkSave.js";
+  import { writeRtc, readRtc, setRtc, fetchRom, loadEmulator, parseCoreOptions, HIGHLIGHTS, BLOCKED_OPTION, allowedOptions, optionLabel, fnv, measureRefresh, pacingFor } from "./ejs.js";
   import Icon from "../components/Icon.svelte";
   import ControllerGuide from "../components/ControllerGuide.svelte";
   import TouchPad from "./TouchPad.svelte";
@@ -33,11 +36,41 @@
   const syncMode = qs.get("sync") === "1" && !!qs.get("lobby");
   const inLobby = qs.get("lobby");                       // any multiplayer game (chat etc.)
   const isLobbyHost = qs.get("role") === "host";
+  // link cable: two Game Boys in one core (cores/patches/gambatte.py), two Game Boy
+  // Advances (cores/patches/mgba.py), two Game Gears (genesis_plus_gx.py) or two
+  // Neo Geo Pockets (mednafen_ngp.py), player 1's game first.
+  // The page's game is this player's own; which machine is theirs is their player slot.
+  const linkGames = syncMode && qs.get("link") ? qs.get("link").split(",").map(Number) : null;
+  const linkMode = linkGames?.length === 2;
+  const mySlot = Number(qs.get("pslot")) || 0;
+  // What this player looks at: their own screen, both side by side, or their own with the
+  // other one small in a corner. Kept on this device (a phone and a PC suit different ones).
+  const LINK_VIEWS = [
+    { id: "own", name: "My screen" },
+    { id: "side", name: "Side by side" },
+    { id: "corner", name: "Other screen in the corner" },
+  ];
+  let linkView = $state(LINK_VIEWS.some((v) => v.id === localStorage.getItem("rcade.linkView")) ? localStorage.getItem("rcade.linkView") : "own");
+  let linkSide = $derived(linkMode && linkView === "side");
+  let linkSystems = $state([]);      // both games' systems, player 1's first
+  let linkGba = $derived(linkMode && cfg?.system?.id === "gba");
+  // one machine's picture (the cores' pictures are 256 pixels a line either way)
+  let LINK_SCREEN = $derived(linkGba ? { w: 240, h: 160 } : linkMode && /^ngpc?$/.test(cfg?.system?.id) ? { w: 160, h: 152 } : { w: 160, h: 144 });
   // video-stream multiplayer host (systems without a rollback core)
   const netLobby = isLobbyHost && !syncMode ? qs.get("lobby") : null;
   let hostConn = null;
   let syncConn = null;
   let syncStatus = $state(null);
+  // Still not in after a while: often the other player's window is minimized or covered
+  // (two accounts on one computer), and browsers stop running games out of sight.
+  let syncSlow = $state(false);
+  $effect(() => {
+    const waiting = syncMode && started && syncStatus && !["running", "host-left"].includes(syncStatus.phase);
+    syncSlow = false;
+    if (!waiting) return;
+    const t = setTimeout(() => (syncSlow = true), 8000);
+    return () => clearTimeout(t);
+  });
   let isGB = $derived(["gb", "gbc"].includes(cfg?.system?.id));
   // Pass the controller: this is your turn in a relay (the relay's save, not your own)
   const relayId = qs.get("relay") ? Number(qs.get("relay")) : null;
@@ -189,6 +222,23 @@
   let rewindOn = $state(false);   // rewind history kept by this run (chosen at boot: RetroArch can't switch it on later)
   let padStyle = $state((() => { try { return localStorage.getItem("rcade.pad") || "xbox"; } catch { return "xbox"; } })());
   let remapPlayer = $state(0);
+  // Each player's controller: some have their own button defaults (see
+  // playerMapping). EmulatorJS decides which pad belongs to which player.
+  let playerStyles = $state([]);
+  let busyLR = $state(false);   // this system's games use L and R: the M30's hotkeys there need Select too
+  let combo = $state([]);   // triggers that need Select held as a hotkey here (the N64's Z)
+  function readHotkeyUse() {
+    busyLR = shouldersBusy(prefs.input, sysPrefs.controls, 0, cfg.system.id);
+    combo = comboTriggers(prefs.input, sysPrefs.controls, 0, playerStyles[0], cfg.system.id);
+  }
+  function readStyles() {
+    const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+    return [0, 1, 2, 3].map((n) => {
+      const sel = emu?.gamepadSelection?.[n];
+      const p = (sel && pads.find((x) => `${x.id}_${x.index}` === sel)) || pads[n];
+      return p ? styleOf(p) : padStyle;
+    });
+  }
   let popups;
   let discs = $state({ count: 0, current: 0 });
   let busy = $state("");
@@ -197,6 +247,7 @@
   let portrait = false;      // WonderSwan game held upright
   let shell = $state(null);   // console shell around a handheld game: {src, x, y, w, h, lcd, hole}
   let vw = $state(innerWidth), vh = $state(innerHeight);
+  let menuH = $state(0);   // the controls panel beside the menu is as tall as the menu
   // touchscreens: on-screen controls while no controller is connected
   let touchDevice = $state(matchMedia("(pointer: coarse)").matches);
   let padCount = $state(0);
@@ -218,6 +269,7 @@
   // the server copy this player's save continues from ("none": it started without one);
   // sent with every upload so the server can tell when another device wrote in between
   let saveBase = "none";
+  let saveRtc = 0;                // Game Boy cartridge clock kept with the save (0: none)
   let newerSave = $state(null);   // another device saved after this one loaded: { device, updated_at }
   let dropLocalSave = false;      // reloading to take that save: never upload this one on the way out
   let timers = [];
@@ -259,7 +311,9 @@
       await clearLocalSaves();
 
       // boot test of a core update: "cores=installed" asks for the installed core, to compare speed with the new build
-      cfg = await api.get(`/api/games/${gameId}/play${bootTest && qs.get("cores") === "installed" ? "?installed=1" : ""}`);
+      // a guest in a sync game asks for the host's core options too (cfg.host_core_options)
+      const q = bootTest && qs.get("cores") === "installed" ? "?installed=1" : syncMode && !isLobbyHost ? `?lobby=${encodeURIComponent(inLobby)}` : "";
+      cfg = await api.get(`/api/games/${gameId}/play${q}`);
       prefs = mergePrefs(cfg.prefs);
       document.documentElement.dataset.theme = prefs.ui.theme;
       document.title = `${cfg.game.title} · RcadeStation`;
@@ -281,7 +335,8 @@
         saveBytes = new Uint8Array(await r.arrayBuffer());
         saveName = decodeURIComponent(r.headers.get("X-Save-Name") || "");
         saveBase = r.headers.get("X-Save-Sha1") || "none";
-        lastSaveHash = fnv(saveBytes);
+        saveRtc = isGB ? Number(r.headers.get("X-Save-Rtc")) || 0 : 0;
+        lastSaveHash = fnv(saveBytes) + (saveRtc ? `:${saveRtc}` : "");
         saveName = carryOverSave(saveName, cfg.core);
       }
       if (cfg.psp_disc_id) saveName = packName(cfg.psp_disc_id);
@@ -294,7 +349,9 @@
       const video = resolveVideo(prefs.video, cfg.system.id, sysPrefs, ["shader", "aspect", "smooth", "integer"]);
       if (watchMode) video.shader = watchShader;   // spectators see the game through a CRT shader
       cfg.prefs_video = video;
-      const options = { ...(SYSTEM_CORE_DEFAULTS[cfg.system.id] || {}), ...allowedOptions(sysPrefs.coreOptions) };
+      const options = { ...coreDefaults(), ...allowedOptions(coreChoices()) };
+      const link = linkMode ? await loadLinkGames() : null;
+      if (linkMode) linkCart = { sram: saveBytes, rtc: saveRtc };
       // rewind keeps a state every few frames: only when a button is picked, on light systems, playing alone
       rewindOn = rewindAllowed() && (prefs.input.rwKey || "none") !== "none";
       if (rewindOn) options.rewindEnabled = "enabled";
@@ -303,13 +360,15 @@
       hookDownloads();
       watchLoading();
       if (isGB) await registerGbShader();      // Game Boy shaders (their textures are ~300 KB)
-      if (LCD_SYSTEMS.has(cfg.system.id)) registerLcdShaders();   // handheld LCD shaders (small text)
+      if (linkMode || LCD_SYSTEMS.has(cfg.system.id)) registerLcdShaders();   // handheld LCD shaders (small text)
       await registerCrtHyllian();              // CRT – Hyllian (shader + a 15 KB colour LUT)
+      readHotkeyUse();
       emu = await loadEmulator({
         pacing,
-        cfg, element: "#game", controls: buildControls(prefs.input, sysPrefs.controls), options,
+        cfg: link ? { ...cfg, ...link.main } : cfg, link, element: "#game", controls: buildControls(prefs.input, sysPrefs.controls, playerStyles = readStyles(), cfg.system.id), options,
         volume: prefs.audio.volume, color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4d6bff",
-        threads, saveBytes, saveName, netplay: syncMode || (bootTest && cfg.rollback),   // boot test: rollback games are checked as netplay runs them
+        // (a link game's saves go in later, both at once: see linkCart)
+        threads, saveBytes: linkMode ? null : saveBytes, saveName, saveRtc, netplay: syncMode || (bootTest && cfg.rollback),   // boot test: rollback games are checked as netplay runs them
         hooks: {
           start: onStart,
           exit: () => { if (!started && !exiting) error = "The emulator couldn't start this game (unsupported file, or a BIOS is missing)."; },
@@ -386,6 +445,67 @@
     }
   }
 
+  // The player's own core options. Not in a link game: some of them decide which
+  // Game Boy the core builds, and both browsers have to build the same two.
+  // a sync game's guest boots with the host's options: some only apply when the core starts
+  const coreChoices = () => (linkMode ? {} : cfg?.host_core_options || sysPrefs.coreOptions || {});
+  // (in a link game the same for both cartridges of a family, e.g. a Game Boy beside a Game Boy Color)
+  const coreDefaults = () => SYSTEM_CORE_DEFAULTS[linkMode ? ({ gbc: "gb", ngp: "ngpc" }[cfg.system.id] || cfg.system.id) : cfg.system.id] || {};
+
+  /** Both browsers boot the same thing: player 1's game as the core's game, player 2's beside it. */
+  async function loadLinkGames() {
+    const [one, two] = await Promise.all(linkGames.map((id) => api.get(`/api/games/${id}/play`)));
+    linkSystems = [one.system.id, two.system.id];
+    return {
+      main: { rom_url: one.rom_url, rom_name: one.rom_name, external_files: one.external_files, bios_url: one.bios_url },
+      rom: await fetchRom(two.rom_url),
+    };
+  }
+
+  /** Pick a view, or (without one) go to the next: the F4 key, the menu, the on-screen
+   *  button, and the controller's fast forward shortcut, which has no other use here. */
+  function showLinkView(id) {
+    if (!linkMode || !started) return;
+    const i = LINK_VIEWS.findIndex((v) => v.id === linkView);
+    linkView = id || LINK_VIEWS[(i + 1) % LINK_VIEWS.length].id;
+    try { localStorage.setItem("rcade.linkView", linkView); } catch {}
+    setLinkView(emu.gameManager.Module);
+    emu.enableShader(curVideo.shader);
+    layout();
+    flash(linkSide ? `Side by side · you're on the ${mySlot ? "right" : "left"}` : LINK_VIEWS.find((v) => v.id === linkView).name);
+  }
+
+  let linkCart = null;       // the save this player brings: { sram, rtc }
+  let linkSaves = null;      // stores both players' saves together (linkSave.js)
+  let linkGone = false;      // the other player left
+
+  /** Host: both saves into both machines, then switch them on. The state sent to the guest has it all. */
+  function startLinkCarts(carts) {
+    const gm = emu.gameManager;
+    for (const [slot, cart] of carts) if (cart) loadCart(gm.Module, slot, cart);
+    gm.restart();
+  }
+  function startLinkSaves(M) {
+    linkSaves = linkSaver({
+      M, mySlot, run: qs.get("run"), base: saveBase === "none" ? null : saveBase, name: saveName || `${cfg.rom_name.replace(/\.[^.]+$/, "")}.srm`,
+      onStored: (a) => {
+        if (a.conflict) flash(`Your save was also changed on ${a.conflict.device}. Both copies are kept: pick one under Save history on the game's page.`, 7000);
+        // (no "saved" message: some games scribble in their save memory without saving)
+      },
+      onTrouble: (text) => flash(text, 6000),
+    });
+  }
+
+  /** Show and play this player's own Game Boy (LinkControl in cores/patches/gambatte.py
+   *  and mgba.py: view, sound, unplugged). Each player's own choice, never part of the shared state. */
+  function setLinkView(M) {
+    const p = M._rcade_memory_ptr?.(0x210);
+    if (!p) throw new Error("this core has no link cable");
+    const c = new Int32Array(M.HEAPU8.buffer, p, 3);
+    c[0] = linkSide ? 2 : mySlot;      // 2: both, player 1 on the left
+    c[1] = 1 << mySlot;
+  }
+
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
   const post = (type, extra = {}) => window.parent !== window && window.parent.postMessage({ type, ...extra }, location.origin);
 
@@ -401,16 +521,17 @@
     // Systems whose core loads a state slightly differently depending on what
     // it held before (mGBA's sound, FBNeo's Neo Geo): in multiplayer, every
     // frame continues from its snapshot loaded back (see cores/apply_patch.py)
-    if (RELOAD_EACH_FRAME.has(cfg.system.id)) gm.Module._rcade_set_reload?.(1);
+    if (linkMode || RELOAD_EACH_FRAME.has(cfg.system.id)) gm.Module._rcade_set_reload?.(1);
     // apply visual prefs
     const v = cfg.prefs_video;
     if (isGB) writeShaderTextures(gm.FS);
     writeCrtTextures(gm.FS);
     if (cfg.system.id === "ws" || cfg.system.id === "wsc") orientWonderSwan(gm);
-    if (v.shader && v.shader !== "disabled") emu.enableShader(v.shader);
+    const shader = linkMode ? curVideo.shader : v.shader;
+    if (shader && shader !== "disabled") emu.enableShader(shader);
     layout();
     // server save landed under the wrong name? (first run of a game) fix it up
-    if (!cfg.psp_disc_id) try {   // (PSP saves are memory-stick folders: see memstick.js)
+    if (!cfg.psp_disc_id && !linkMode) try {   // (a link game's main file is player 1's; PSP saves are memory-stick folders: see memstick.js)
       const path = gm.getSaveFilePath();
       const want = path.replace(/^\/data\/saves\//, "");
       if (saveName && want && saveName !== want && (relayMode ? relay?.has_save : cfg.has_save)) {
@@ -418,14 +539,20 @@
         const bytes = gm.FS.readFile(`/data/saves/${saveName}`);
         mkdirs(gm.FS, path);
         gm.FS.writeFile(path, bytes);
+        writeRtc(gm.FS, path, saveRtc);
         gm.loadSaveFiles();
       }
       saveName = want;
+      if (isGB && !syncMode) {      // the cartridge's own clock (again once RetroArch has run the
+        setRtc(gm.Module, saveRtc);  // reload above, which it does on a later frame)
+        setTimeout(() => emu?.gameManager && setRtc(emu.gameManager.Module, saveRtc), 1000);
+      }
     } catch (e) { console.warn(e); }
     applyFFSpeed();
     applyRewindSpeed();
+    has3d = can3D(gm.Module);
     coreOpts = parseCoreOptions(gm.getCoreOptions()).filter((o) => !BLOCKED_OPTION.test(o.key));
-    coreVals = Object.fromEntries(coreOpts.map((o) => [o.key, (sysPrefs.coreOptions || {})[o.key] ?? (SYSTEM_CORE_DEFAULTS[cfg.system.id] || {})[o.key] ?? o.def]));
+    coreVals = Object.fromEntries(coreOpts.map((o) => [o.key, coreChoices()[o.key] ?? coreDefaults()[o.key] ?? o.def]));
     try { discs = { count: gm.getDiskCount(), current: gm.getCurrentDisk() }; } catch {}
     // A file the core couldn't load leaves it running with no content.
     // Cores with save-state support report that as a zero-size state.
@@ -472,18 +599,26 @@
     ensurePads();
     timers.push(setInterval(ensurePads, 2000));
     if (syncMode) try {
+      if (linkMode) { setLinkView(gm.Module); startLinkSaves(gm.Module); }
       syncConn = syncSession({
         gm, lobbyId: inLobby, isHost: isLobbyHost, hostId: Number(qs.get("host")), name: cfg.user_name || "",
-        mySlot: Number(qs.get("pslot")) || 0,
+        mySlot,
         slots: (qs.get("slots") || "").split(",").filter(Boolean).map(Number),
         fps: gameFps(), ice: cfg.ice_servers,
+        ...(linkMode ? { cart: linkCart, loadCarts: startLinkCarts, onSettled: (f, p) => linkSaves.settled(f, p) } : {}),
         // the host's core options win, so every copy emulates the same way
         getOptions: () => $state.snapshot(coreVals),
         setOptions: applyHostOptions,
         onStatus: (st) => {
           syncStatus = { ...(syncStatus || {}), ...st };
-          if (st.left !== undefined) flash(`Player ${st.left + 1} left the game`);
+          if (st.left !== undefined && linkMode && !linkGone) {
+            // no playing on alone: a trade could then end up in one of the two saves
+            linkGone = true;
+            linkSaves.stop();
+            if (!exiting) { flash("The other player unplugged the cable. Both saves are as they were last stored.", 4000); setTimeout(exitGame, 3500); }
+          } else if (st.left !== undefined) flash(`Player ${st.left + 1} left the game`);
           if (st.phase === "busy") error = "This game is already under way. Ask the host to start a new one.";
+          if (st.phase === "host-left") { linkGone = true; linkSaves?.stop(); }
           if (st.phase === "host-left" && !isLobbyHost) { flash("The host ended the game"); setTimeout(exitGame, 1500); }
         },
       });
@@ -582,7 +717,7 @@
     const S0 = SHELLS[cfg?.system?.id];
     const S = portrait && S0?.portrait ? S0.portrait : S0;
     const src = shellSrc(S);
-    const useShell = src && curVideo.border && !watchMode && !touchPortrait;
+    const useShell = src && curVideo.border && !linkSide && !watchMode && !touchPortrait;
     syncScreenGap(useShell ? S : null);
     if (useShell) { layoutShell(S); return; }
     const v = { ...prefs.video, ...pick(sysPrefs, ["aspect", "integer"]) };
@@ -591,7 +726,8 @@
     // a core reporting no aspect (0, e.g. DeSmuME) means its picture's own width/height
     const dw = gm.getVideoDimensions("width"), dh = gm.getVideoDimensions("height");
     const coreAr = gm.getVideoDimensions("aspect") || (dw > 0 && dh > 0 ? dw / dh : 4 / 3);
-    if (v.aspect === "4:3") ar = 4 / 3;
+    if (linkSide) ar = (2 * LINK_SCREEN.w) / LINK_SCREEN.h;      // two screens wide (the core says so a frame later)
+    else if (v.aspect === "4:3") ar = 4 / 3;
     else if (v.aspect === "16:9") ar = 16 / 9;
     else if (v.aspect === "full") ar = vw / vh;
     else ar = coreAr;
@@ -608,7 +744,7 @@
     if (h > availH) { h = availH; w = availH * ar; }
     // LCD-grid shaders need a whole-number scale or the grid beats unevenly
     // (not for spectators: the picture fills the watch page's CRT)
-    if ((v.integer || GRID_SHADERS.includes(curVideo.shader)) && v.aspect !== "full" && !watchMode) {
+    if ((v.integer || GRID_SHADERS.includes(curVideo.shader)) && (v.aspect !== "full" || linkSide) && !watchMode) {
       const bh = gm.getVideoDimensions("height") || 224;
       const n = Math.max(1, Math.floor(h / bh));
       h = bh * n; w = h * ar;
@@ -657,6 +793,20 @@
 
   /** Handheld with its console shell: fit the shell's framing to the window
    *  and put the game exactly in the shell's screen hole. */
+  /** Where the other player's small screen goes: beside the picture when there is room
+   *  (bottom right, above the on-screen buttons), else over its top right corner. */
+  let cornerStyle = $derived.by(() => {
+    const right = shell ? shell.hole.x + shell.hole.w :      // (over the console's plastic, not its screen)
+      (vw + box.w) / 2;
+    const room = vw - right - 32;
+    if (!showTouch && room >= 160) {
+      const w = Math.min(room, Math.round(vw * 0.26), 480);
+      return `right:1rem;bottom:4.5rem;width:${w}px;height:${Math.round((w * LINK_SCREEN.h) / LINK_SCREEN.w)}px`;
+    }
+    const x = box.x ?? (vw - box.w) / 2, y = box.y ?? (vh - box.h) / 2, w = Math.round(box.w * 0.3);
+    return `left:${Math.round(x + box.w - w - 8)}px;top:${Math.round(y + 8)}px;width:${w}px;height:${Math.round((w * LINK_SCREEN.h) / LINK_SCREEN.w)}px`;
+  });
+
   /** The shell picture this server has: its src, else its alt; null when neither. */
   function shellSrc(S) {
     if (!S) return null;
@@ -684,6 +834,10 @@
   function pollCombo() {
     const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
     if (pads.length !== padCount) padCount = pads.length;
+    if (emu?.controls && pads.length) {   // another kind of controller took a player's place
+      const now = readStyles();
+      if (now.join() !== playerStyles.join()) { playerStyles = now; applyControls(); }
+    }
     const want = prefs?.input.menuCombo || ["guide", "select+start"];
     let hit = false;
     for (const p of pads) {
@@ -696,24 +850,28 @@
     comboHeld = hit;
     if (lastInput !== "pad" && pads.some((p) => p.buttons.some((b) => b.pressed) || p.axes.some((a) => Math.abs(a) > 0.6))) lastInput = "pad";
 
-    // full controller guide: hold B (the east button) for a second to go back
-    const east = pads.some((p) => p.buttons[1]?.pressed);
-    if (guideRelease && !east) guideRelease = false;
+    // full controller guide: hold the back button for a second to go back
+    const back = pads.some(backHeld);
+    if (guideRelease && !back) guideRelease = false;
     if (menu && panel === "guide") {
-      guideHold = east ? Math.min(1, guideHold + 16 / 900) : 0;
+      guideHold = back ? Math.min(1, guideHold + 16 / 900) : 0;
       if (guideHold >= 1) { guideHold = 0; guideRelease = true; goBack(); }
     } else if (guideHold) guideHold = 0;
 
     // fast-forward and rewind hotkeys (only while playing)
     const live = started && !menu;
-    const ffHit = live && hotkeyHeld(prefs?.input.ffKey, pads);
-    if (prefs?.input.ffMode === "hold") {
+    const ffHit = live && hotkeyHeld(prefs?.input.ffKey, pads, busyLR, combo);
+    if (linkMode) {
+      if (ffHit && !ffHeld) showLinkView();
+    } else if (prefs?.input.ffMode === "hold") {
       if (ffHit !== ffHeld) setFF(ffHit, true);
     } else if (ffHit && !ffHeld) {
       setFF(!ff);
     }
     ffHeld = ffHit;
-    const rwHit = live && hotkeyHeld(prefs?.input.rwKey, pads);
+    // no rewind here and the button is the game's: don't say so at every press
+    const rwHit = live && hotkeyHeld(prefs?.input.rwKey, pads, busyLR)
+      && (rewindAllowed() || !hotkeyClash(prefs.input.rwKey));
     if (rwHit !== rwPadHeld) { rwPadHeld = rwHit; setRewind(rwHit || rwKeyHeld); }
   }
   let ffHeld = false;
@@ -723,7 +881,9 @@
     // game keys pressed while playing (or testing in the guide): show the keyboard
     if ((!menu || panel === "guide") && GAME_KEYS.has(KEYNAMES[e.key] || e.key.toLowerCase())) lastInput = "keyboard";
     if (e.key === "F2") { e.preventDefault(); toggleStats(); return; }
-    if (e.key === "F3" && hasShell) { e.preventDefault(); toggleBorder(); return; }
+    if (e.key === "F4" && linkMode && !e.altKey) { e.preventDefault(); if (!e.repeat) showLinkView(); return; }
+    if (e.key === "F4" && has3d && !e.altKey) { e.preventDefault(); if (!e.repeat) toggle3d(); return; }
+    if (e.key === "F3" && hasShell && !linkSide) { e.preventDefault(); toggleBorder(); return; }
     // RetroArch's keys: Space fast forward (toggle or hold, as set), Backspace rewind (hold)
     if (!menu && started && (e.key === " " || e.key === "Backspace") && !e.target?.closest?.("input, textarea, select")) {
       e.preventDefault();
@@ -810,14 +970,18 @@
 
   async function syncSave() {
     // a guest's copy runs the host's game: never write that over the guest's own save
-    if ((syncMode && !isLobbyHost) || watchMode || dropLocalSave || relayMode) return;
+    // (a link game stores both players' saves together: linkSave.js)
+    if ((syncMode && !isLobbyHost) || linkMode || watchMode || dropLocalSave || relayMode) return;
     if (!started || !emu?.gameManager) return;
     try {
       const data = cfg.psp_disc_id ? packSaves(emu.gameManager.FS, cfg.psp_disc_id) : emu.gameManager.getSaveFile(true);
       if (!data || !data.length) return;
-      const h = fnv(data);
+      // the cartridge's clock too, but not from a multiplayer game: that one runs on made-up time
+      const rtc = isGB && !syncMode ? readRtc(emu.gameManager.Module) : 0;
+      const h = fnv(data) + (rtc ? `:${rtc}` : "");
       if (h === lastSaveHash) return;
       const r = await api.put(`/api/games/${gameId}/save`, data, { headers: {
+        ...(rtc ? { "X-Save-Rtc": String(rtc) } : {}),
         "X-Save-Name": encodeURIComponent(saveName || "save.srm"), "X-Save-Base": saveBase,
         "Content-Type": "application/octet-stream", ...deviceHeaders() } });
       lastSaveHash = h;
@@ -833,7 +997,7 @@
   // Another device saved this game since this one loaded it (a phone left
   // open, a second tab): say so, and offer to load that save instead.
   async function checkNewerSave(boot = false) {
-    if (watchMode || (syncMode && !isLobbyHost) || relayMode) return;
+    if (watchMode || (syncMode && !isLobbyHost) || linkMode || relayMode) return;
     try {
       const h = await api.get(`/api/games/${gameId}/save/head`, { headers: deviceHeaders() });
       if (boot && h.active_elsewhere) flash(`You're also playing this on ${h.active_elsewhere}. If both save, both copies are kept.`, 6000);
@@ -1008,6 +1172,60 @@
     prefs.systems[cfg.system.id] = $state.snapshot(sysPrefs);
     api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {});
   }
+  // ------------------------------------------------------------ 3D view (NES, see nes3d.js)
+  let has3d = $state(false);
+  let canvas3d = $state(null);
+  let scene3d = null;
+  let show3d = $derived(has3d && started && !!sysPrefs.view3d);
+  const key3d = `rcade.3d.${gameId}`;      // what the view learnt about this game's tiles
+  function keep3d() {
+    if (!scene3d) return;
+    try { localStorage.setItem(key3d, JSON.stringify(scene3d.learnt())); } catch {}
+  }
+  $effect(() => {
+    const canvas = show3d && canvas3d;
+    if (!canvas) return;
+    return untrack(() => {
+      let learnt = null;
+      try { learnt = JSON.parse(localStorage.getItem(key3d) || "null"); } catch {}
+      try {
+        scene3d = new Nes3D(emu.gameManager.Module, canvas, { learnt, camera: sysPrefs.camera3d, sway: sysPrefs.sway3d !== false, touch: touchDevice });
+      } catch (e) {
+        console.warn("[3d]", e);
+        has3d = false;
+        flash("This browser can't show the 3D view (it needs WebGL 2)");
+        return;
+      }
+      const t = setInterval(keep3d, 20000);
+      window.addEventListener("pagehide", keep3d);
+      return () => { clearInterval(t); window.removeEventListener("pagehide", keep3d); keep3d(); scene3d.destroy(); scene3d = null; };
+    });
+  });
+  function set3d(key, val) {
+    sysPrefs[key] = val;
+    saveSysPrefs();
+    if (key === "camera3d") scene3d?.setCamera(val);
+    if (key === "sway3d" && scene3d) scene3d.opts.sway = val;
+  }
+  function toggle3d() {
+    if (!has3d) return;
+    set3d("view3d", !sysPrefs.view3d);
+    flash(sysPrefs.view3d ? "3D view on · drag or use the right stick to look around · F4 to go back" : "3D view off");
+  }
+  // drag to look around, wheel to zoom, double-click to go back to the start
+  const drag3d = new Map();
+  function down3d(e) { e.preventDefault(); drag3d.set(e.pointerId, e); e.currentTarget.setPointerCapture?.(e.pointerId); }
+  function move3d(e) {
+    const a = drag3d.get(e.pointerId);
+    if (!a || !scene3d) return;
+    if (drag3d.size === 2) {         // two fingers: pinch to zoom
+      const o = [...drag3d.values()].find((x) => x.pointerId !== e.pointerId), d = (p) => Math.hypot(p.clientX - o.clientX, p.clientY - o.clientY);
+      scene3d.zoomBy(d(e) / Math.max(1, d(a)));
+    } else scene3d.turn(-(e.clientX - a.clientX) * 0.002, (e.clientY - a.clientY) * 0.002);
+    drag3d.set(e.pointerId, e);
+  }
+  function up3d(e) { drag3d.delete(e.pointerId); }
+
   /** Console border on/off, from the menu or F3 (saved for the system). */
   function toggleBorder() {
     setVideo("border", !curVideo.border);
@@ -1019,7 +1237,7 @@
     if (key === "border" && touchDevice) key = "borderTouch";
     sysPrefs[key] = val;
     saveSysPrefs();
-    if (key === "shader") emu.enableShader(val);
+    if (key === "shader") emu.enableShader(curVideo.shader);
     layout();
   }
   function setCoreOpt(key, val) {
@@ -1058,6 +1276,7 @@
     return v === "unlimited" ? 8 : parseFloat(v) || 3;
   }
   function setFF(on, quiet = false) {
+    if (on && (syncMode || watchMode)) return;   // the keyboard, the controller and the menu all come through here
     ff = on;
     if (syncConn?.solo) syncConn.setSpeed(on ? ffRatio() : 1);   // step mode: our own clock runs faster
     else emu.gameManager.toggleFastForward(on ? 1 : 0);
@@ -1086,8 +1305,9 @@
   }
   /** A single button picked as a hotkey that this system's player 1 also uses. */
   function hotkeyClash(id) {
+    id = hotkeyOn(id, playerStyles[0], busyLR);
     if (!id || id.includes("+")) return "";
-    const map = playerMapping(prefs.input, sysPrefs.controls, 0);
+    const map = playerMapping(prefs.input, sysPrefs.controls, 0, playerStyles[0], cfg.system.id);
     const hit = buttonsFor(cfg.system.id).find((b) => labelsOf(map[b.i]).some((l) => labelButton(l) === id));
     return hit ? hit.name : "";
   }
@@ -1112,17 +1332,18 @@
   // per-system controller remap, applied live
   function remap(i, label) {
     sysPrefs.controls ||= {};
-    (sysPrefs.controls[remapPlayer] ||= {})[i] = label;
+    (sysPrefs.controls[remapKey(remapPlayer, playerStyles[remapPlayer])] ||= {})[i] = label;
     saveSysPrefs();
     applyControls();
   }
   function resetRemap() {
-    if (sysPrefs.controls) delete sysPrefs.controls[remapPlayer];
+    if (sysPrefs.controls) delete sysPrefs.controls[remapKey(remapPlayer, playerStyles[remapPlayer])];
     saveSysPrefs();
     applyControls();
   }
   function applyControls() {
-    const built = buildControls(prefs.input, sysPrefs.controls);
+    readHotkeyUse();
+    const built = buildControls(prefs.input, sysPrefs.controls, playerStyles, cfg.system.id);
     for (const p of Object.keys(built)) emu.controls[p] = built[p];
     try { emu.checkGamepadInputs?.(); } catch {}
   }
@@ -1148,6 +1369,11 @@
     try {
       if (relayMode) await relayCheckpoint(menu ? menuShot : null).catch(() => {});
       else if (prefs.play.autoSaveOnExit && started && !syncMode && !watchMode && emu.gameManager.supportsStates()) await saveState(0, true);
+      if (linkSaves && started && !linkGone) {
+        busy = "Saving both games…";
+        await linkSaves.finish();
+        linkSaves.stop();
+      }
       await syncSave();
       flushPlaytime();
     } catch {}
@@ -1166,8 +1392,12 @@
   let hasShell = $derived(!!shellSrc(SHELLS[cfg?.system?.id]) && !watchMode);
   // phones and tablets: no console border unless asked for there (too cramped), the LCD shader stays.
   // Their choice is kept apart (borderTouch), since prefs follow the account to the PC too.
+  // A green Game Boy next to a Game Boy Color, side by side: the one filter covers both
+  // pictures, and the Game Boy's would turn the colour game green. Use the plain LCD there.
+  const linkVideo = () => (linkSide && linkSystems[0] !== linkSystems[1]
+    && SHADERS.find((s) => s.id === (sysPrefs?.shader ?? cfg?.prefs_video?.shader))?.gb ? { shader: "gbc-lcd.glslp" } : {});
   let curVideo = $derived(prefs ? { ...resolveVideo(prefs.video, cfg?.system?.id, sysPrefs, ["shader", "aspect", "smooth", "integer", "border"]),
-    ...(touchDevice ? { border: !!sysPrefs.borderTouch } : {}), ...(watchMode ? { shader: watchShader } : {}) } : {});
+    ...(linkVideo()), ...(touchDevice ? { border: !!sysPrefs.borderTouch } : {}), ...(watchMode ? { shader: watchShader } : {}) } : {});
 </script>
 
 <svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />
@@ -1181,6 +1411,21 @@
     style:left={box.x != null ? `${box.x}px` : null} style:top={box.y != null ? `${box.y}px` : null}>
     <div id="game"></div>
   </div>
+  {#if show3d}
+    <canvas class="view3d" bind:this={canvas3d} aria-label="3D view of the game"
+      style:left={box.x != null ? `${box.x}px` : "0"} style:top={box.x != null ? `${box.y}px` : "0"}
+      style:width={box.x != null ? `${box.w}px` : "100vw"} style:height={box.x != null ? `${box.h}px` : "100vh"}
+      onpointerdown={down3d} onpointermove={move3d} onpointerup={up3d} onpointercancel={up3d}
+      onwheel={(e) => scene3d?.zoomBy(Math.exp(-e.deltaY * 0.001))} ondblclick={() => scene3d?.reset()}></canvas>
+  {/if}
+  {#if linkMode && started}
+    {#if linkSide}
+      <div class="seam" aria-hidden="true" style:height={`${box.h}px`} style:left={`${box.x != null ? box.x + box.w / 2 : vw / 2}px`}
+        style:top={`${box.x != null ? box.y : (vh - box.h) / 2}px`}></div>
+    {:else if linkView === "corner"}
+      <LinkScreen module={emu.gameManager.Module} machine={1 - mySlot} green={linkSystems[1 - mySlot] === "gb"} size={LINK_SCREEN} style={cornerStyle} />
+    {/if}
+  {/if}
   {#if shell}
     <img class="shell" src={shell.src} alt="" aria-hidden="true" style:left={`${shell.x}px`} style:top={`${shell.y}px`}
       style:width={`${shell.w}px`} style:height={`${shell.h}px`}
@@ -1229,13 +1474,13 @@
       <ControllerGuide systemName={cfg.system.short} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
       <div class="hold muted">
         {#if padCount > 0}
-          <span class="ring" style:--p={guideHold}><PadButton btn="east" style={padStyle} /></span> Hold to go back to Controls
+          <span class="ring" style:--p={guideHold}><PadButton btn={menuKeys(padStyle).back} style={padStyle} /></span> Hold to go back to Controls
         {:else}Esc to go back to Controls{/if}
       </div>
     </div>
   {:else if menu}
     <div class="menu-wrap" role="presentation">
-      <div class="menu" data-nav-scope role="dialog" aria-label="Game menu">
+      <div class="menu" data-nav-scope role="dialog" aria-label="Game menu" bind:offsetHeight={menuH}>
         <header>
           {#if cfg.game.cover}<img src={media(cfg.game.cover)} alt="" />{/if}
           <div>
@@ -1266,9 +1511,11 @@
             <label class="vol"><Icon name="volume" /> <span>Volume</span>
               <input type="range" min="0" max="1" step="0.05" value={prefs.audio.volume} oninput={(e) => setVolume(Number(e.currentTarget.value))} aria-label="Volume" />
               <span class="v">{Math.round(prefs.audio.volume * 100)}%</span></label>
+            {#if linkMode}<button onclick={() => showLinkView()}><Icon name="link" /> Screens: {LINK_VIEWS.find((x) => x.id === linkView).name}
+              <span class="v">F4{(prefs.input.ffKey || "none") !== "none" ? ` or ${ffKeyName(prefs.input.ffKey, padStyle, busyLR, combo)}` : ""}</span></button>{/if}
             <button onclick={() => (panel = "display")}><Icon name="monitor" /> Display <span class="v">shaders, border, fullscreen</span></button>
-            {#if !watchMode}<button onclick={() => { firstGuide = false; panel = "controls"; }}><Icon name="pad" /> Controls <span class="v">buttons, fast forward{rewindAllowed() ? ", rewind" : ""}</span></button>{/if}
-            {#if coreOpts.length && !watchMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
+            {#if !watchMode}<button onclick={() => { firstGuide = false; panel = "controls"; }}><Icon name="pad" /> Controls <span class="v">{syncMode ? "buttons" : "buttons, fast forward"}{rewindAllowed() ? ", rewind" : ""}</span></button>{/if}
+            {#if coreOpts.length && !watchMode && !linkMode}<button onclick={() => (panel = "core")}><Icon name="settings" /> Core options</button>{/if}
             <div class="sep"></div>
             {#if !syncMode && !watchMode && !relayMode}<button class:armed={resetArmed} onclick={armReset}><Icon name="restart" /> {resetArmed ? "Press again to reset" : "Reset game"} {#if resetArmed}<span class="v">unsaved progress is lost</span>{/if}</button>{/if}
             <button class="exit" onclick={exitGame}><Icon name="exit" /> {watchMode ? "Stop watching" : relayMode ? (relayManual ? "Leave for now (still your turn)" : "Leave for now (the clock keeps running)") : inLobby && isLobbyHost ? "End game for everyone" : inLobby ? "Leave game" : "Exit game"}</button>
@@ -1305,6 +1552,16 @@
                 <select class="input" value={curVideo.aspect} onchange={(e) => setVideo("aspect", e.currentTarget.value)}>
                   {#each ASPECTS as a}<option value={a.id}>{a.name}</option>{/each}
                 </select></label>
+              {#if has3d}
+                <button class="o" class:hl={show3d} onclick={toggle3d}><span>3D view (beta) <span class="key">F4</span></span><span class="v">{show3d ? "On" : "Off"}</span></button>
+                {#if show3d}
+                  <label class="o"><span>3D camera</span>
+                    <select class="input" value={sysPrefs.camera3d || "diorama"} onchange={(e) => set3d("camera3d", e.currentTarget.value)}>
+                      {#each CAMERAS as c}<option value={c.id}>{c.name}</option>{/each}
+                    </select></label>
+                  <button class="o" onclick={() => set3d("sway3d", sysPrefs.sway3d === false)}><span>3D camera sway</span><span class="v">{sysPrefs.sway3d === false ? "Off" : "On"}</span></button>
+                {/if}
+              {/if}
               {#if SHELLS[cfg.system.id]}
                 <label class="o"><span>Console border <span class="key">F3</span></span>
                   <select class="input" value={curVideo.border ? "1" : ""} onchange={(e) => setVideo("border", !!e.currentTarget.value)}>
@@ -1345,7 +1602,7 @@
               <button class="btn small" onclick={resetRemap}>Reset</button>
             </div>
             <div class="scroll">
-              <p class="muted small">Select a button, then press the {STYLES[padStyle].name} button you want for it; + adds a second one. Saved for every {cfg.system.short} game.</p>
+              <p class="muted small">Select a button, then press the {STYLES[playerStyles[remapPlayer] || padStyle].name} button you want for it; + adds a second one. Saved for every {cfg.system.short} game.</p>
               {#if touchDevice}
                 <div class="row touch-opts">
                   <button class="btn small" class:primary={prefs.input.touchPad !== "off"} onclick={() => { prefs.input.touchPad = prefs.input.touchPad === "off" ? "auto" : "off"; api.put("/api/me/prefs", $state.snapshot(prefs)).catch(() => {}); }}>
@@ -1356,8 +1613,8 @@
                   {/if}
                 </div>
               {/if}
-              <RemapGrid compact buttons={buttonsFor(cfg.system.id)} mapping={playerMapping(prefs.input, sysPrefs.controls, remapPlayer)}
-                style={padStyle} onassign={remap} />
+              <RemapGrid compact buttons={buttonsFor(cfg.system.id)} mapping={playerMapping(prefs.input, sysPrefs.controls, remapPlayer, playerStyles[remapPlayer], cfg.system.id)}
+                style={playerStyles[remapPlayer] || padStyle} onassign={remap} />
 
               {#if !syncMode}
                 <div class="div">Fast forward · every system</div>
@@ -1367,7 +1624,7 @@
                   {/if}
                   <label class="o"><span>Button</span>
                     <select class="input" value={prefs.input.ffKey} onchange={(e) => setInputPref("ffKey", e.currentTarget.value)}>
-                      {#each HOTKEYS as k}<option value={k}>{ffKeyName(k, padStyle)}</option>{/each}
+                      {#each HOTKEYS as k}<option value={k}>{ffKeyName(k, padStyle, busyLR, combo)}</option>{/each}
                     </select></label>
                   <label class="o"><span>Button mode</span>
                     <select class="input" value={prefs.input.ffMode} onchange={(e) => setInputPref("ffMode", e.currentTarget.value)}>
@@ -1379,14 +1636,14 @@
                       {#each FF_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
                     </select></label>
                 </div>
-                {#if hotkeyClash(prefs.input.ffKey)}<p class="warn small"><Icon name="info" /> {ffKeyName(prefs.input.ffKey, padStyle)} is also {hotkeyClash(prefs.input.ffKey)} in {cfg.system.short} games.</p>{/if}
+                {#if !combo.includes(prefs.input.ffKey) && hotkeyClash(prefs.input.ffKey)}<p class="warn small"><Icon name="info" /> {ffKeyName(prefs.input.ffKey, padStyle, busyLR, combo)} is also {hotkeyClash(prefs.input.ffKey)} in {cfg.system.short} games.</p>{/if}
 
                 <div class="div">Rewind · every system</div>
                 {#if rewindAllowed()}
                   <div class="opts">
                     <label class="o"><span>Button <span class="muted">(hold)</span></span>
                       <select class="input" value={prefs.input.rwKey || "none"} onchange={(e) => setInputPref("rwKey", e.currentTarget.value)}>
-                        {#each HOTKEYS as k}<option value={k}>{k === "none" ? "Off" : ffKeyName(k, padStyle)}</option>{/each}
+                        {#each HOTKEYS as k}<option value={k}>{k === "none" ? "Off" : ffKeyName(k, padStyle, busyLR)}</option>{/each}
                       </select></label>
                     <label class="o"><span>Speed</span>
                       <select class="input" value={prefs.input.rwSpeed || "2"} onchange={(e) => setInputPref("rwSpeed", e.currentTarget.value)} disabled={(prefs.input.rwKey || "none") === "none"}>
@@ -1394,7 +1651,7 @@
                       </select></label>
                   </div>
                   {#if prefs.input.rwKey && prefs.input.rwKey !== "none" && prefs.input.rwKey === prefs.input.ffKey}<p class="warn small"><Icon name="info" /> Fast forward and rewind are on the same button.</p>
-                  {:else if hotkeyClash(prefs.input.rwKey)}<p class="warn small"><Icon name="info" /> {ffKeyName(prefs.input.rwKey, padStyle)} is also {hotkeyClash(prefs.input.rwKey)} in {cfg.system.short} games.</p>{/if}
+                  {:else if hotkeyClash(prefs.input.rwKey)}<p class="warn small"><Icon name="info" /> {ffKeyName(prefs.input.rwKey, padStyle, busyLR)} is also {hotkeyClash(prefs.input.rwKey)} in {cfg.system.short} games.</p>{/if}
                   {#if prefs.input.rwKey && prefs.input.rwKey !== "none" && !rewindOn}<p class="muted small">Rewind starts working the next time you start a game.</p>{/if}
                 {:else}
                   <p class="muted small">Not available for {cfg.system.short}: its save states are too big to keep a rewind history without slowing the game. The button you pick on an NES, SNES, Genesis or handheld game works here too.</p>
@@ -1414,16 +1671,16 @@
           </div>
         {/if}
         <div class="hint muted">
-          <span><PadButton btn="east" style={padStyle} /> Back</span>
-          <span><PadButton btn="south" style={padStyle} /> Select</span>
+          <span><PadButton btn={menuKeys(padStyle).back} style={padStyle} /> Back</span>
+          <span>{#each menuKeys(padStyle).ok as k}<PadButton btn={k} style={padStyle} />{/each} Select</span>
           <span>←→ Change values</span>
           <span>Esc Close</span>
         </div>
       </div>
       {#if panel === "main" && vw >= 1280 && !watchMode}
-        <aside class="guide-side" aria-label="Your controls">
+        <aside class="guide-side" aria-label="Your controls" style:height={menuH ? `${menuH}px` : null}>
           <div class="gs-h">Your controls for {cfg.system.short}</div>
-          <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
+          <ControllerGuide systemName={cfg.system.short} fill live={false} systemId={cfg.system.id} input={prefs.input} sysControls={sysPrefs.controls} style={guideStyle} />
           <div class="muted small gs-f">Open <b>Controls</b> to change or test your buttons.</div>
         </aside>
       {/if}
@@ -1457,7 +1714,8 @@
   <!-- being watched: spectators' messages as a big notice at the top (lobby chat stays small) -->
   {#if inLobby || !watchMode}<ChatPopups myId={cfg?.user_id} big={!inLobby} />{/if}
   {#if syncMode && started && syncStatus && syncStatus.phase !== "running"}
-    <div class="busy"><div class="spinner"></div>{syncStatus.phase === "host-left" ? "The host left the game" : isLobbyHost ? "Waiting for the other players to load…" : "Connecting to the host…"}</div>
+    <div class="busy"><div class="spinner"></div>{syncStatus.phase === "host-left" ? "The host left the game" : isLobbyHost ? "Waiting for the other players to load…" : "Connecting to the host…"}
+      {#if syncSlow}<div class="slow">Playing two accounts on one computer? Keep both game windows on screen, side by side: a browser pauses a game whose window is minimized or covered.</div>{/if}</div>
   {:else if syncMode && syncStatus?.waitingFor?.length}
     <div class="hosting">Waiting for Player {syncStatus.waitingFor.map((s) => s + 1).join(" & ")}…</div>
   {/if}
@@ -1483,14 +1741,17 @@
           <Icon name="shrink" size={20} /><span>TV view</span>
         </button>
       </div>
-    {:else if hasShell}
-      <!-- handhelds: console border on/off, bottom right, shown with the volume bar on mouse movement -->
+    {:else if linkMode || hasShell}
+      <!-- link cable: whose screens to show. handhelds: console border on/off, bottom right, shown with the volume bar on mouse movement -->
       <div class="volbar shellbar" class:shown={volShown} role="group" aria-label="Console border"
         onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
-        <button class="wide" tabindex="-1" onclick={(e) => { toggleBorder(); e.currentTarget.blur(); }} title={curVideo.border ? "Full screen: hide the console (F3)" : "Show the console around the game (F3)"}>
+        {#if linkMode}<button class="wide" tabindex="-1" onclick={(e) => { showLinkView(); e.currentTarget.blur(); }} title="Next view: my screen, side by side, other screen in the corner (F4)">
+          <Icon name="link" size={20} /><span>{LINK_VIEWS.find((x) => x.id === linkView).name}</span>
+        </button>{/if}
+        {#if hasShell && !linkSide}<button class="wide" tabindex="-1" onclick={(e) => { toggleBorder(); e.currentTarget.blur(); }} title={curVideo.border ? "Full screen: hide the console (F3)" : "Show the console around the game (F3)"}>
           <Icon name={curVideo.border ? "expand" : "shrink"} size={20} />
           <span>{curVideo.border ? "Full screen" : "Console view"}</span>
-        </button>
+        </button>{/if}
       </div>
     {/if}
   {/if}
@@ -1530,6 +1791,9 @@
   .shell { position: fixed; z-index: 1; pointer-events: none; max-width: none; user-select: none; }
   .lcd { position: fixed; }
   #game { width: 100%; height: 100%; }
+  .seam { position: fixed; z-index: 1; width: 4px; margin-left: -2px; background: #000; pointer-events: none; }
+  .view3d { position: fixed; display: block; touch-action: none; cursor: grab; }
+  .view3d:active { cursor: grabbing; }
   .loading {
     position: fixed; inset: 0; display: grid; place-items: center; z-index: 5;
     background: linear-gradient(rgba(5, 4, 18, 0.82), rgba(5, 4, 18, 0.95)), var(--bg); background-size: cover; background-position: center;
@@ -1550,7 +1814,7 @@
 
   .menu-wrap { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; gap: 1.2rem; padding: 4vh 1rem; background: rgba(4, 3, 14, 0.62); backdrop-filter: blur(4px); animation: fade 0.15s ease; }
   @keyframes fade { from { opacity: 0; } }
-  .menu { width: min(480px, 94vw); max-height: 88vh; padding: 1.5rem 1.4rem 1.1rem; display: flex; flex-direction: column; gap: 0.9rem; overflow-y: auto;
+  .menu { flex: none; width: min(480px, 94vw); max-height: 88vh; padding: 1.5rem 1.4rem 1.1rem; display: flex; flex-direction: column; gap: 0.9rem; overflow-y: auto;
     border-radius: 22px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface-solid) 90%, transparent);
     box-shadow: 0 40px 100px -20px rgba(0,0,0,.85); animation: pop 0.2s cubic-bezier(.2,.8,.3,1); }
   @keyframes pop { from { transform: scale(0.96); opacity: 0; } }
@@ -1605,7 +1869,7 @@
     border-radius: 99px; background: rgba(8, 6, 24, 0.72); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px); color: #fff;
     opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.3s, transform 0.3s; }
   .volbar.shown { opacity: 1; transform: none; pointer-events: auto; }
-  .shellbar { position: fixed; right: 1rem; bottom: 1rem; z-index: 16; padding: 0.35rem; }
+  .shellbar { gap: 0.2rem; position: fixed; right: 1rem; bottom: 1rem; z-index: 16; padding: 0.35rem; }
   .volbar button.wide { width: auto; height: 34px; padding: 0 0.9rem 0 0.6rem; border-radius: 99px; display: flex; gap: 0.5rem; font-size: 0.85rem; font-weight: 600; }
   .volbar button { all: unset; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
   .volbar button:hover { background: rgba(255,255,255,.12); }
@@ -1616,8 +1880,9 @@
   .volbar .pct { min-width: 2ch; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.8; }
   .hosting .live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
   .busy, .flash { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); padding: 0.7rem 1.2rem; border-radius: 12px; background: rgba(10, 8, 30, 0.9); border: 1px solid var(--line); display: flex; gap: 0.8rem; align-items: center; font-weight: 500; }
-  .busy { top: 45%; }
-  .guide-side { width: min(700px, 46vw); padding: 1rem 1.1rem 0.8rem; border-radius: 22px; background: rgba(14, 12, 34, 0.92); border: 1px solid var(--line);
+  .busy { top: 45%; flex-wrap: wrap; justify-content: center; max-width: min(34rem, 92vw); }
+  .busy .slow { flex-basis: 100%; margin-top: 0.2rem; font-weight: 400; font-size: 0.85rem; opacity: 0.75; text-align: center; }
+  .guide-side { flex: 0 1 1300px; min-width: 0; display: flex; flex-direction: column; padding: 1rem 1.1rem 0.8rem; border-radius: 22px; background: rgba(14, 12, 34, 0.92); border: 1px solid var(--line);
     box-shadow: 0 30px 80px -20px #000; animation: fade 0.15s ease; }
   .gs-f { text-align: center; margin-top: 0.2rem; }
   .gs-h { font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin-bottom: 0.3rem; }

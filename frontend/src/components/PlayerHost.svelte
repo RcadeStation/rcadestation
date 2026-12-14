@@ -23,6 +23,7 @@
     qs.set("pslot", p.netplay.slot);
     qs.set("host", p.netplay.host);
     if (p.netplay.sync) { qs.set("sync", "1"); qs.set("slots", (p.netplay.slots || []).join(",")); }
+    if (p.netplay.link) { qs.set("link", p.netplay.link.join(",")); qs.set("run", p.netplay.run); }
   }
   if (p.relay) qs.set("relay", p.relay);
   if (p.watch) {

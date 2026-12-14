@@ -131,7 +131,9 @@ void rcade_streams_scan(INT32 nAction)
     p.write_text(s, encoding="latin-1")
 
 edit("burner/libretro/retro_memory.cpp", "\tBurnAreaScan(nAction, 0);\n",
-     f"\tBurnAreaScan(nAction, 0);\n\t{{ extern void rcade_streams_scan(INT32); rcade_streams_scan(nAction); }}\t// {TAG}\n")
+     "\tBurnAreaScan(nAction, 0);\n"
+     "\t{ extern void rcade_streams_scan(INT32); rcade_streams_scan(nAction); }\n"
+     f"\t{{ extern void rcade_rand_scan(INT32); rcade_rand_scan(nAction); }}\t// {TAG}\n")
 
 # --- netplay from the first frame ---
 # FBNeo normally learns it is in a netplay game from the first netplay save
@@ -152,5 +154,181 @@ edit("burner/libretro/retro_common.cpp",
 edit("burner/libretro/libretro.cpp",
      "\t\tif (bIsNeogeoCartGame && nMemcardMode != 0)\n",
      f"\t\tif (bIsNeogeoCartGame && nMemcardMode != 0 && !kNetGame)\t// {TAG}\n")
+
+# --- what runahead saves, rollback needs too ---
+# A few parts are saved only for single-instance runahead (ACB_RUNAHEAD): it
+# loads a state into the same running machine, which is exactly what a
+# rollback does. Without them a rewind kept the newer contents: the serial
+# EEPROM's memory (CPS2 and many other boards write their settings into it,
+# CPS2 games at boot), and the libretro diagnostic-buttons hold counter.
+edit("burn/devices/eeprom.cpp",
+     "\t\tif (nAction & ACB_RUNAHEAD) {\n\t\t\t// we _must_ scan eeprom data",
+     f"\t\tif (nAction & (ACB_RUNAHEAD | ACB_NET_OPT)) {{\t// {TAG}: a rollback loads into the running machine too\n\t\t\t// we _must_ scan eeprom data")
+edit("burner/libretro/retro_memory.cpp",
+     "\tif (nAction & ACB_RUNAHEAD)\n\t\tSCAN_VAR(nDiagInputHoldCounter);",
+     f"\tif (nAction & (ACB_RUNAHEAD | ACB_NET_OPT))\t// {TAG}\n\t\tSCAN_VAR(nDiagInputHoldCounter);")
+
+# --- MAME-style chip fields that only netplay states carry ---
+# Chips ported from MAME register their state with state_save_register_*; on
+# load a postload function rewrites the chip's registers to rebuild what was
+# not saved. A few rebuilt values also depend on fields that are neither saved
+# nor rebuilt, so a rollback rebuilt them from the newer timeline's leftovers.
+# The FM chips (YM2203/2608/2610) are the case found: an operator's key-scale
+# rate and the channel's key code feed the envelope rates the postload
+# recomputes, and 1943 and the Neo Geo drifted within seconds. Such fields are
+# registered as netplay-only entries: scanned (before the postload runs) only
+# in netplay states, so ordinary save states keep their format.
+edit("burn/burn.cpp",
+     "struct BurnStateEntry { BurnStateEntry* pNext; BurnStateEntry* pPrev; char szName[256]; void* pValue; UINT32 nSize; };\n",
+     "struct BurnStateEntry { BurnStateEntry* pNext; BurnStateEntry* pPrev; char szName[256]; void* pValue; UINT32 nSize; INT32 rcade_net; };\n"
+     f"static INT32 rcade_net_next = 0;\t// {TAG}\n")
+edit("burn/burn.cpp",
+     "\tmemset(pNewEntry, 0, sizeof(BurnStateEntry));\n",
+     f"\tmemset(pNewEntry, 0, sizeof(BurnStateEntry));\n\tpNewEntry->rcade_net = rcade_net_next;\t// {TAG}\n")
+edit("burn/burn.cpp",
+     "\t\t\tdo {\n\t\t\t   \tba.Data\t\t= pCurrentEntry->pValue;\n",
+     f"\t\t\tdo {{\n\t\t\t\tif (pCurrentEntry->rcade_net && ~nAction & ACB_NET_OPT) continue;\t// {TAG}\n\t\t\t   \tba.Data\t\t= pCurrentEntry->pValue;\n")
+edit("burn/burn.cpp",
+     "// wrapper functions\n",
+     "// wrapper functions\n\n"
+     f"// {TAG}: an entry scanned only in netplay states\n"
+     "extern \"C\" void state_save_register_rcade_net(const char* module, INT32 instance, const char* name, void* val, UINT32 size)\n"
+     "{\n\trcade_net_next = 1;\n\tBurnStateRegister(module, instance, name, val, size);\n\trcade_net_next = 0;\n}\n")
+edit("burn/snd/fm.c",
+     "static void FMsave_state_channel(const char *name,int num,FM_CH *CH,int num_ch)\n{\n",
+     f"void state_save_register_rcade_net(const char* module, INT32 instance, const char* name, void* val, UINT32 size);\t// {TAG}\n"
+     "static void FMsave_state_channel(const char *name,int num,FM_CH *CH,int num_ch)\n{\n")
+edit("burn/snd/fm.c",
+     "\t\t\tstate_save_register_UINT32(state_name, num, \"key\"        , &SLOT->key, 1);\n",
+     "\t\t\tstate_save_register_UINT32(state_name, num, \"key\"        , &SLOT->key, 1);\n"
+     f"\t\t\tstate_save_register_rcade_net(state_name, num, \"ksr\", &SLOT->ksr, sizeof SLOT->ksr);\t// {TAG}\n"
+     "\t\t\tstate_save_register_rcade_net(state_name, num, \"Incr\", &SLOT->Incr, sizeof SLOT->Incr);\n")
+edit("burn/snd/fm.c",
+     "\t\tstate_save_register_UINT32(state_name, num, \"phasestep\"   , &CH->fc , 1);\n",
+     "\t\tstate_save_register_UINT32(state_name, num, \"phasestep\"   , &CH->fc , 1);\n"
+     f"\t\tstate_save_register_rcade_net(state_name, num, \"kcode\", &CH->kcode, sizeof CH->kcode);\t// {TAG}\n"
+     "\t\tstate_save_register_rcade_net(state_name, num, \"block_fnum\", &CH->block_fnum, sizeof CH->block_fnum);\n")
+
+# The YM2608 and YM2610 (Neo Geo) states also leave out the envelope and LFO
+# clocks that the YM2203's state has, and the 3-slot mode's block/fnum.
+for chip in ("F2608", "F2610"):
+    edit("burn/snd/fm.c",
+         f"\t\tstate_save_register_UINT8 (statename, num, \"slot3kc\" , {chip}->OPN.SL3.kcode, 3);\n",
+         f"\t\tstate_save_register_UINT8 (statename, num, \"slot3kc\" , {chip}->OPN.SL3.kcode, 3);\n"
+         + "".join(f"\t\tstate_save_register_rcade_net(statename, num, \"{n}\", &{chip}->OPN.{n}, sizeof {chip}->OPN.{n});\t// {TAG}\n"
+                   for n in ("SL3.block_fnum", "eg_cnt", "eg_timer", "eg_timer_add", "eg_timer_overflow", "lfo_cnt", "lfo_inc")))
+
+# The LFO's current output is kept in two globals shared by all OPN chips: a
+# rollback kept the newer timeline's value until the LFO next stepped.
+edit("burn/snd/fm.c",
+     "\tstate_save_register_UINT8 (state_name, num, \"index\"   , &ST->index   , 1);\n",
+     "\tstate_save_register_UINT8 (state_name, num, \"index\"   , &ST->index   , 1);\n"
+     f"\tstate_save_register_rcade_net(state_name, num, \"LFO_AM\", &LFO_AM, sizeof LFO_AM);\t// {TAG}\n"
+     "\tstate_save_register_rcade_net(state_name, num, \"LFO_PM\", &LFO_PM, sizeof LFO_PM);\n")
+
+# Upstream bug: after a load, the FM register rewrite runs r < 0xb6, so register
+# 0xb6 (the third channel of each bank: L/R pan, AMS, PMS) is never restored
+# and that channel keeps the newer timeline's vibrato depth. The YM2203 has no
+# 0xb4-0xb6 registers; the YM2608 and YM2610 do.
+for chip in ("F2608", "F2610"):
+    edit("burn/snd/fm.c",
+         f"\t\tfor(r=0xb0;r<0xb6;r++)\n\t\t\tif((r&3) != 3)\n\t\t\t{{\n\t\t\t\tOPNWriteReg(&{chip}->OPN,r,{chip}->REGS[r]);",
+         f"\t\tfor(r=0xb0;r<0xb7;r++)\t// {TAG}: was r<0xb6, skipping 0xb6\n\t\t\tif((r&3) != 3)\n\t\t\t{{\n\t\t\t\tOPNWriteReg(&{chip}->OPN,r,{chip}->REGS[r]);")
+
+# The YM2612 in fm.c (some Sega arcade boards) has the same two gaps.
+edit("burn/snd/fm.c",
+     "\t\tstate_save_register_UINT8  (statename, num, \"slot3kc\" , FM2612[num].OPN.SL3.kcode, 3);\n",
+     "\t\tstate_save_register_UINT8  (statename, num, \"slot3kc\" , FM2612[num].OPN.SL3.kcode, 3);\n"
+     + "".join(f"\t\tstate_save_register_rcade_net(statename, num, \"{n}\", &FM2612[num].OPN.{n}, sizeof FM2612[num].OPN.{n});\t// {TAG}\n"
+               for n in ("SL3.block_fnum", "eg_cnt", "eg_timer", "eg_timer_add", "eg_timer_overflow", "lfo_cnt", "lfo_inc")))
+edit("burn/snd/fm.c",
+     "\t\tfor(r=0xb0;r<0xb6;r++)\n\t\t\tif((r&3) != 3)\n\t\t\t{\n\t\t\t\tOPNWriteReg(&FM2612[num].OPN,r,FM2612[num].REGS[r]);",
+     f"\t\tfor(r=0xb0;r<0xb7;r++)\t// {TAG}: was r<0xb6, skipping 0xb6\n\t\t\tif((r&3) != 3)\n\t\t\t{{\n\t\t\t\tOPNWriteReg(&FM2612[num].OPN,r,FM2612[num].REGS[r]);")
+
+# --- driver data a rewind needs ---
+# Taito Misc (Rastan, Rainbow Islands, Volfied, ...) carries leftover CPU cycles
+# from frame to frame in nCyclesExtra but never saved them (the only one of the
+# ~100 drivers with that carry).
+edit("burn/drv/taito/d_taitomisc.cpp",
+     "\tif (nAction & ACB_DRIVER_DATA) {\n\t\tSekScan(nAction);\n\t\tZetScan(nAction);\n",
+     "\tif (nAction & ACB_DRIVER_DATA) {\n\t\tSekScan(nAction);\n\t\tZetScan(nAction);\n"
+     f"\t\tif (nAction & ACB_NET_OPT) SCAN_VAR(nCyclesExtra);\t// {TAG}\n")
+
+# Upstream typo: the SSG-EG release step tested the chip type with `=`, so the
+# first SSG-EG note to release turned any YM2203/2608/2610 into a "YM2612" for
+# good (other envelope rate tables from then on). The type is not saved, so
+# after a rollback the two machines disagreed (Data East's 1980s boards). The
+# test was always true, so the release step itself is kept as it sounded; only
+# the accidental change of chip type goes.
+edit("burn/snd/fm.c",
+     "if ((SLOT->ssg&0x08) && ((OPN->type = TYPE_YM2612) || (OPN->type = TYPE_YM2608)))\n",
+     f"if (SLOT->ssg&0x08)\t// {TAG}: was && ((OPN->type = TYPE_YM2612) || (OPN->type = TYPE_YM2608)), assignments\n")
+
+# VLM5030 speech (Konami's Track & Field, Yie Ar Kung-Fu, Jail Break; Nintendo's
+# Punch-Out!!): after a load it re-derives the current filter from the old and
+# target frames by a formula that does not match what was being played, and
+# the next frame it had read (new_*) is not saved at all. Netplay states keep
+# the exact values, read after that re-derivation so they win.
+edit("burn/snd/vlm5030.cpp",
+     "\t\t\tvlm5030_restore_state(i);\n",
+     "\t\t\tvlm5030_restore_state(i);\n"
+     f"\t\t\tif (nAction & ACB_NET_OPT) {{\t// {TAG}\n"
+     "\t\t\t\tSCAN_VAR(chip->new_energy); SCAN_VAR(chip->new_pitch); SCAN_VAR(chip->new_k);\n"
+     "\t\t\t\tSCAN_VAR(chip->current_energy); SCAN_VAR(chip->current_pitch); SCAN_VAR(chip->current_k);\n"
+     "\t\t\t\tSCAN_VAR(chip->current_position); SCAN_VAR(chip->fill_buffer_hack);\n"
+     "\t\t\t\tScanVar(chip->output, chip->samples_per_frame * sizeof(INT16), \"vlm5030 output\");\n"
+     "\t\t\t}\n")
+
+# --- rand() ---
+# A few drivers and chips call the C library's rand(): the VLM5030's noise,
+# the vector games' colours, Galaxian/Exidy/Battle Cross/Donkey Kong/Pac-Man
+# reads, ... Its state is in neither machine's save state, and other code in
+# the page shares it. Those calls now use one generator of FBNeo's own, reset
+# to a fixed seed when a game starts (as an unseeded rand() was) and saved in
+# netplay states.
+edit("burn/burn.cpp",
+     "\tBurnRandomInit();\n\tBurnSoundDCFilterReset();\n",
+     f"\tBurnRandomInit();\n\t{{ extern void rcade_rand_reset(); rcade_rand_reset(); }}\t// {TAG}\n\tBurnSoundDCFilterReset();\n")
+edit("burn/burn.cpp",
+     "void BurnRandomInit()\n",
+     f"// {TAG}: the drivers' rand(), with a state that netplay saves\n"
+     "static UINT64 rcade_rand_state = 1;\n"
+     "extern \"C\" int rcade_rand(void) { rcade_rand_state = rcade_rand_state * 6364136223846793005ULL + 1442695040888963407ULL; return (int)((rcade_rand_state >> 33) & 0x7fffffff); }\n"
+     "void rcade_rand_reset() { rcade_rand_state = 1; }\n"
+     "void rcade_rand_scan(INT32 nAction) { if (nAction & ACB_NET_OPT) ScanVar(&rcade_rand_state, sizeof(rcade_rand_state), \"rcade_rand\"); }\n\n"
+     "void BurnRandomInit()\n")
+for rel in ["burn/devices/atarirle.cpp", "burn/devices/avgdvg.cpp", "burn/drv/galaxian/d_galaxian.cpp",
+            "burn/drv/pre90s/d_battlex.cpp", "burn/drv/pre90s/d_darkmist.cpp", "burn/drv/pre90s/d_exidy.cpp",
+            "burn/drv/pre90s/d_pacman.cpp", "burn/drv/pre90s/d_dkong.cpp", "burn/drv/pst90s/d_blackt96.cpp",
+            "burn/drv/pst90s/d_gaiden.cpp", "burn/drv/pst90s/d_macrossp.cpp", "burn/drv/pst90s/d_metro.cpp",
+            "burn/drv/pst90s/d_tecmo16.cpp", "burn/drv/taito/d_crbaloon.cpp", "burn/snd/vlm5030.cpp"]:
+    q = root / rel
+    t = q.read_text(encoding="latin-1")
+    if "rcade_rand" in t:
+        continue
+    t2 = re.sub(r"(?<![_A-Za-z0-9>.])rand\(\)", "rcade_rand()", t)
+    if t2 == t:
+        sys.exit(f"no rand() in {rel}")
+    q.write_text(f"extern \"C\" int rcade_rand(void);\t// {TAG}\n" + t2, encoding="latin-1")
+
+# Galaxian-board stars (Scramble, Super Cobra, ...): the blink timer's start
+# frame was not saved, so after a rollback the stars blinked on another frame.
+edit("burn/drv/galaxian/gal_run.cpp",
+     "\t\tSCAN_VAR(GalStarsLastFrame);\n",
+     "\t\tSCAN_VAR(GalStarsLastFrame);\n"
+     f"\t\tif (nAction & ACB_NET_OPT) {{ extern INT32 GalBlinkTimerStartFrame; SCAN_VAR(GalBlinkTimerStartFrame); }}\t// {TAG}\n")
+
+# Biquad filters keep sample history. The K054539's echo filters (Konami GX)
+# and the MSM5205's (Rygar and many more) are not in the state: netplay states
+# save them. (Saving every filter was tried: the uPD7759's then differed on
+# Sega boards, so only these two.)
+edit("burn/snd/k054539.cpp",
+     "\t\tSCAN_VAR(info->cur_limit);\n",
+     "\t\tSCAN_VAR(info->cur_limit);\n"
+     f"\t\tif (nAction & ACB_NET_OPT) {{ info->biquad[0].scan(); info->biquad[1].scan(); }}\t// {TAG}\n")
+edit("burn/snd/msm5205.cpp",
+     "\t\t\tSCAN_VAR(voice->clock);\n",
+     "\t\t\tSCAN_VAR(voice->clock);\n"
+     f"\t\t\tif (nAction & ACB_NET_OPT) voice->biquad.scan();\t// {TAG}\n")
 
 print("patched", root.parent)

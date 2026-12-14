@@ -57,7 +57,9 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Run-ahead:** lower input latency on capable systems, with a latency and frame-time stats overlay.
 - **ROM patches:** apply IPS/BPS patches at load time (fan translations, bug fixes, quality-of-life hacks) without touching the original game file.
 - **Room lighting follows the game:** the colors at the edges of the screen drive your room lights, like Philips Ambilight. Home Assistant comes first, since it already reaches Zigbee, Hue and most other smart bulbs. WLED light strips and Hue directly could follow.
-- **2.5D view for NES games:** an optional diorama view. The game runs as usual, while the browser rebuilds each frame in 3D from the NES graphics chip's own data (background tiles as raised blocks, sprites standing forward, a tilted camera with gentle parallax). It's purely visual, so netplay and achievements are unaffected. Generic at first; optional hand-made profiles for individual games could follow. Our own work, not based on any commercial 3D emulator.
+- **3D view for NES games (beta, first version working):** press F4 in a NES or Famicom Disk game to see it as a diorama. The game runs as usual, while the browser rebuilds each frame in 3D from the NES graphics chip's own data, with light, shadows and a camera you can turn. It works with every game without a hand-made profile: the view watches the game and learns which tiles are solid ground (characters stand on them) and which are scenery (characters walk in front of them). It's purely visual, so netplay and achievements are unaffected. Our own work, not based on any commercial 3D emulator. Still to come:
+  - **A longer view:** show the level beyond the edges of the NES picture, from the parts held in the console's memory and the parts already passed (single player only, so nobody gets an advantage).
+  - **Profiles and an editor:** click a tile to set its depth by hand, and share the result with other players.
 - **"Where was I?" when you resume:** opening a save shows a short recap: the last screenshots from your previous session, time played, and progress read from the game (area, level, party). For RPGs it can go further: community-made progress maps turn a game's story flags into "you just beat X; next, head to Y", with hints that stay spoiler-free unless you ask for more.
 - **Game-aware overlays:** read a game's memory (as RetroAchievements does) to show live extras: an RPG party and quest panel, a map tracker, boss health bars, a time-on-this-level counter. Made per game by the community.
 - **Instant replays and shareable runs:** rollback cores replay exactly, so a session can be stored as just its inputs (a few kilobytes): an instant replay button, runs shared as a link, and jumping to any moment.
@@ -69,7 +71,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - **Weekly challenge:** a featured game with the same starting point for everyone and a score or time leaderboard.
 
 ### Play together, in new ways
-- **Link cable over the internet:** trade and battle in Pokémon, or play head-to-head Tetris, with a friend in another browser, as if a Game Boy link cable connected you. The link-cable data travels over the same connection netplay uses, through RcadeStation's patched cores. Game Boy and Game Boy Color first, Game Boy Advance after.
+- **Link cable over the internet:** ✅ done in 0.4.0: trade and battle in Pokémon, or play head-to-head Tetris, with a friend in another browser, as if a link cable connected you. Game Boy / Color, Game Boy Advance, Game Gear and Neo Geo Pocket. Still to come: the GBA wireless adapter (Pokémon's Union Room).
 - **Pass the controller:** ✅ first version done: the community beats a game together in relay. Each player gets a turn (a set time or one level), then the save goes to the next person in the queue. Anyone can follow the run live in watch mode.
 - **Watchers mess with the game:** people watching your session vote to trigger effects in your game, like low gravity, a swapped palette, extra enemies or reversed controls. The effects are memory edits, built on the game memory maps RetroAchievements already has. It's opt-in for the player, with an off switch at any time.
 - **Replays you can take over:** a session is recorded as button presses (a few KB instead of a video) and plays back in the browser at the original quality. Press **"Take over from here"** while watching to keep playing from that exact frame. The same recordings give:
@@ -107,6 +109,8 @@ Ideas we like that make most sense once RcadeStation has a bigger audience:
 ---
 
 ## Already done
+
+**0.4.0-beta:** Link cable over the internet for Game Boy / Color, Game Boy Advance, Game Gear and Neo Geo Pocket; 436 more arcade games (all of Neo Geo) play in sync online instead of streaming; no more crackling sound in online games; 3D view for NES games (beta); each system's own controller in the controller guide; 8BitDo SN30 Pro and M30; Core health charts.
 
 **0.3.1-beta:** Rewind and a shorter game menu; arcade stick for touch controls (arcade and fighting games); console borders in one click; single-track .bin uploads; nightly boot tests and safe core updates (both optional); exact Famicom Disk System states; the controller selection stays on your game.
 

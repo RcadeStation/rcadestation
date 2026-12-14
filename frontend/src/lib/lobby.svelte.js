@@ -59,6 +59,14 @@ export function disconnectLobby() {
   ws?.close();
 }
 
+/** Systems whose games can be joined by a link cable (on this server's cores); with
+ *  a system, only those whose games plug into its games (Game Boy Advance, Game Gear and Neo Geo Pocket games link
+ *  only with each other). */
+export const linkSystems = (withSystem = null) => {
+  const cable = withSystem && app.systems.find((s) => s.id === withSystem)?.link;
+  return app.systems.filter((s) => s.link && (!cable || s.link === cable)).map((s) => s.id);
+};
+
 /** Watch what another user is playing (input sync: no video stream). */
 export function watchUser(userId) {
   send("watch", { user_id: userId });
@@ -142,7 +150,7 @@ function handle(m) {
     case "start":
       app.sheet = null;
       app.playing = { id: m.game_id, slot: null, fresh: true,
-        netplay: { lobby: m.lobby, role: m.role, slot: m.slot, host: m.host_id, sync: !!m.sync, slots: m.slots || [] } };
+        netplay: { lobby: m.lobby, role: m.role, slot: m.slot, host: m.host_id, sync: !!m.sync, slots: m.slots || [], link: m.link || null, run: m.run || null } };
       break;
     case "end":
       if (app.playing?.netplay && app.playing.netplay.role !== "host") {

@@ -10,6 +10,14 @@ If the server's current save no longer matches that base, another device
 wrote in the meantime. The newest write still becomes current (that device
 is playing right now and would keep sending it), but the copy it replaced
 is pinned in the history and the game page offers it back.
+
+Cartridge clocks (Game Boy: Pokemon Gold, Silver, Crystal) run on while the
+console is off. What they need kept is one number, the moment the clock was
+at zero, stored beside the save (rtc). A writer that doesn't know it leaves
+it as it was.
+
+A link cable game writes two players' saves at once (put_pair): both or
+neither, so a trade can never end up in only one of them.
 """
 from __future__ import annotations
 
@@ -41,7 +49,10 @@ def init_tables(c) -> None:
               " device_id TEXT, device TEXT,"
               " reason TEXT NOT NULL DEFAULT 'play',"   # play | restored | conflict | blank
               " pinned INTEGER NOT NULL DEFAULT 0,"      # kept through pruning (a conflict's other copy)
-              " conflict_with INTEGER)")                 # reason=conflict: the version this write replaced
+              " conflict_with INTEGER,"                  # reason=conflict: the version this write replaced
+              " rtc INTEGER)")                           # cartridge clock, see above
+    if "rtc" not in {r[1] for r in c.execute("PRAGMA table_info(save_versions)")}:
+        c.execute("ALTER TABLE save_versions ADD COLUMN rtc INTEGER")
     c.execute("CREATE INDEX IF NOT EXISTS save_versions_ug ON save_versions(user_id, game_id, created_at)")
 
 
@@ -72,8 +83,27 @@ def _uniform(data: bytes) -> bool:
     return not data.strip(data[:1])
 
 
+def rtc_value(text: str | None) -> int | None:
+    """A cartridge clock's starting moment as a player sent it: unix seconds, or None."""
+    return int(text) if text and text.isascii() and text.isdigit() and 0 < int(text) < 1 << 40 else None
+
+
 def current(uid: int, gid: int) -> dict | None:
     return db.q1("SELECT * FROM saves WHERE user_id=? AND game_id=?", (uid, gid))
+
+
+def current_file(uid: int, gid: int) -> Path | None:
+    """The current save's file. The database decides which save that is: if the
+    server stopped between writing the file and the row (two saves of a link
+    game are one database step, but two files), the kept copy is put back."""
+    row, p = current(uid, gid), current_path(uid, gid)
+    if not row:
+        return None
+    if not p.exists() or hashlib.sha1(p.read_bytes()).hexdigest() != row["sha1"]:
+        b = _blob(uid, gid, row["sha1"])
+        if b.exists():
+            _write(p, b.read_bytes())
+    return p if p.exists() else None
 
 
 def _seed(uid: int, gid: int) -> None:
@@ -98,48 +128,84 @@ def _newest(uid: int, gid: int) -> dict | None:
                  (uid, gid))
 
 
-def _set_current(uid: int, gid: int, data: bytes, sha: str, name: str, now: int) -> None:
+def _set_current(uid: int, gid: int, data: bytes, sha: str, name: str, now: int, rtc: int | None = None) -> None:
     _write(current_path(uid, gid), data)
-    db.run("INSERT INTO saves(user_id, game_id, file_name, size, sha1, updated_at) VALUES(?,?,?,?,?,?)"
+    db.run("INSERT INTO saves(user_id, game_id, file_name, size, sha1, updated_at, rtc) VALUES(?,?,?,?,?,?,?)"
            " ON CONFLICT(user_id, game_id) DO UPDATE SET file_name=excluded.file_name, size=excluded.size,"
-           " sha1=excluded.sha1, updated_at=excluded.updated_at", (uid, gid, name, len(data), sha, now))
+           " sha1=excluded.sha1, updated_at=excluded.updated_at, rtc=excluded.rtc", (uid, gid, name, len(data), sha, now, rtc))
 
 
 def _add_version(uid: int, gid: int, data: bytes, sha: str, name: str, now: int, device_id: str | None,
-                 device: str | None, reason: str, conflict_with: int | None = None) -> int:
+                 device: str | None, reason: str, conflict_with: int | None = None, rtc: int | None = None) -> int:
     b = _blob(uid, gid, sha)
     if not b.exists():
         _write(b, data)
     cur = db.run("INSERT INTO save_versions(user_id, game_id, sha1, size, file_name, created_at, device_id, device,"
-                 " reason, conflict_with) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                 (uid, gid, sha, len(data), name, now, device_id, device, reason, conflict_with))
+                 " reason, conflict_with, rtc) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                 (uid, gid, sha, len(data), name, now, device_id, device, reason, conflict_with, rtc))
     return cur.lastrowid
 
 
-def put(uid: int, gid: int, data: bytes, name: str, base: str | None, device_id: str | None, device: str | None) -> dict:
+def _blanks_progress(uid: int, gid: int, data: bytes) -> bool:
+    """A blank save never replaces real progress: that's a core that started
+    without the save loaded, not a player who wiped it."""
+    p = current_path(uid, gid)
+    return bool(current(uid, gid)) and _uniform(data) and p.exists() and not _uniform(p.read_bytes())
+
+
+def put(uid: int, gid: int, data: bytes, name: str, base: str | None, device_id: str | None, device: str | None,
+        rtc: int | None = None) -> dict:
     """Store a save sent by a player. Returns what the player should know."""
+    with db.tx():
+        return _put(uid, gid, data, name, base, device_id, device, rtc, "play")
+
+
+def put_pair(halves: list[dict]) -> list[dict] | None:
+    """Store the saves of both players of a link cable game, or neither (None).
+    Each half: uid, gid, data, name, base, rtc, device_id, device; a game that
+    keeps no save has no data."""
+    with db.tx():
+        kept = [h for h in halves if h["data"]]
+        if any(_blanks_progress(h["uid"], h["gid"], h["data"]) for h in kept):
+            return None
+        return [_put_link_half(h) if h["data"] else {"ok": True, "sha1": None} for h in halves]
+
+
+def _put_link_half(h: dict) -> dict:
+    sha = hashlib.sha1(h["data"]).hexdigest()
+    row = current(h["uid"], h["gid"])
+    if sha == h["base"] or (not row and _uniform(h["data"])):
+        # still the save this player brought (which may have moved on elsewhere), or nothing saved yet
+        return {"ok": True, "sha1": h["base"], "unchanged": True}
+    return _put(h["uid"], h["gid"], h["data"], h["name"], h["base"], h["device_id"], h["device"], h["rtc"], "link")
+
+
+def _put(uid: int, gid: int, data: bytes, name: str, base: str | None, device_id: str | None, device: str | None,
+         rtc: int | None, reason: str) -> dict:
+    """put(), inside a transaction."""
     sha = hashlib.sha1(data).hexdigest()
     now = int(time.time())
-    with db.tx():
-        _seed(uid, gid)
-        row = current(uid, gid)
-        if row and row["sha1"] == sha:
-            return {"ok": True, "sha1": sha}
-        # a blank save never replaces real progress: that's a core that started
-        # without the save loaded, not a player who wiped it
-        if row and _uniform(data) and current_path(uid, gid).exists() \
-                and not _uniform(current_path(uid, gid).read_bytes()):
-            return {"ok": True, "sha1": row["sha1"], "ignored": "blank"}
-        conflict = None
-        replaced = _newest(uid, gid)
-        if row and base and base != row["sha1"] and replaced and replaced["sha1"] == row["sha1"]:
-            # someone else wrote since this player loaded: keep their copy for good
-            db.run("UPDATE save_versions SET pinned=1 WHERE id=?", (replaced["id"],))
-            conflict = {"device": replaced["device"] or "another device", "at": replaced["created_at"]}
-        _set_current(uid, gid, data, sha, name, now)
-        _add_version(uid, gid, data, sha, name, now, device_id, device,
-                     "conflict" if conflict else "play", replaced["id"] if conflict else None)
-        _prune(uid, gid, now)
+    _seed(uid, gid)
+    row = current(uid, gid)
+    if rtc is None and row:
+        rtc = row["rtc"]
+    if row and row["sha1"] == sha:
+        if rtc != row["rtc"]:        # only the clock was set
+            db.run("UPDATE saves SET rtc=? WHERE user_id=? AND game_id=?", (rtc, uid, gid))
+            db.run("UPDATE save_versions SET rtc=? WHERE id=?", (rtc, (_newest(uid, gid) or {}).get("id")))
+        return {"ok": True, "sha1": sha}
+    if _blanks_progress(uid, gid, data):
+        return {"ok": True, "sha1": row["sha1"], "ignored": "blank"}
+    conflict = None
+    replaced = _newest(uid, gid)
+    if row and base and base != row["sha1"] and replaced and replaced["sha1"] == row["sha1"]:
+        # someone else wrote since this player loaded: keep their copy for good
+        db.run("UPDATE save_versions SET pinned=1 WHERE id=?", (replaced["id"],))
+        conflict = {"device": replaced["device"] or "another device", "at": replaced["created_at"]}
+    _set_current(uid, gid, data, sha, name, now, rtc)
+    _add_version(uid, gid, data, sha, name, now, device_id, device,
+                 "conflict" if conflict else reason, replaced["id"] if conflict else None, rtc)
+    _prune(uid, gid, now)
     out = {"ok": True, "sha1": sha}
     if conflict:
         out["conflict"] = conflict
@@ -197,8 +263,8 @@ def restore(uid: int, gid: int, vid: int, device_id: str | None, device: str | N
         row = current(uid, gid)
         if not row or row["sha1"] != v["sha1"]:
             # the save being replaced stays in the history: restoring is undoable
-            _set_current(uid, gid, data, v["sha1"], v["file_name"], now)
-            _add_version(uid, gid, data, v["sha1"], v["file_name"], now, device_id, device, "restored")
+            _set_current(uid, gid, data, v["sha1"], v["file_name"], now, v["rtc"])
+            _add_version(uid, gid, data, v["sha1"], v["file_name"], now, device_id, device, "restored", rtc=v["rtc"])
         resolve(uid, gid)
         _prune(uid, gid, now)
     return history(uid, gid)
@@ -211,14 +277,16 @@ def resolve(uid: int, gid: int) -> None:
 
 
 def _prune(uid: int, gid: int, now: int) -> None:
-    rows = db.q("SELECT id, sha1, created_at, pinned FROM save_versions WHERE user_id=? AND game_id=?"
+    rows = db.q("SELECT id, sha1, created_at, pinned, reason FROM save_versions WHERE user_id=? AND game_id=?"
                 " ORDER BY created_at DESC, id DESC", (uid, gid))
     row = current(uid, gid)
     cur_id = next((r["id"] for r in rows if row and r["sha1"] == row["sha1"]), None)
     keep, buckets = set(), set()
     for i, r in enumerate(rows):
         age = now - r["created_at"]
-        if i < KEEP_NEWEST or r["pinned"] or r["id"] == cur_id:
+        # the save someone brought to a link cable game stays for a month, so a trade can be undone
+        before_link = r["reason"] != "link" and rows[i - 1]["reason"] == "link" and age < DAILY_FOR if i else False
+        if i < KEEP_NEWEST or r["pinned"] or r["id"] == cur_id or before_link:
             keep.add(r["id"])
             continue
         if age < HOURLY_FOR:

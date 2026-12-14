@@ -345,7 +345,7 @@ ${a.description}`}>
               {#each saveHist.versions as v (v.id)}
                 <div class="hv" class:cur={v.current}>
                   <div class="hw"><b>{when(v.created_at)}</b>
-                    <span class="muted">{whereFrom(v)} · {fmtBytes(v.size)}{v.reason === "restored" ? " · restored" : ""}{v.pinned ? " · kept after a clash" : ""}</span></div>
+                    <span class="muted">{whereFrom(v)} · {fmtBytes(v.size)}{v.reason === "restored" ? " · restored" : v.reason === "link" ? " · link cable" : ""}{v.pinned ? " · kept after a clash" : ""}</span></div>
                   {#if v.current}<span class="chip">Current</span>
                   {:else}<button class="btn small" disabled={histBusy} onclick={() => restoreSave(v)}><Icon name="restart" size={14} /> Restore</button>{/if}
                   <a class="btn small icon" href={`/api/games/${id}/save/history/${v.id}`} download aria-label="Download this save" title="Download this save"><Icon name="folder" size={14} /></a>

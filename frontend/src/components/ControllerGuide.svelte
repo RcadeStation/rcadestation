@@ -11,13 +11,13 @@
   import { buttonsFor, playerMapping, labelsOf, KEYBOARD, BUTTON_INDEX_LABEL } from "../lib/prefs.js";
   import { glyph, labelButton, padLabel, STYLES } from "../lib/padstyle.js";
 
-  /** style: "xbox" | "ps" | "nintendo" | "keyboard" */
-  let { systemId, systemName = "", input, sysControls, style = "xbox", live = true, compact = false } = $props();
+  /** style: a controller style from padstyle.js, or "keyboard"; fill: take the height of the box it is in */
+  let { systemId, systemName = "", input, sysControls, style = "xbox", live = true, compact = false, fill = false } = $props();
 
   let art = $derived(ART[SYSTEM_ART[systemId]] || null);
   let list = $derived(buttonsFor(systemId));
   let names = $derived(Object.fromEntries(list.map((b) => [b.i, b.name])));
-  let map = $derived(playerMapping(input || {}, sysControls, 0));
+  let map = $derived(playerMapping(input || {}, sysControls, 0, style, systemId));
   const kb = $derived(style === "keyboard");
   const st = $derived(STYLES[style] || STYLES.xbox);
   let pad = $derived(kb ? null : PADS[style] || PADS.xbox);
@@ -152,6 +152,9 @@
   /** "your X → their Y" for what's lit, plus buttons of yours that do nothing here */
   let pairs = $derived.by(() => {
     const out = steps.filter(stepOn).map((b) => ({ you: yourFor(b), them: stepName(b) }));
+    // buttons the console had elsewhere (the Master System's Pause is on the console itself)
+    const drawn = new Set(steps.flatMap(stepSlots));
+    for (const b of list) if (activeSlots.has(b.i) && !drawn.has(b.i)) out.push({ you: yourText(b.i), them: b.name });
     for (const x of held) {
       if (x === "HOME" || slotsFor(new Set([x])).length) continue;
       out.push({ you: x.startsWith("key:") ? keyText(x.slice(4)) : padLabel(x, style), them: null });
@@ -190,7 +193,7 @@
   let yourName = $derived(kb ? "Keyboard" : `${st.name} controller`);
 </script>
 
-<div class="guide" class:compact>
+<div class="guide" class:compact class:fill>
   <div class="pair">
     <!-- YOUR controller -->
     <figure class="side">
@@ -219,13 +222,13 @@
             <g class="part" class:on={partOn(p)} class:unused={!partUsed(p)} role="presentation" onmouseenter={() => hoverInputs(partInputs(p))} onmouseleave={unhover}>
               {#if p.kind === "circle"}
                 <circle cx={p.x} cy={p.y} r={p.r} />
-                <text x={p.x} y={p.y + 1} font-size={p.r < 16 ? (partText(p).length > 2 ? 7 : 10) : 14}>{partText(p)}</text>
+                <text x={p.x} y={p.y + 1} font-size={p.r < 16 ? (partText(p).length > 2 ? 8.5 : 10) : 14}>{partText(p)}</text>
               {:else if p.kind === "shape"}
                 <path d={p.d} />
-                <text x={p.x} y={p.y + 1} font-size="11">{partText(p)}</text>
+                <text x={p.x} y={p.y - 1} font-size="11">{partText(p)}</text>
               {:else if p.kind === "rect" || p.kind === "pill"}
                 <rect x={p.x - p.w / 2} y={p.y - p.h / 2} width={p.w} height={p.h} rx={p.kind === "pill" ? Math.min(p.w, p.h) / 2 : 6} />
-                {#if p.kind === "rect"}<text x={p.x} y={p.y + 1} font-size={p.h < 16 ? 10 : 12}>{partText(p)}</text>{/if}
+                {#if p.kind === "rect" || p.w >= 40}<text x={p.x} y={p.y + 1} font-size={p.kind === "pill" || p.h < 16 ? 10 : 12}>{partText(p)}</text>{/if}
               {:else if p.kind === "stick"}
                 {@const o = yourStickOffset(p)}
                 <circle cx={p.x} cy={p.y} r={p.r + 6} class="well" />
@@ -235,7 +238,7 @@
                 {#each ARM(p.x, p.y, p.s, p.labels) as a}
                   <g class="arm" class:on={activeInputs.has(a.id)}>
                     <rect x={a.x} y={a.y} width={p.s} height={p.s} rx="3" />
-                    <text x={a.x + p.s / 2} y={a.y + p.s / 2 + 1} font-size="8">{a.a}</text>
+                    <text x={a.x + p.s / 2} y={a.y + p.s / 2 + 1} font-size="11">{a.a}</text>
                   </g>
                 {/each}
               {/if}
@@ -264,17 +267,17 @@
                 <circle cx={b.x} cy={b.y} r={b.r} />
                 {#if (b.lbl ?? names[b.i]) && b.r >= 12}<text x={b.x} y={b.y + 1} font-size={b.r > 16 ? 16 : 12}>{b.lbl ?? names[b.i]}</text>{/if}
               {:else if b.kind === "pill" || b.kind === "rect"}
-                <rect x={b.x - b.w / 2} y={b.y - b.h / 2} width={b.w} height={b.h} rx={b.kind === "pill" ? b.h / 2 : 6} class:dashed={b.dashed}
+                <rect x={b.x - b.w / 2} y={b.y - b.h / 2} width={b.w} height={b.h} rx={b.rx ?? (b.kind === "pill" ? Math.min(b.w, b.h) / 2 : 6)} class:dashed={b.dashed}
                   transform={b.tilt ? `rotate(${b.tilt} ${b.x} ${b.y})` : null} />
                 {#if b.lbl}<text x={b.x} y={b.y + 1} font-size={b.h < 14 ? 9 : 12}>{b.lbl}</text>{/if}
               {:else if b.kind === "shape"}
                 <path d={b.d} />
-                <text x={b.x} y={b.y + 1} font-size="11">{b.lbl}</text>
+                <text x={b.x} y={b.y - 1} font-size="11">{b.lbl}</text>
               {:else if b.kind === "dpad"}
                 {#each ARM(b.x, b.y, b.s, b.i) as a}
                   <g class="arm" class:on={lit(a.id)}>
                     <rect x={a.x} y={a.y} width={b.s} height={b.s} rx="3" />
-                    <text x={a.x + b.s / 2} y={a.y + b.s / 2 + 1} font-size="10">{a.a}</text>
+                    <text x={a.x + b.s / 2} y={a.y + b.s / 2 + 1} font-size="12">{a.a}</text>
                   </g>
                 {/each}
               {:else if b.kind === "stick"}
@@ -284,13 +287,14 @@
                 <circle cx={b.x + o.x} cy={b.y + o.y} r={b.r * 0.5} class="ring" />
               {:else if b.kind === "cbuttons"}
                 {#each CB(b) as c}
-                  <g class="arm" class:on={lit(c.i)}><circle cx={c.x} cy={c.y} r={b.r} /><text x={c.x} y={c.y + 1} font-size="9">{c.a}</text></g>
+                  <g class="arm" class:on={lit(c.i)}><circle cx={c.x} cy={c.y} r={b.r} /><text x={c.x} y={c.y + 1} font-size="11">{c.a}</text></g>
                 {/each}
               {/if}
             </g>
             {#if (b.kind === "circle" && (b.lbl === "" || b.r < 12)) || (b.kind === "pill" && b.lbl === "")}
               {@const half = b.r || b.h / 2}
               {#if b.cap === "left"}<text x={b.x - (b.r || b.w / 2) - 5} y={b.y + 1} class="cap" class:on style="text-anchor: end">{names[b.i]}</text>
+              {:else if b.cap === "right"}<text x={b.x + (b.r || b.w / 2) + 6} y={b.y + 1} class="cap" class:on style="text-anchor: start">{names[b.i]}</text>
               {:else if b.cap === "above"}<text x={b.x} y={b.y - half - 9} class="cap" class:on>{names[b.i]}</text>
               {:else}<text x={b.x} y={b.y + half + 14} class="cap" class:on>{names[b.i]}</text>{/if}
             {/if}
@@ -366,6 +370,12 @@
   .row .you { color: var(--neon); font-weight: 800; }
   .row.on { background: var(--neon); color: #05040a; box-shadow: 0 0 12px var(--neon); }
   .row.on .you { color: #05040a; }
+
+  .fill { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
+  .fill .pair { min-height: 0; gap: 0.5rem; }
+  .fill .side { min-height: 0; min-width: 0; grid-template-rows: auto minmax(0, 1fr); }
+  .fill svg { height: 100%; max-height: none; }
+  .fill .list { overflow: hidden; }
 
   .compact { gap: 0.4rem; }
   .compact .pair { gap: 0.4rem; }

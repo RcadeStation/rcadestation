@@ -21,7 +21,8 @@ Usage: python3 genesis_plus_gx.py /path/to/Genesis-Plus-GX
 import sys
 from pathlib import Path
 
-root = Path(sys.argv[1]) / "core"
+top = Path(sys.argv[1])
+root = top / "core"
 
 
 def edit(path, old, new):
@@ -170,4 +171,421 @@ edit("state.c", """  /* return total size */
   /* return total size */
   return bufferptr;
 }""")
-print("patched", root)
+
+
+# ---------------------------------------------------------------- link cable
+# Gear-to-Gear: two Game Gears joined by a cable, the same design as the Game Boy
+# ones (cores/patches/gambatte.py, mgba.py): both machines run inside this one
+# core on every player's machine, so a link game is an ordinary rollback game
+# (only buttons travel). Player 1's machine is the game the page loads; /rcade_link
+# line 1 is the second machine's game. The page reaches the rest through
+# retro_get_memory_data/size (_rcade_memory_ptr):
+#     0x100        the second machine's save memory
+#     0x200, 0x201 the two machines' finished pictures (RGB565, 256 pixels a line, 160x144)
+#     0x210        LinkControl {view 0/1/2, sound bits, unplugged}: never in states
+#     0x220, 0x221 sizes only: each machine's part of a state
+#     0x222, 0x223 sizes only: where each machine's save memory sits in a state
+#
+# Genesis Plus GX keeps its whole machine in global variables, so the second Game
+# Gear is the emulator compiled a second time with every global renamed (rcade2_*,
+# libretro/rcade_gg2/): two complete machines, no copying between them. The frame
+# loop of both stops after every scanline in a link game, and the two take turns a
+# line (64 microseconds) at a time; both always finish their frame in the same
+# retro_run, so states are taken between frames.
+#
+# The cable (ports $01-$05): serial mode as on the real unit (8 bits + start and
+# stop bit at 4800-300 baud; a byte arrives when its last bit would have, with the
+# NMI if asked for), and parallel mode with the cable's crossed wires. Bytes are
+# always under way for over 30 lines, so which machine runs first in a line never
+# changes what the other sees.
+LINK = "RcadeStation: link cable"   # (RCADE_LINK: cores/build.sh marks the core report "link": true)
+
+edit("io_ctrl.h", "#endif /* _IO_CTRL_H_ */", r"""/* RcadeStation link cable (cores/patches/genesis_plus_gx.py): what is on the
+   cable between the two Game Gears of a link game (libretro/libretro.c) */
+typedef struct
+{
+  int on;                         /* a link game */
+  int pad_;
+  long long base;                 /* master cycles before the current frame */
+  struct
+  {
+    long long due[4];             /* when each byte on its way arrives */
+    unsigned char data[4];
+    unsigned int head, tail;
+    long long last;               /* the last byte sent is out by then */
+  } tx[2];                        /* from each machine */
+  unsigned char par[2][2];        /* each machine's port $01 and $02 */
+} rcade_ggcable_t;
+extern rcade_ggcable_t rcade_ggcable;
+extern int rcade_gg_side;         /* which machine this copy of the emulator is */
+extern int rcade_line_yield;      /* system_frame_sms stops after each line */
+extern int rcade_frame_at;        /* ... and where it stopped (0: between frames) */
+extern void rcade_gg_line_start(void);
+
+#endif /* _IO_CTRL_H_ */""")
+
+edit("io_ctrl.c", """void io_gg_write(unsigned int offset, unsigned int data)
+{
+  switch (offset)
+  {
+    case 1: /* Parallel data register */
+      io_reg[1] = data;
+      return;
+
+    case 2: /* Data direction register and NMI enable */
+      io_reg[2] = data;
+      return;
+
+    case 3: /* Transmit data buffer */
+      io_reg[3] = data;
+      return;
+
+    case 5: /* Serial control (bits 0-2 are read-only) */
+      io_reg[5] = data & 0xF8;
+      return;
+""", """/* RcadeStation link cable (cores/patches/genesis_plus_gx.py) */
+int rcade_gg_side = 0;
+
+static long long rcade_gg_now(void)
+{
+  return rcade_ggcable.base + Z80.cycles;
+}
+
+/* this machine's last byte is out; bytes from the other one that have arrived */
+static void rcade_gg_poll(void)
+{
+  int me = rcade_gg_side, peer = me ^ 1;
+  long long now = rcade_gg_now();
+  int nmi = 0;
+
+  if ((io_reg[5] & 0x01) && (rcade_ggcable.tx[me].last <= now))
+    io_reg[5] &= ~0x01;
+
+  while ((rcade_ggcable.tx[peer].tail != rcade_ggcable.tx[peer].head) && (rcade_ggcable.tx[peer].due[rcade_ggcable.tx[peer].tail & 3] <= now))
+  {
+    unsigned char d = rcade_ggcable.tx[peer].data[rcade_ggcable.tx[peer].tail & 3];
+    rcade_ggcable.tx[peer].tail++;
+    if ((io_reg[5] & 0x30) == 0x30)
+    {
+      io_reg[4] = d;
+      io_reg[5] |= 0x02;
+      if (io_reg[5] & 0x08)
+        nmi = 1;
+    }
+  }
+
+  if (nmi)
+  {
+    z80_set_nmi_line(ASSERT_LINE);
+    z80_set_nmi_line(CLEAR_LINE);
+  }
+}
+
+void rcade_gg_line_start(void)
+{
+  if (!rcade_ggcable.on)
+    return;
+  rcade_ggcable.par[rcade_gg_side][0] = io_reg[1];
+  rcade_ggcable.par[rcade_gg_side][1] = io_reg[2];
+  rcade_gg_poll();
+}
+
+/* parallel mode: an input pin reads the other machine's wire, high when nothing drives it */
+static unsigned int rcade_gg_parallel(void)
+{
+  static const unsigned char wire[7] = { 2, 3, 0, 1, 5, 4, 6 };
+  unsigned int peer = rcade_gg_side ^ 1, v = io_reg[1] & 0x80, i;
+  unsigned int pd = rcade_ggcable.par[peer][0], pdir = rcade_ggcable.par[peer][1];
+  for (i = 0; i < 7; i++)
+  {
+    if (io_reg[2] & (1 << i))
+      v |= (((pdir >> wire[i]) & 1) ? 1 : ((pd >> wire[i]) & 1)) << i;
+    else
+      v |= io_reg[1] & (1 << i);
+  }
+  return v;
+}
+
+static void rcade_gg_send(unsigned int data)
+{
+  static const int baud[4] = { 4800, 2400, 1200, 300 };
+  int me = rcade_gg_side;
+  long long now = rcade_gg_now(), from = rcade_ggcable.tx[me].last > now ? rcade_ggcable.tx[me].last : now;
+  long long due = from + ((long long) system_clock * 10) / baud[io_reg[5] >> 6];
+  if (rcade_ggcable.tx[me].head - rcade_ggcable.tx[me].tail >= 4)
+    rcade_ggcable.tx[me].tail++;
+  rcade_ggcable.tx[me].due[rcade_ggcable.tx[me].head & 3] = due;
+  rcade_ggcable.tx[me].data[rcade_ggcable.tx[me].head & 3] = data;
+  rcade_ggcable.tx[me].head++;
+  rcade_ggcable.tx[me].last = due;
+  io_reg[5] |= 0x01;
+}
+
+void io_gg_write(unsigned int offset, unsigned int data)
+{
+  switch (offset)
+  {
+    case 1: /* Parallel data register */
+      io_reg[1] = data;
+      if (rcade_ggcable.on)
+        rcade_ggcable.par[rcade_gg_side][0] = data;
+      return;
+
+    case 2: /* Data direction register and NMI enable */
+      io_reg[2] = data;
+      if (rcade_ggcable.on)
+        rcade_ggcable.par[rcade_gg_side][1] = data;
+      return;
+
+    case 3: /* Transmit data buffer */
+      io_reg[3] = data;
+      if (rcade_ggcable.on && ((io_reg[5] & 0x30) == 0x30))
+      {
+        rcade_gg_poll();
+        rcade_gg_send(data);
+      }
+      return;
+
+    case 5: /* Serial control (bits 0-2 are read-only) */
+      if (rcade_ggcable.on)
+      {
+        rcade_gg_poll();
+        io_reg[5] = (io_reg[5] & 0x07) | (data & 0xF8);
+        return;
+      }
+      io_reg[5] = data & 0xF8;
+      return;
+""")
+
+edit("io_ctrl.c", """    case 1: /* Parallel data register (not connected) */
+      return ((io_reg[1] & ~(io_reg[2] & 0x7F)) | (io_reg[2] & 0x7F));
+""", """    case 1: /* Parallel data register (not connected) */
+      if (rcade_ggcable.on)
+        return rcade_gg_parallel();
+      return ((io_reg[1] & ~(io_reg[2] & 0x7F)) | (io_reg[2] & 0x7F));
+""")
+edit("io_ctrl.c", """    case 4: /* Receive data buffer */
+      return io_reg[4];
+
+    case 5: /* Serial control */
+      return io_reg[5];
+""", """    case 4: /* Receive data buffer */
+      if (rcade_ggcable.on)
+      {
+        rcade_gg_poll();
+        io_reg[5] &= ~0x02;
+      }
+      return io_reg[4];
+
+    case 5: /* Serial control */
+      if (rcade_ggcable.on)
+        rcade_gg_poll();
+      return io_reg[5];
+""")
+
+# the Master System / Game Gear frame, a line at a time when asked
+p = root / "system.c"
+s = p.read_text()
+if "rcade_frame_at" not in s:
+    a = s.index("void system_frame_sms(int do_skip)\n{")
+    f = s[a:]
+    def sub(old, new):
+        global f
+        if f.count(old) < 1:
+            sys.exit(f"patch point not found in system.c (system_frame_sms): {old[:60]!r}")
+        f = f.replace(old, new, 1)
+    Y = lambda n: f"  if (rcade_line_yield) {{ rcade_frame_at = {n}; return; }}\n  rcade_at{n}:;\n"
+    sub("""void system_frame_sms(int do_skip)
+{
+  /* line counter */
+  int start, end, line;
+
+  /* reset frame cycle count */""", f"""int rcade_line_yield = 0;   /* {LINK}: stop after each line (libretro/libretro.c) */
+int rcade_frame_at = 0;     /* where the frame stopped: 0 = between frames */
+
+void system_frame_sms(int do_skip_now)
+{{
+  /* line counter (static: in a link game the frame runs a line at a time) */
+  static int start, end, line, do_skip;
+
+  switch (rcade_frame_at)
+  {{
+    case 1: goto rcade_at1;
+    case 2: goto rcade_at2;
+    case 3: goto rcade_at3;
+    case 4: goto rcade_at4;
+  }}
+  do_skip = do_skip_now;
+
+  /* reset frame cycle count */""")
+    sub("""  end   = bitmap.viewport.h + bitmap.viewport.y;
+
+  /* Vertical Blanking */
+  do
+  {""", """  end   = bitmap.viewport.h + bitmap.viewport.y;
+""" + Y(1) + """
+  /* Vertical Blanking */
+  do
+  {""")
+    sub("""    /* update VDP cycle count */
+    mcycles_vdp += MCYCLES_PER_LINE;
+  }
+  while (++line < (lines_per_frame - 1));""", """    /* update VDP cycle count */
+    mcycles_vdp += MCYCLES_PER_LINE;
+  """ + Y(2).replace("\n  ", "\n    ") + """  }
+  while (++line < (lines_per_frame - 1));""")
+    sub("""  /* update VDP cycle count */
+  mcycles_vdp += MCYCLES_PER_LINE;
+
+  /* latch Vertical Scroll register */""", """  /* update VDP cycle count */
+  mcycles_vdp += MCYCLES_PER_LINE;
+""" + Y(3) + """
+  /* latch Vertical Scroll register */""")
+    sub("""    /* update VDP cycle count */
+    mcycles_vdp += MCYCLES_PER_LINE;
+  }
+  while (++line < bitmap.viewport.h);""", """    /* update VDP cycle count */
+    mcycles_vdp += MCYCLES_PER_LINE;
+  """ + Y(4).replace("\n  ", "\n    ") + """  }
+  while (++line < bitmap.viewport.h);""")
+    sub("""  input_end_frame(mcycles_vdp);
+  Z80.cycles -= mcycles_vdp;
+}""", """  input_end_frame(mcycles_vdp);
+  Z80.cycles -= mcycles_vdp;
+  rcade_frame_at = 0;
+}""")
+    p.write_text(s[:a] + f)
+
+# ---- the second machine: every core source again, under other names
+G2 = top / "libretro" / "rcade_gg2"
+G2.mkdir(exist_ok=True)
+NAMES = Path(__file__).with_name("genesis_plus_gx_names.txt").read_text().split()
+GLUE = """config load_archive log_cb md_ntsc sms_ntsc osd_input_update ROMCheatUpdate cart_size AR_ROM
+CD_BIOS_EU CD_BIOS_JP CD_BIOS_US GG_BIOS GG_ROM MD_BIOS MS_BIOS_EU MS_BIOS_JP MS_BIOS_US SK_ROM SK_UPMEM""".split()
+h = ["/* RcadeStation link cable: the second Game Gear's names (cores/patches/genesis_plus_gx.py) */",
+     "#ifndef RCADE_GG2_NAMES", "#define RCADE_GG2_NAMES",
+     "/* it only ever holds a Game Gear cartridge (and a BIOS at 4 MB) */",
+     "#undef MAXROMSIZE", "#define MAXROMSIZE 0x480000"]
+h += [f"#define {n} rcade2_{n}" for n in sorted(set(NAMES + GLUE))]
+h += ["#endif", ""]
+(G2 / "names.h").write_text("\n".join(h))
+dirs = ["core", "core/z80", "core/m68k", "core/ntsc", "core/sound", "core/sound/minimp3", "core/input_hw",
+        "core/cd_hw", "core/cart_hw", "core/cart_hw/svp"]
+for d in dirs:
+    for c in sorted((top / d).glob("*.c")):
+        rel = c.relative_to(top).as_posix()
+        (G2 / ("m2_" + rel.replace("/", "_"))).write_text(f'#include "names.h"\n#include "../../{rel}"\n')
+(G2 / "bridge.c").write_text(Path(__file__).with_name("genesis_plus_gx_bridge.c").read_text())
+mk = top / "libretro" / "Makefile.common"
+m = mk.read_text()
+if "rcade_gg2" not in m:
+    m = m.replace("SOURCES_C += $(LIBRETRO_DIR)/libretro.c\n",
+                  "SOURCES_C += $(LIBRETRO_DIR)/libretro.c\n"
+                  f"# {LINK}: the second Game Gear (cores/patches/genesis_plus_gx.py)\n"
+                  "SOURCES_C += $(wildcard $(LIBRETRO_DIR)/rcade_gg2/*.c)\n", 1)
+    if "rcade_gg2" not in m:
+        sys.exit("patch point not found in libretro/Makefile.common")
+    mk.write_text(m)
+
+LR = top / "libretro" / "libretro.c"
+def edit_lr(old, new):
+    s = LR.read_text()
+    if new in s:
+        return
+    if s.count(old) != 1:
+        sys.exit(f"patch point not found (or not unique) in libretro.c: {old[:60]!r}")
+    LR.write_text(s.replace(old, new, 1))
+
+edit_lr("retro_log_printf_t log_cb;\n", """retro_log_printf_t log_cb;
+
+/* RcadeStation link cable (cores/patches/genesis_plus_gx.py) */
+static int rcade_link = 0;
+static size_t rcade_link_size(void);
+static bool rcade_link_save(void *d);
+static bool rcade_link_load(const void *d);
+static void *rcade_link_memory(unsigned id, size_t *size);
+static bool rcade_link_boot(void);
+static void rcade_link_reset(void);
+static void rcade_link_run(void);
+#define RCADE_LINK_SAVE 0x8000      /* a Game Gear cartridge's battery RAM, at most */
+""")
+edit_lr("size_t retro_serialize_size(void) { return STATE_SIZE; }",
+        "size_t retro_serialize_size(void) { return rcade_link ? rcade_link_size() : STATE_SIZE; }")
+edit_lr("""bool retro_serialize(void *data, size_t size)
+{ 
+   fast_savestates = get_fast_savestates();
+""", """bool retro_serialize(void *data, size_t size)
+{ 
+   fast_savestates = get_fast_savestates();
+   if (rcade_link)
+      return size == rcade_link_size() && rcade_link_save(data);
+""")
+edit_lr("""bool retro_unserialize(const void *data, size_t size)
+{
+   fast_savestates = get_fast_savestates();
+""", """bool retro_unserialize(const void *data, size_t size)
+{
+   fast_savestates = get_fast_savestates();
+   if (rcade_link)
+      return size == rcade_link_size() && rcade_link_load(data);
+""")
+edit_lr("""   init_frameskip();
+
+   return true;
+""", """   init_frameskip();
+
+   rcade_link = 0;
+   if (!rcade_link_boot())
+      goto error;
+
+   return true;
+""")
+edit_lr("""void *retro_get_memory_data(unsigned id)
+{
+   switch (id)""", """void *retro_get_memory_data(unsigned id)
+{
+   if (id >= 0x100)
+   {
+      size_t n = 0;
+      return rcade_link_memory(id, &n);
+   }
+   switch (id)""")
+edit_lr("""size_t retro_get_memory_size(unsigned id)
+{
+   int i;
+
+   switch (id)""", """size_t retro_get_memory_size(unsigned id)
+{
+   int i;
+
+   if (id >= 0x100)
+   {
+      size_t n = 0;
+      rcade_link_memory(id, &n);
+      return n;
+   }
+   if (rcade_link && id == RETRO_MEMORY_SAVE_RAM)
+      return RCADE_LINK_SAVE;   /* both machines' whole battery RAM, always the same size */
+
+   switch (id)""")
+edit_lr("""   gen_reset(0);
+}
+
+extern int8 audio_hard_disable;""", """   gen_reset(0);
+   if (rcade_link)
+      rcade_link_reset();
+}
+
+extern int8 audio_hard_disable;""")
+edit_lr("""   is_running = true;
+""", """   is_running = true;
+
+   if (rcade_link)
+   {
+      rcade_link_run();
+      return;
+   }
+""")
+# the link code itself (cores/patches/genesis_plus_gx_link.c), before retro_reset
+edit_lr("void retro_reset(void)\n{", Path(__file__).with_name("genesis_plus_gx_link.c").read_text() + "\nvoid retro_reset(void)\n{")
+print("patched", top)

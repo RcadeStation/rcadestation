@@ -1,3 +1,4 @@
+import { styleOf } from "./padstyle.js";
 // User preferences (stored server-side per account) and the controller model.
 
 export const THEMES = [
@@ -125,11 +126,19 @@ const PS1 = [b(0, "Cross ✕"), b(8, "Circle ○"), b(1, "Square □"), b(9, "Tr
   b(14, "L3"), b(15, "R3"), b(2, "Select"), b(3, "Start"), ...DPAD, ...LSTICK, ...RSTICK];
 const PCE = [b(0, "II"), b(8, "I"), b(2, "Select"), b(3, "Run"), ...DPAD];
 const SMS = [b(0, "1"), b(8, "2"), b(3, "Start / Pause"), ...DPAD];
+const JOY = [{ i: 4, name: "Stick Up" }, { i: 5, name: "Stick Down" }, { i: 6, name: "Stick Left" }, { i: 7, name: "Stick Right" }];
+const WS = [b(0, "B"), b(8, "A"), b(3, "Start"), b(4, "X Cursor Up"), b(5, "X Cursor Down"), b(6, "X Cursor Left"), b(7, "X Cursor Right"),
+  b(13, "Y Cursor Up"), b(12, "Y Cursor Down"), b(10, "Y Cursor Left"), b(11, "Y Cursor Right"), b(2, "Turn the screen")];
+const keypad = (slots) => Object.entries(slots).map(([i, key]) => b(+i, `Keypad ${key}`));
+// Home computers: the joystick, with the rest of the pad kept for the emulator's own shortcuts
+const computer = (named) => RETRO_BUTTONS.map((x) => ({ i: x.i, name: named[x.i] || JOY.find((j) => j.i === x.i)?.name || x.name }));
 const GB = [b(0, "B"), b(8, "A"), b(2, "Select"), b(3, "Start"), ...DPAD];
 export const SYSTEM_BUTTONS = {
   nes: GB, fds: GB, gb: GB, gbc: GB,
   gba: [...GB.slice(0, 2), b(10, "L"), b(11, "R"), ...GB.slice(2)],
-  snes: SNES, nds: [...SNES, b(12, "L2 (mic/lid)")], vb: [b(0, "B"), b(8, "A"), b(10, "L"), b(11, "R"), b(2, "Select"), b(3, "Start"), ...DPAD],
+  snes: SNES, nds: [...SNES, b(12, "L2 (mic/lid)")], vb: [b(0, "B"), b(8, "A"), b(10, "L"), b(11, "R"), b(2, "Select"), b(3, "Start"),
+    b(4, "Left D-Pad Up"), b(5, "Left D-Pad Down"), b(6, "Left D-Pad Left"), b(7, "Left D-Pad Right"),
+    b(23, "Right D-Pad Up"), b(22, "Right D-Pad Down"), b(21, "Right D-Pad Left"), b(20, "Right D-Pad Right")],
   md: GENESIS, segacd: GENESIS, "32x": GENESIS,
   sms: SMS, gg: SMS, sg1000: SMS,
   psx: PS1, psp: PS1.filter((x) => ![12, 13, 14, 15].includes(x.i) && x.i < 20),
@@ -139,7 +148,17 @@ export const SYSTEM_BUTTONS = {
   dos: [b(0, "Button 1"), b(8, "Button 2"), b(1, "Button 3"), b(9, "Button 4"), b(10, "L"), b(11, "R"), b(2, "Select"), b(3, "Start"), ...DPAD, ...LSTICK],
   arcade: [b(0, "Button 1"), b(8, "Button 2"), b(1, "Button 3"), b(9, "Button 4"), b(10, "Button 5"), b(11, "Button 6"),
     b(2, "Coin"), b(3, "Start"), ...DPAD],
-  a2600: [b(0, "Fire"), b(2, "Select"), b(3, "Reset"), ...DPAD],
+  a2600: [b(0, "Fire"), b(2, "Select"), b(3, "Reset"), ...JOY],
+  a5200: [b(8, "Fire 1"), b(0, "Fire 2"), b(3, "Start"), b(2, "Pause"), ...JOY, ...keypad({ 13: 1, 12: 3, 15: 5, 14: 7, 10: 9, 11: 0, 1: "*", 9: "#" })],
+  a7800: [b(0, "1"), b(8, "2"), b(2, "Select"), b(3, "Pause"), b(9, "Reset"), b(10, "Left difficulty"), b(11, "Right difficulty"), ...JOY],
+  coleco: [b(0, "Left button"), b(8, "Right button"), ...JOY, ...keypad({ 1: 1, 9: 2, 10: 3, 11: 4, 12: 5, 13: 6, 14: 7, 15: 8, 3: "*", 2: "#" })],
+  jaguar: [b(8, "A"), b(0, "B"), b(1, "C"), b(2, "Pause"), b(3, "Option"), ...DPAD, ...keypad({ 10: 1, 11: 2, 12: 3, 13: 4, 14: 5, 15: 6, 9: 0 })],
+  saturn: [b(0, "A"), b(8, "B"), b(11, "C"), b(1, "X"), b(9, "Y"), b(10, "Z"), b(12, "L"), b(13, "R"), b(3, "Start"), ...DPAD],
+  "3do": [b(1, "A"), b(0, "B"), b(8, "C"), b(10, "L"), b(11, "R"), b(2, "X (Stop)"), b(3, "P (Play)"), ...DPAD],
+  pcfx: [b(8, "I"), b(0, "II"), b(9, "III"), b(1, "IV"), b(10, "V"), b(11, "VI"), b(2, "Select"), b(3, "Run"), b(12, "Mode 1"), b(13, "Mode 2"), ...DPAD],
+  ws: WS, wsc: WS,
+  c64: computer({ 0: "Fire" }), c128: computer({ 0: "Fire" }), vic20: computer({ 0: "Fire" }), plus4: computer({ 0: "Fire" }),
+  amiga: computer({ 0: "Fire", 8: "Second fire" }), zxs: computer({ 8: "Fire", 0: "Up (jump)", 10: "Enter", 11: "Space", 2: "Keyboard" }),
   ngp: [b(0, "A"), b(8, "B"), b(3, "Option"), ...DPAD], ngpc: [b(0, "A"), b(8, "B"), b(3, "Option"), ...DPAD],
   lynx: [b(0, "B"), b(8, "A"), b(10, "Option 1"), b(11, "Option 2"), b(3, "Pause"), ...DPAD],
 };
@@ -167,10 +186,34 @@ export const RW_SPEEDS = [
  *  few frames without slowing the game. Disc systems, N64 and newer are left out. */
 export const REWIND_SYSTEMS = new Set(["nes", "fds", "snes", "gb", "gbc", "gba", "vb", "sg1000", "sms", "md", "gg", "32x",
   "pce", "tg16", "sgx", "ngp", "ngpc", "ws", "wsc", "a2600", "a5200", "a7800", "lynx", "coleco"]);
+/** The hotkey as it works on this kind of controller. The M30 has no triggers:
+ *  LT and RT are its Z and C, which games use all the time, so a lone trigger
+ *  becomes the shoulder button L or R there; held with Select on systems whose
+ *  games use L and R (busy, see shouldersBusy). On other pads a lone
+ *  trigger needs Select held too where it's in combo (see comboTriggers). */
+export function hotkeyOn(id, style, busy = false, combo = []) {
+  if (style !== "m30") return combo.includes(id) ? "select+" + id : id;
+  return (busy ? { lt: "select+lb", rt: "select+rb" } : { lt: "lb", rt: "rb" })[id] || id;
+}
+/** Does this system use the M30's L or R, with the player's own bindings? */
+export function shouldersBusy(input, sysControls, p, systemId) {
+  const map = playerMapping(input, sysControls, p, "m30", systemId);
+  return buttonsFor(systemId).some((b) => labelsOf(map[b.i]).some((l) => l === "LEFT_TOP_SHOULDER" || l === "RIGHT_TOP_SHOULDER"));
+}
+/** N64: the triggers (hotkey ids) its games use, with the player's own bindings.
+ *  Z is pressed all the time, so it can't double as a lone hotkey. */
+export function comboTriggers(input, sysControls, p, style, systemId) {
+  if (systemId !== "n64") return [];
+  const map = playerMapping(input, sysControls, p, style === "m30" ? "xbox" : style, systemId);
+  const used = (label) => buttonsFor(systemId).some((b) => labelsOf(map[b.i]).includes(label));
+  return [["lt", "LEFT_BOTTOM_SHOULDER"], ["rt", "RIGHT_BOTTOM_SHOULDER"]].filter(([, l]) => used(l)).map(([id]) => id);
+}
 /** Is this hotkey held on any of these pads? */
-export function hotkeyHeld(id, pads) {
-  const want = HOTKEY_BUTTONS[id];
-  return !!want && pads.some((p) => want.every((i) => p.buttons[i]?.pressed));
+export function hotkeyHeld(id, pads, busy = false, combo = []) {
+  return pads.some((p) => {
+    const want = HOTKEY_BUTTONS[hotkeyOn(id, styleOf(p), busy, combo)];
+    return !!want && want.every((i) => p.buttons[i]?.pressed);
+  });
 }
 
 export const MENU_COMBOS = [
@@ -373,6 +416,7 @@ export function resolveVideo(video, systemId, sysPrefs, keys) {
 export const SYSTEM_CORE_DEFAULTS = {
   ws: { wswan_mono_palette: "wonderswan" },   // the real panel's grey tint
   nds: { desmume_pointer_type: "touch", desmume_num_cores: "1" },   // touch: a click taps the stylus right there; 1 core: the build has no threads
+  vb: { vb_right_analog_to_digital: "enabled" },   // the right stick is the pad's right D-pad (off by default, leaving it on L2/R2/L3/R3)
   gb: { gambatte_gb_colorization: "disabled" },
   n64: { "mupen64plus-43screensize": "320x240" },   // native res: suits the CRT – Easymode default   // plain greys in, so the LCD shader can map them to green
   // the real PlayStation boot (logo and sound) before every game, with the console's own licence text
@@ -411,22 +455,54 @@ export function labelsOf(v) {
   return Array.isArray(v) ? v.filter(Boolean) : v ? [v] : [];
 }
 
+// The 8BitDo M30 is a six-button Sega pad, so it gets its own defaults: where the
+// console has the same buttons, each plays as itself. Its Z and C are on the
+// trigger labels (see padfix.js).
+const M = { A: "BUTTON_1", B: "BUTTON_2", C: "RIGHT_BOTTOM_SHOULDER", X: "BUTTON_3", Y: "BUTTON_4", Z: "LEFT_BOTTOM_SHOULDER",
+  L: "LEFT_TOP_SHOULDER", R: "RIGHT_TOP_SHOULDER" };
+const M30_GENESIS = { 1: M.A, 0: M.B, 8: M.C, 10: M.X, 9: M.Y, 11: M.Z, 12: M.L, 13: M.R };
+const M30_SYSTEMS = {
+  md: M30_GENESIS, segacd: M30_GENESIS, "32x": M30_GENESIS,
+  saturn: { 0: M.A, 8: M.B, 11: M.C, 1: M.X, 9: M.Y, 10: M.Z, 12: M.L, 13: M.R },
+  "3do": { 1: M.A, 0: M.B, 8: M.C, 13: M.X },
+  // by position: III II I along the bottom, IV V VI above
+  pcfx: { 9: M.A, 0: M.B, 8: M.C, 1: M.X, 10: M.Y, 11: M.Z, 12: M.L, 13: M.R },
+  // buttons 1-4 on A B X Y, 5 and 6 on Z and C: punches above kicks in Capcom fighters
+  arcade: { 10: M.Z, 11: M.C, 12: M.L, 13: M.R },
+};
+
+// Defaults for one console on every other pad. The N64's Z is a trigger under the
+// right hand's grip: RT ("" = nothing on that slot).
+const PAD_SYSTEMS = {
+  n64: { 12: "RIGHT_BOTTOM_SHOULDER", 13: "" },
+};
+
+/** Which saved remap a player's pad uses. The M30's buttons are laid out unlike
+ *  any other pad's, so its remaps are kept apart from the rest. */
+export function remapKey(p, style) {
+  return style === "m30" ? `m30:${p}` : p;
+}
+
 /** Controller label(s) for each RetroPad slot of one player: layout, then the
- *  all-systems remap, then this system's remap. A slot can hold a list: any of
- *  those buttons presses it. */
-export function playerMapping(input, sysControls, p) {
-  const layout = LAYOUTS[input.layout] || LAYOUTS.positional;
-  return { ...layout, ...((input.custom || {})[p] || {}), ...((sysControls || {})[p] || {}) };
+ *  pad's own defaults for the system, then the all-systems remap, then this
+ *  system's remap. A slot can hold a list: any of those buttons presses it.
+ *  style: the player's controller (see styleOf in padstyle.js). */
+export function playerMapping(input, sysControls, p, style, systemId) {
+  // the SN30 Pro's letters already match the consoles' by position
+  const layout = (style !== "sn30pro" && LAYOUTS[input.layout]) || LAYOUTS.positional;
+  const own = (style === "m30" ? M30_SYSTEMS : PAD_SYSTEMS)[systemId];
+  const k = remapKey(p, style);
+  return { ...layout, ...own, ...((input.custom || {})[k] || {}), ...((sysControls || {})[k] || {}) };
 }
 
 /** Build EmulatorJS `defaultControls` for 4 players. EmulatorJS takes one
  *  controller button per slot (value2); further ones go in `extra`, which
- *  ejs.js handles (see patchMultiBind). */
-export function buildControls(input, sysControls) {
+ *  ejs.js handles (see patchMultiBind). styles: each player's controller. */
+export function buildControls(input, sysControls, styles = [], systemId) {
   const out = {};
   for (let p = 0; p < 4; p++) {
     out[p] = {};
-    const map = playerMapping(input, sysControls, p);
+    const map = playerMapping(input, sysControls, p, styles[p], systemId);
     for (let i = 0; i < 24; i++) {
       const entry = {};
       if (p === 0 && KEYBOARD[i]) entry.value = KEYBOARD[i];

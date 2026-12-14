@@ -12,6 +12,7 @@
   import { lobby, send, watchUser } from "../lib/lobby.svelte.js";
   import { setPadOverride } from "../lib/gamepad.js";
   import { THEMES } from "../lib/prefs.js";
+  import { STYLES, menuKeys } from "../lib/padstyle.js";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import Logo from "./Logo.svelte";
@@ -253,6 +254,11 @@
   // the crossbar only drives input when it's on screen by itself
   const active = () => app.playing === null && app.sheet === null && route.path === "/";
 
+  // this controller's own names for the menu buttons
+  let keyName = $derived.by(() => {
+    const s = STYLES[app.padStyle] || STYLES.xbox, m = menuKeys(app.padStyle);
+    return { ok: s.face[m.ok[0]], back: s.face[m.back], x: s.face.west, y: s.face.north };
+  });
   function press(key) {
     if (!active()) return false;
     if (kb) return kbPress(key);
@@ -426,18 +432,18 @@
           {/each}
         </div>
       {/each}
-      <div class="kb-hints"><span><b>A</b> Type</span><span><b>B</b> Delete</span><span><b>X</b> Space</span><span><b>Y</b> Clear</span><span><b>Start</b> Done</span></div>
+      <div class="kb-hints"><span><b>{keyName.ok}</b> Type</span><span><b>{keyName.back}</b> Delete</span><span><b>{keyName.x}</b> Space</span><span><b>{keyName.y}</b> Clear</span><span><b>Start</b> Done</span></div>
     </div>
   {/if}
 
   <footer class="hints">
-    <span><b>A</b> {game ? "Play" : item?.key === "q" ? "Keyboard" : sysItem ? "Open" : "Select"}</span>
-    {#if openSys}<span><b>B</b> {cat.name} systems</span>{/if}
-    {#if game}<span><b>X</b> Details</span><span><b>Y</b> {game.fav ? "Unfavorite" : "Favorite"}</span>{/if}
+    <span><b>{keyName.ok}</b> {game ? "Play" : item?.key === "q" ? "Keyboard" : sysItem ? "Open" : "Select"}</span>
+    {#if openSys}<span><b>{keyName.back}</b> {cat.name} systems</span>{/if}
+    {#if game}<span><b>{keyName.x}</b> Details</span><span><b>{keyName.y}</b> {game.fav ? "Unfavorite" : "Favorite"}</span>{/if}
     <span><b>◀ ▶</b> Categories</span>
     {#if cat?.id === "home"}<span class="exit-hint"><b>◀</b> Exit TV mode</span>{/if}
     <span><b>LB RB</b> Page</span>
-    <span><b>LT RT</b> Letter</span>
+    <span><b>{app.padStyle === "m30" ? "Z" : "LT RT"}</b> Letter</span>
     {#if countNow}<span class="count">{(ii + 1).toLocaleString()} / {countNow.toLocaleString()}</span>{/if}
   </footer>
 </div>

@@ -24,6 +24,7 @@ const HIST = 1024;        // confirmed-input history per player (frames)
 const SEND_WINDOW = 16;   // each packet repeats this many recent frames
 const REC = 18;           // bytes per input record: 16 buttons bitmask + 8 axes
 const CHUNK = 16000;
+const RESENT = 0xffffffff; // sender frame of inputs sent again on request: says nothing about where anyone is
 
 // ------------------------------------------------------------------ wire format
 function packInputs(slot, senderFrame, first, records) {
@@ -94,11 +95,47 @@ function stateHash(M, p, n) {
  * @param o.fps       the system's frame rate
  * @param o.getOptions / o.setOptions  core options (host's win, so all match)
  * @param o.onStatus  ({phase, waitingFor, ...}) for the overlay
+ * @param o.cart      link cable: { sram, rtc }, the save we bring (guests hand theirs to the host)
+ * @param o.loadCarts (Map slot -> cart) host, right before the start: put the saves into the machines
+ * @param o.onSettled (frame, ptr) about once a second: a frame everyone confirmed, and its state in memory
  * @param o.solo      single-player game broadcasting to spectators: every local
  *                    pad keeps its own player slot, nobody else plays
  * @param o.sig       an existing signalling connection to reuse
  * @param o.onSpectators (names) whenever the set of spectators changes
  */
+/** Sound in step mode. RetroArch writes it without waiting (a wait would
+ *  suspend the core mid-frame), so when a refresh comes late the queue can
+ *  run dry. Emscripten's OpenAL then restarts a stopped source from the start
+ *  of its queue, which still holds the blocks already played (RetroArch only
+ *  clears them out when it needs one): every dry spell replayed up to 60 ms of
+ *  old sound, and restarting as soon as one 5 ms block was in left no cushion
+ *  for the next late refresh. Now a stopped source picks up after what it
+ *  played, and only once a cushion is queued. (Measured with refreshes up to
+ *  8 ms late: 85 dry spells in 20 s, each replaying old blocks, before.) */
+const CUSHION = 0.08;   // seconds of sound queued before playing again (the buffer holds 160 ms: ejs.js)
+function audioCushion(M, on) {
+  const AL = M?.AL;
+  if (!AL || typeof AL.setSourceState !== "function") return;
+  if (!AL.__rcadePlay) {
+    const play = AL.setSourceState;
+    AL.__rcadePlay = play;
+    AL.setSourceState = function (src, state) {
+      // 0x1012 AL_PLAYING, 0x1014 AL_STOPPED, 0x1011 AL_INITIAL
+      if (AL.__rcadeCushion && state === 0x1012 && (src.state === 0x1014 || src.state === 0x1011)) {
+        let ahead = 0;
+        for (let i = src.bufsProcessed; i < src.bufQueue.length; i++) {
+          const b = src.bufQueue[i];
+          if (b && b.frequency) ahead += b.length / b.frequency;
+        }
+        if (ahead < CUSHION) return;              // stay quiet: RetroArch asks again with the next block
+        src.state = 0x1011; src.bufOffset = 0;    // play on from bufsProcessed, not the queue's start
+      }
+      return play.call(this, src, state);
+    };
+  }
+  AL.__rcadeCushion = on;
+}
+
 export function syncSession(o) {
   const { gm, hostId, lobbyId, name } = o;
   const solo = !!o.solo;
@@ -218,7 +255,11 @@ export function syncSession(o) {
     const first = Math.max(0, lastLocal - SEND_WINDOW + 1);
     const recs = [];
     for (let g = first; g <= lastLocal; g++) recs.push(getConf(mySlot, g) || ZERO);
-    broadcastInputs(packInputs(mySlot, L, first, recs));
+    // (L + 1: this frame is granted right after, and the others compare our count
+    // with theirs once their own frame is granted. Sending L made every player
+    // look a frame ahead to every other, so both waited a frame each second:
+    // 58.7 frames a second instead of 59.7, and a gap in the sound every second.)
+    broadcastInputs(packInputs(mySlot, L + 1, first, recs));
   }
 
   /** Input delay from the measured ping: on a LAN none at all (rollback hides
@@ -231,7 +272,7 @@ export function syncSession(o) {
 
   function onInputs(p, viaHost) {
     if (p.slot === mySlot || !conf.has(p.slot)) return;
-    lastSeen.set(p.slot, { senderFrame: p.senderFrame, at: performance.now() });
+    if (p.senderFrame !== RESENT) lastSeen.set(p.slot, { senderFrame: p.senderFrame, at: performance.now() });
     p.records.forEach((r, i) => { if (store(p.slot, p.first + i, r)) check(p.slot, p.first + i); });
   }
 
@@ -333,6 +374,7 @@ export function syncSession(o) {
     if (!p) return;
     const h = stateHash(M, p, M._rcade_serialize_size());
     hashes.set(c, h);
+    o.onSettled?.(c, p);
     for (const k of hashes.keys()) if (k < c - 600) hashes.delete(k);
     if (isHost) compareHashes(c);
     else sendCtl({ t: "hash", f: c, h });
@@ -398,7 +440,15 @@ export function syncSession(o) {
     peer.ctl.binaryType = "arraybuffer";
     peer.inp.onmessage = onIn;
     peer.ctl.onmessage = (e) => onCtl(peer, e.data);
-    peer.ctl.onopen = () => { if (!isHost) sendCtl({ t: "ready", slot: mySlot }); };
+    peer.ctl.onopen = () => { if (!isHost) { sendCart(); sendCtl({ t: "ready", slot: mySlot }); } };
+  }
+
+  // link cable: the host starts both machines, so it needs this player's save
+  function sendCart() {
+    const c = o.cart;
+    if (!c) return;
+    sendCtl({ t: "cart", rtc: c.rtc || 0, size: c.sram?.length || 0 });
+    for (let i = 0; i < (c.sram?.length || 0); i += CHUNK) sendCtl(c.sram.slice(i, i + CHUNK).buffer);
   }
 
   async function handleSignal(from, data) {
@@ -501,7 +551,12 @@ export function syncSession(o) {
   let incoming = null;           // state transfer in progress (guest)
 
   function onCtl(peer, raw) {
-    if (raw instanceof ArrayBuffer) {         // a chunk of game state
+    if (raw instanceof ArrayBuffer) {         // a chunk of game state (or of a guest's save)
+      if (isHost) {
+        const c = peer.cart;
+        if (c && c.got + raw.byteLength <= c.sram.length) { c.sram.set(new Uint8Array(raw), c.got); c.got += raw.byteLength; }
+        return;
+      }
       if (!incoming) return;
       incoming.parts.push(new Uint8Array(raw));
       incoming.got += raw.byteLength;
@@ -513,6 +568,9 @@ export function syncSession(o) {
       // host side
       case "watch-ready":
         if (peer.spectator) { sendSpecState(peer); reportSpectators(); }
+        break;
+      case "cart":
+        if (o.loadCarts && !running && m.size <= 262144) peer.cart = { sram: new Uint8Array(m.size), rtc: m.rtc, got: 0 };
         break;
       case "ready":
         if (running) { sendCtl({ t: "busy" }, peer); break; }   // rejoining a running game: not yet supported
@@ -561,7 +619,7 @@ export function syncSession(o) {
     for (let f = from; f <= k; f += SEND_WINDOW) {
       const recs = [];
       for (let g = f; g <= Math.min(k, f + SEND_WINDOW - 1); g++) recs.push(getConf(slot, g) || ZERO);
-      if (peer.inp?.readyState === "open") peer.inp.send(packInputs(slot, L, f, recs));
+      if (peer.inp?.readyState === "open") peer.inp.send(packInputs(slot, RESENT, f, recs));
     }
   }
 
@@ -576,7 +634,7 @@ export function syncSession(o) {
     const ready = new Set([...peers.values()].filter((p) => p.ready).map((p) => p.slot));
     const all = [...expected].every((s) => ready.has(s));
     if (all) { clearTimeout(startTimer); sendState("start"); }
-    else if (ready.size && !startTimer) {
+    else if (ready.size && !startTimer && !o.loadCarts) {   // (a link cable needs both)
       // someone never showed up: start without them after a while
       startTimer = setTimeout(() => { if (!running) sendState("start"); }, 25000);
     }
@@ -586,6 +644,7 @@ export function syncSession(o) {
     if (kind === "start") {
       slots = [mySlot, ...[...peers.values()].filter((p) => p.ready).map((p) => p.slot)].sort();
       for (const s of slots) track(s);
+      o.loadCarts?.(new Map([[mySlot, o.cart], ...[...peers.values()].map((p) => [p.slot, p.cart])]));
       L = 0; M._rcade_set_frame(0); lastLocal = L + DELAY - 1;
     }
     // the state from just before frame F, confirmed for everyone
@@ -766,6 +825,7 @@ export function syncSession(o) {
 
   // ---- go -----------------------------------------------------------------
   M._rcade_step_mode(1);           // freeze until everyone is in
+  audioCushion(M, true);
   // ...after one frame: some cores (N64) start their emulation on the first
   // frame and can't save or load before it. The frame count is reset when the
   // game starts, so this frame doesn't count.
@@ -785,7 +845,7 @@ export function syncSession(o) {
     for (const p of players()) {
       try {
         (await p.pc.getStats()).forEach((r) => {
-          if (r.type === "candidate-pair" && r.nominated && r.currentRoundTripTime != null) stats.rtt = Math.round(r.currentRoundTripTime * 1000);
+          if (r.type === "candidate-pair" && r.nominated && r.currentRoundTripTime != null) stats.rtt = Math.round(r.currentRoundTripTime * 1000) + 2 * (window.__rcadeSyncLag || 0);   // (the lag testing aid counts, both ways)
         });
       } catch {}
     }
@@ -817,6 +877,7 @@ export function syncSession(o) {
       peers.clear();
       gm.simulateInput = origSimulate;
       try { M._rcade_step_mode(0); } catch {}
+      audioCushion(M, false);
       if (isHost && !solo) sig.send("end");
       if (!o.sig) setTimeout(() => sig.close(), 300);
     },

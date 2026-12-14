@@ -51,6 +51,7 @@ void ejs_check_save(void);
 static bool     rcade_step = false;
 static int      rcade_granted = 0;
 static unsigned rcade_next = 0;          /* number of the next frame to run */
+static unsigned rcade_heard = 0;         /* frames before this one have been heard already */
 static int16_t  rcade_inputs[RCADE_Q][RCADE_USERS][RCADE_KEYS];
 static int16_t  rcade_applied[RCADE_USERS][RCADE_KEYS];
 static uint8_t *rcade_snap_buf = NULL;
@@ -166,12 +167,15 @@ static void rcade_run_granted(void) {
         /* One pass of RetroArch's normal loop (it polls input the way the core
          * expects). It can occasionally decide not to run the core; the
          * counter in core_run() tells us, and the frame is retried next time. */
-        /* Only the newest frame of a batch is heard. The others re-run frames
-         * after a rollback (their sound already played, predicted) or catch
-         * up after a stall; playing them again made the audio skip. The core
-         * still makes the sound (dropping it is the frontend's job), so the
-         * emulation is the same on every machine. */
-        rcade_mute_audio = rcade_granted > 1;
+        /* A frame re-run after a rollback is silent: its sound already
+         * played (predicted), and playing it again made the audio skip. Every
+         * frame run for the first time is heard, also when two come in one
+         * refresh: muting all but the newest of a batch lost a frame of sound
+         * each time the page ran two, several times a second on a busy page,
+         * and the sound ran dry (crackling). The core still makes the sound
+         * (dropping it is the frontend's job), so the emulation is the same on
+         * every machine. */
+        rcade_mute_audio = rcade_next < rcade_heard;
         {
             unsigned before = rcade_core_runs;
             if (runloop_iterate() == -1)
@@ -179,6 +183,8 @@ static void rcade_run_granted(void) {
             if (rcade_core_runs == before)
                 break;
         }
+        if (rcade_next >= rcade_heard)
+            rcade_heard = rcade_next + 1;
         rcade_next++;
         rcade_granted--;
         emscripten_frame_count++;
@@ -209,7 +215,7 @@ void rcade_grant_frames(int n) { rcade_granted += n; }
 void rcade_set_reload(int on) { rcade_reload = on != 0; }
 unsigned rcade_frame(void) { return rcade_next; }
 int rcade_busy(void) { return rcade_in_batch ? 1 : 0; }
-void rcade_set_frame(unsigned f) { if (rcade_in_batch) return; rcade_next = f; rcade_granted = 0; memset(rcade_snap_ok, 0, sizeof(rcade_snap_ok)); }
+void rcade_set_frame(unsigned f) { if (rcade_in_batch) return; rcade_next = f; rcade_heard = f; rcade_granted = 0; memset(rcade_snap_ok, 0, sizeof(rcade_snap_ok)); }
 void *rcade_input_ptr(void) { return rcade_inputs; }
 
 /* Go back to the state from just before frame f; the page then grants

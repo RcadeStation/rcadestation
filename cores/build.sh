@@ -45,7 +45,7 @@ if [ -n "$WANT" ] && [ "$(git -C "src/$CORE" rev-parse HEAD)" != "$WANT" ]; then
 fi
 SOURCE=$(git -C "src/$CORE" rev-parse HEAD)
 # fingerprint of RcadeStation's own changes (the updater rebuilds when they change too)
-PATCH=$({ cat /tools/apply_patch.py; cat "/tools/patches/$CORE.py" 2>/dev/null || true; } | sha1sum | cut -c1-12)
+PATCH=$({ cat /tools/apply_patch.py; cat "/tools/patches/$CORE.py" 2>/dev/null || true; cat "/tools/patches/${CORE}"_* 2>/dev/null || true; } | sha1sum | cut -c1-12)
 # core-specific additions (cores/patches/<core>.py), applied to a clean checkout
 git -C "src/$CORE" checkout -q -- .
 [ -f "/tools/patches/$CORE.py" ] && python3 "/tools/patches/$CORE.py" "src/$CORE"
@@ -89,4 +89,8 @@ printf '{ "core": "%s", "buildStart": "%s", "buildEnd": "%s", "options": {}, "rc
   "$CORE" "$START" "$(date -u -Is)" "$SOURCE" "$PATCH" > /work/out/reports/$CORE.json
 # keep the options EmulatorJS reads from the report (defaultWebGL2 for 3D cores)
 jq -c --argjson o "$(jq -c ".options // {}" /tools/meta/$CORE.json)" ".options = \$o" /work/out/reports/$CORE.json > /tmp/r.json && mv /tmp/r.json /work/out/reports/$CORE.json
+# cores that can join two machines with a link cable say so (backend/app/cores.py link_system)
+if grep -qs 'RCADE_LINK' "/tools/patches/$CORE.py"; then
+  jq -c '.link = true' /work/out/reports/$CORE.json > /tmp/r.json && mv /tmp/r.json /work/out/reports/$CORE.json
+fi
 echo "report /work/out/reports/$CORE.json"

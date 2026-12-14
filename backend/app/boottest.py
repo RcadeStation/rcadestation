@@ -18,8 +18,16 @@ Results:
   pass     the game started, frames advance and the picture isn't blank
   blank    the game runs, but the picture stayed one colour the whole time
   stalled  the game started, but its frame counter stopped
+  nostart  the emulator runs, but still shows the console's own "nothing loaded"
+           screen (insert disk, BASIC's READY) at the end: the game never came up
   fail     the emulator reported an error, or the game never started
   skipped  not tested (a BIOS the system needs is missing)
+
+Besides its one regular game, each system also tries a few random games it
+hasn't tested before every night (boot_games), so over time the whole library
+gets looked at; the ones that don't start are listed for the admin.
+
+The results are kept for a year, and Settings > Core health charts them.
 """
 from __future__ import annotations
 
@@ -28,7 +36,9 @@ import hmac
 import json
 import secrets
 import shutil
+import statistics
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -42,10 +52,18 @@ from .systems import BY_ID
 TOKEN_FILE = DATA_DIR / ".boottest-token"
 SHOT_DIR = DATA_DIR / "boottest"
 COOKIE_PREFIX = "bt."
-KEEP_RUNS = 30
-STATUSES = ("pass", "blank", "stalled", "fail", "skipped")
-DEFAULTS = {"enabled": True, "hour": 4, "games": {}}
+KEEP_SHOTS = 30             # runs whose pictures are kept
+KEEP_DAYS = 366             # how long the numbers are kept (the core health charts)
+STATUSES = ("pass", "blank", "nostart", "stalled", "fail", "skipped")
+DEFAULTS = {"enabled": True, "hour": 4, "games": {}, "extra": 2}
+MAX_EXTRA = 10
+METRIC_RUNNER = 4           # ms_frame is measured differently since runner 4: older numbers don't compare
+COMPUTERS = ("c64", "c128", "vic20", "plus4", "pet", "amiga", "zxs", "zx81", "cpc")
 STALE_RUN = 3 * 3600        # a run the runner never finished (it restarted) is closed after this
+
+NOSTART = "Still on the console's own start screen: the game didn't load"
+# Fingerprints (the runner's fp: 40x30 grey levels as hex) of "nothing loaded" screens
+BUILTIN_IDLE: dict[str, list[str]] = json.loads((Path(__file__).parent / "boot_idle.json").read_text())
 
 _runner_seen = {"at": 0, "version": ""}
 
@@ -62,9 +80,17 @@ def init_tables(c) -> None:
     # ms_frame: main-thread milliseconds per emulated frame; base_*: the installed core, measured in the same run
     for table, col, typ in (("boot_runs", "candidates", "TEXT"), ("boot_results", "exact", "INTEGER"),
                             ("boot_results", "ms_frame", "REAL"), ("boot_results", "base_ms", "REAL"),
-                            ("boot_results", "base_fps", "REAL")):
+                            ("boot_results", "base_fps", "REAL"), ("boot_results", "fp", "TEXT"),
+                            ("boot_runs", "extra", "INTEGER NOT NULL DEFAULT 0")):
         if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    # random games from the library: each one's newest result
+    c.execute("CREATE TABLE IF NOT EXISTS boot_games (game_id INTEGER PRIMARY KEY, system_id TEXT NOT NULL, run_id INTEGER,"
+              " title TEXT, core TEXT, status TEXT NOT NULL, start_ms INTEGER, error TEXT, shot INTEGER NOT NULL DEFAULT 0,"
+              " fp TEXT, at INTEGER NOT NULL)")
+    # "nothing loaded" screens an admin pointed out, as fingerprints (see the runner's fp)
+    c.execute("CREATE TABLE IF NOT EXISTS boot_screens (id INTEGER PRIMARY KEY, system_id TEXT NOT NULL, fp TEXT NOT NULL,"
+              " at INTEGER NOT NULL, UNIQUE(system_id, fp))")
 
 
 # ---------------------------------------------------------------- the shared secret
@@ -106,6 +132,7 @@ def require_runner(request: Request) -> None:
 def settings() -> dict:
     s = {**DEFAULTS, **(db.get_setting("boottest", {}) or {})}
     s["hour"] = max(0, min(23, int(s.get("hour", 4))))
+    s["extra"] = max(0, min(MAX_EXTRA, int(s.get("extra") or 0)))
     s["games"] = {k: int(v) for k, v in (s.get("games") or {}).items() if k in BY_ID}
     return s
 
@@ -140,6 +167,37 @@ def timeout(system_id: str) -> int:
     return 120 if (s.disc or s.threads) else 60
 
 
+def watch(system_id: str) -> int:
+    """Seconds to watch a started game. Discs show the console's own start-up
+    first, and computers load from a (slow) tape or floppy."""
+    s = BY_ID[system_id]
+    return 45 if s.disc or s.id in COMPUTERS else 10
+
+
+def idle_screens(system_id: str) -> list[str]:
+    """Fingerprints of the system's "nothing loaded" screens."""
+    return BUILTIN_IDLE.get(system_id, []) + [r["fp"] for r in db.q("SELECT fp FROM boot_screens WHERE system_id=?", (system_id,))]
+
+
+def _job(sid: str, g: dict) -> dict:
+    """What the runner needs to test one game."""
+    s = BY_ID[sid]
+    return {"system_id": sid, "game_id": g["id"], "title": g["title"], "core": s.core, "timeout": timeout(sid),
+            "missing_bios": bios.missing_required(sid), "watch": watch(sid),
+            "press": bool(s.disc),          # press Start now and then: past the start-up screen, into the game
+            "idle": idle_screens(sid)}
+
+
+def random_games(system_id: str, n: int, skip: int | None = None) -> list[dict]:
+    """Games never tested before, at random; when there are none left, the ones tested longest ago."""
+    base = "FROM games g LEFT JOIN boot_games b ON b.game_id=g.id WHERE g.system_id=? AND g.dup_of IS NULL AND g.id<>?"
+    got = db.q(f"SELECT g.id, g.title {base} AND b.game_id IS NULL ORDER BY random() LIMIT ?", (system_id, skip or 0, n))
+    if len(got) < n:
+        got += db.q(f"SELECT g.id, g.title {base} AND b.game_id IS NOT NULL ORDER BY b.at LIMIT ?",
+                    (system_id, skip or 0, n - len(got)))
+    return got
+
+
 # ---------------------------------------------------------------- scheduling
 def _slot(now: float, hour: int) -> float:
     """The latest nightly start time at or before now (server's local time)."""
@@ -148,9 +206,9 @@ def _slot(now: float, hour: int) -> float:
     return slot if slot <= now else slot - 86400
 
 
-def _close_stale(now: int) -> None:
+def _close_stale(now: int, older: int = STALE_RUN) -> None:
     from . import coreupdate
-    for r in db.q("SELECT id, trigger FROM boot_runs WHERE finished_at IS NULL AND started_at<?", (now - STALE_RUN,)):
+    for r in db.q("SELECT id, trigger FROM boot_runs WHERE finished_at IS NULL AND started_at<=?", (now - older,)):
         db.run("UPDATE boot_runs SET finished_at=? WHERE id=?", (now, r["id"]))
         if r["trigger"] == "candidate":
             coreupdate.abandon(r["id"])
@@ -177,32 +235,42 @@ def due(now: float | None = None) -> str | None:
     return None
 
 
-def start_run(trigger: str, only: list[str] | None = None, browser: str = "") -> dict:
+def start_run(trigger: str, only: list[str] | None = None, browser: str = "", game_ids: list[int] | None = None) -> dict:
+    """game_ids: test just these games again (trigger "games"), not the systems' regular ones."""
     from . import coreupdate
     from .cores import rollback_game, version as cores_version
     now = int(time.time())
-    pinned = settings()["games"]
+    s = settings()
     tested = _systems()
     cand = None
     if trigger == "candidate":
         req = coreupdate.test_request() or {"cores": [], "systems": []}
         cand, only = req["cores"], req["systems"]
-    games = []
-    for sid in tested if only is None else only:
-        if sid not in tested:
-            continue
-        g = pick(sid, pinned)
-        if not g:
-            continue
-        games.append({"system_id": sid, "game_id": g["id"], "title": g["title"], "core": BY_ID[sid].core,
-                      "timeout": timeout(sid), "missing_bios": bios.missing_required(sid),
-                      "exact": rollback_game(g["id"]),
-                      # core update: also boot the installed core, to compare speed
-                      "compare": cand is not None and BY_ID[sid].core in cand})
+    games, extra = [], []
+    if game_ids:
+        trigger = "games"
+        for gid in game_ids:
+            g = db.q1("SELECT id, title, system_id FROM games WHERE id=?", (gid,))
+            if g and BY_ID.get(g["system_id"]) and BY_ID[g["system_id"]].available:
+                extra.append({**_job(g["system_id"], g), "extra": True})
+    else:
+        for sid in tested if only is None else only:
+            if sid not in tested:
+                continue
+            g = pick(sid, s["games"])
+            if not g:
+                continue
+            job = _job(sid, g)
+            games.append({**job, "exact": rollback_game(g["id"]),
+                          # core update: also boot the installed core, to compare speed
+                          "compare": cand is not None and BY_ID[sid].core in cand})
+            # (an older runner would file a random game as the system's own result)
+            if trigger == "nightly" and s["extra"] and _runner_version(browser) >= METRIC_RUNNER and not job["missing_bios"]:
+                extra += [{**_job(sid, x), "extra": True} for x in random_games(sid, s["extra"], g["id"])]
     with db.tx() as c:
-        rid = c.execute("INSERT INTO boot_runs(started_at, trigger, cores_version, systems, browser, candidates)"
-                        " VALUES(?,?,?,?,?,?)", (now, trigger, cores_version(), len(games), browser[:200],
-                                                  json.dumps(cand) if cand is not None else None)).lastrowid
+        rid = c.execute("INSERT INTO boot_runs(started_at, trigger, cores_version, systems, browser, candidates, extra)"
+                        " VALUES(?,?,?,?,?,?,?)", (now, trigger, cores_version(), len(games), browser[:200],
+                                                    json.dumps(cand) if cand is not None else None, len(extra))).lastrowid
     if cand is not None:
         db.set_setting("coreupdate_test", None)
         if not games:            # nothing to boot them with: judged right away (rejected as untested)
@@ -210,16 +278,23 @@ def start_run(trigger: str, only: list[str] | None = None, browser: str = "") ->
             coreupdate.judge(rid)
     else:
         db.set_setting("boottest_request", None)
-    _prune()
-    return {"run_id": rid, "games": games}
+    _prune(now)
+    # the regular games first: if the night runs short, only random ones are missed
+    return {"run_id": rid, "games": games + extra}
 
 
-def _prune() -> None:
-    old = db.q("SELECT id FROM boot_runs ORDER BY id DESC LIMIT -1 OFFSET ?", (KEEP_RUNS,))
-    for r in old:
+def _prune(now: int | None = None) -> None:
+    """Pictures of the newest runs only; the numbers for a year."""
+    cut = int(now or time.time()) - KEEP_DAYS * 86400
+    for r in db.q("SELECT id FROM boot_runs WHERE started_at<?", (cut,)):
         db.run("DELETE FROM boot_results WHERE run_id=?", (r["id"],))
         db.run("DELETE FROM boot_runs WHERE id=?", (r["id"],))
-        shutil.rmtree(SHOT_DIR / str(r["id"]), ignore_errors=True)
+    keep = {str(r["id"]) for r in db.q("SELECT id FROM boot_runs ORDER BY id DESC LIMIT ?", (KEEP_SHOTS,))}
+    for d in SHOT_DIR.iterdir() if SHOT_DIR.is_dir() else []:
+        if d.name.isdigit() and d.name not in keep:
+            shutil.rmtree(d, ignore_errors=True)
+            db.run("UPDATE boot_results SET shot=0 WHERE run_id=?", (int(d.name),))
+    db.run("DELETE FROM boot_games WHERE game_id NOT IN (SELECT id FROM games)")
 
 
 # ---------------------------------------------------------------- the runner's API
@@ -228,19 +303,20 @@ runner = APIRouter(prefix="/api/boottest", dependencies=[Depends(require_runner)
 
 class PlanIn(BaseModel):
     version: str = ""        # the runner's own version + browser, for the admin page
+    fresh: bool = False      # the runner just started: whatever run it was in is over
 
 
 @runner.post("/plan")
 def plan(body: PlanIn):
     now = int(time.time())
     _runner_seen.update(at=now, version=body.version[:200])
-    _close_stale(now)
+    _close_stale(now, 0 if body.fresh else STALE_RUN)
     why = due(now)
     if not why:
         return {"due": False}
     req = db.get_setting("boottest_request") or {}
-    only = req.get("systems") if isinstance(req, dict) else None
-    return {"due": True, "trigger": why, **start_run(why, only, body.version)}
+    req = req if isinstance(req, dict) and why == "manual" else {}
+    return {"due": True, "trigger": why, **start_run(why, req.get("systems"), body.version, req.get("games"))}
 
 
 class ResultIn(BaseModel):
@@ -256,6 +332,8 @@ class ResultIn(BaseModel):
     ms_frame: float | None = None    # main-thread ms per emulated frame
     base_ms: float | None = None     # core-update runs: the installed core's ms_frame and fps, same game
     base_fps: float | None = None
+    extra: bool = False              # one of the random games: kept per game, not as the system's result
+    fp: str | None = None            # fingerprint of the picture
 
 
 def _open_run(rid: int) -> dict:
@@ -272,23 +350,35 @@ def add_result(rid: int, body: ResultIn):
     _open_run(rid)
     if body.system_id not in BY_ID or body.status not in STATUSES:
         raise HTTPException(400, "Unknown system or status")
+    fp = body.fp if body.fp and len(body.fp) <= 4000 else None
+    g = db.q1("SELECT title FROM games WHERE id=?", (body.game_id,)) if body.game_id else None
+    if body.extra and not g:
+        raise HTTPException(400, "Unknown game")
+    # a random game's picture is only worth keeping when something looks wrong
+    path = SHOT_DIR / "games" / f"{body.game_id}.png" if body.extra else SHOT_DIR / str(rid) / f"{body.system_id}.png"
+    if body.extra:
+        path.unlink(missing_ok=True)
     shot = False
-    if body.shot:
+    if body.shot and not (body.extra and body.status == "pass"):
         try:
             png = base64.b64decode(body.shot, validate=True)
         except ValueError:
             raise HTTPException(400, "Bad picture")
         if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) < 4_000_000:
-            d = SHOT_DIR / str(rid)
-            d.mkdir(parents=True, exist_ok=True)
-            (d / f"{body.system_id}.png").write_bytes(png)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(png)
             shot = True
-    g = db.q1("SELECT title FROM games WHERE id=?", (body.game_id,)) if body.game_id else None
+    if body.extra:
+        db.run("INSERT OR REPLACE INTO boot_games(game_id, system_id, run_id, title, core, status, start_ms, error, shot, fp, at)"
+               " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+               (body.game_id, body.system_id, rid, g["title"], BY_ID[body.system_id].core, body.status, body.start_ms,
+                (body.error or "")[:500] or None, int(shot), fp, int(time.time())))
+        return {"ok": True}
     db.run("INSERT OR REPLACE INTO boot_results(run_id, system_id, game_id, title, core, status, start_ms, fps, frames,"
-           " error, shot, at, exact, ms_frame, base_ms, base_fps) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           " error, shot, at, exact, ms_frame, base_ms, base_fps, fp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
            (rid, body.system_id, body.game_id, g["title"] if g else None, BY_ID[body.system_id].core, body.status,
             body.start_ms, body.fps, body.frames, (body.error or "")[:500] or None, int(shot), int(time.time()),
-            None if body.exact is None else int(body.exact), body.ms_frame, body.base_ms, body.base_fps))
+            None if body.exact is None else int(body.exact), body.ms_frame, body.base_ms, body.base_fps, fp))
     return {"ok": True}
 
 
@@ -309,13 +399,14 @@ admin = APIRouter(prefix="/api/admin/boottest", dependencies=[Depends(require_ad
 def _run_row(r: dict) -> dict:
     counts = {row["status"]: row["n"] for row in db.q("SELECT status, COUNT(*) n FROM boot_results WHERE run_id=?"
                                                       " GROUP BY status", (r["id"],))}
-    return {**r, "counts": counts}
+    tried = db.q1("SELECT COUNT(*) n, COALESCE(SUM(status NOT IN ('pass','skipped')), 0) bad FROM boot_games WHERE run_id=?", (r["id"],))
+    return {**r, "counts": counts, "done": sum(counts.values()) + tried["n"], "extra_done": tried["n"], "extra_bad": tried["bad"]}
 
 
 @admin.get("")
 def overview():
     s = settings()
-    runs = [_run_row(r) for r in db.q("SELECT * FROM boot_runs WHERE trigger<>'candidate' ORDER BY id DESC LIMIT 14")]
+    runs = [_run_row(r) for r in db.q("SELECT * FROM boot_runs WHERE trigger NOT IN ('candidate','games') ORDER BY id DESC LIMIT 14")]
     open_run = db.q1("SELECT * FROM boot_runs WHERE finished_at IS NULL ORDER BY id DESC LIMIT 1")
     # each system's newest result, plus its last 14 statuses (newest first) for the history dots
     # (core-update runs tested candidate builds, not what players get: they show under Core updates)
@@ -334,25 +425,35 @@ def overview():
         systems.append({"id": sid, "name": BY_ID[sid].name, "short": BY_ID[sid].short, "core": BY_ID[sid].core,
                         "game": g, "latest": latest.get(sid), "history": history.get(sid, [])})
     req = db.get_setting("boottest_request")
-    return {"settings": s, "systems": systems, "runs": runs, "requested": bool(req),
+    failing = db.q("SELECT b.game_id, b.system_id, b.title, b.status, b.error, b.shot, b.at, b.fp IS NOT NULL AS markable"
+                   " FROM boot_games b JOIN games g ON g.id=b.game_id WHERE b.status NOT IN ('pass','skipped')"
+                   " ORDER BY b.at DESC LIMIT 200")
+    cover = db.q1("SELECT COUNT(*) total, COUNT(b.game_id) tested, COALESCE(SUM(b.status='pass'), 0) passed"
+                  " FROM games g LEFT JOIN boot_games b ON b.game_id=g.id WHERE g.dup_of IS NULL AND g.system_id IN"
+                  f" ({','.join('?' * len(systems)) or 'NULL'})", tuple(x["id"] for x in systems))
+    for x in latest.values():           # the fingerprint itself is only for the runner
+        x["markable"] = bool(x.pop("fp", None))
+    return {"failing": failing, "coverage": cover, "settings": s, "systems": systems, "runs": runs, "requested": bool(req),
             "running": _run_row(open_run) if open_run else None,
             "runner": {"seen_at": _runner_seen["at"] or None, "version": _runner_seen["version"]}}
 
 
 class RunIn(BaseModel):
     systems: list[str] | None = None     # None: every system
+    games: list[int] | None = None       # test these games again instead
 
 
 @admin.post("/run")
 def request_run(body: RunIn):
     only = [i for i in body.systems or [] if i in BY_ID] or None
-    db.set_setting("boottest_request", {"at": int(time.time()), "systems": only})
+    db.set_setting("boottest_request", {"at": int(time.time()), "systems": only, "games": (body.games or [])[:200] or None})
     return {"ok": True}
 
 
 class SettingsIn(BaseModel):
     enabled: bool | None = None
     hour: int | None = None
+    extra: int | None = None     # random games per system each night
     pin: dict[str, int | None] | None = None     # {system: game id, or None to go back to the automatic pick}
 
 
@@ -363,6 +464,8 @@ def put_settings(body: SettingsIn):
         s["enabled"] = body.enabled
     if body.hour is not None:
         s["hour"] = max(0, min(23, body.hour))
+    if body.extra is not None:
+        s["extra"] = max(0, min(MAX_EXTRA, body.extra))
     for sid, gid in (body.pin or {}).items():
         if sid not in BY_ID:
             continue
@@ -372,6 +475,103 @@ def put_settings(body: SettingsIn):
             s["games"].pop(sid, None)
     db.set_setting("boottest", s)
     return settings()
+
+
+class ScreenIn(BaseModel):
+    run_id: int | None = None       # a system's result...
+    system_id: str | None = None
+    game_id: int | None = None      # ...or a random game's
+
+
+@admin.post("/screens")
+def mark_screen(body: ScreenIn):
+    """"This isn't the game": the picture is the console's own start screen. From
+    now on a game that ends on it counts as not started (here too)."""
+    if body.game_id:
+        r = db.q1("SELECT system_id, fp FROM boot_games WHERE game_id=?", (body.game_id,))
+    else:
+        r = db.q1("SELECT system_id, fp FROM boot_results WHERE run_id=? AND system_id=?", (body.run_id, body.system_id))
+    if not r or not r["fp"]:
+        raise HTTPException(404, "That test has no picture to go by")
+    db.run("INSERT OR IGNORE INTO boot_screens(system_id, fp, at) VALUES(?,?,?)", (r["system_id"], r["fp"], int(time.time())))
+    for table in ("boot_results", "boot_games"):
+        db.run(f"UPDATE {table} SET status='nostart', error=? WHERE system_id=? AND fp=? AND status='pass'",
+               (NOSTART, r["system_id"], r["fp"]))
+    return {"ok": True}
+
+
+@admin.delete("/screens/{sid}")
+def forget_screens(sid: str):
+    """Undo: forget every screen an admin marked for this system."""
+    db.run("DELETE FROM boot_screens WHERE system_id=?", (sid,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- core health
+def _runner_version(browser: str | None) -> int:
+    try:
+        return int((browser or "").split("runner ")[1].split(",")[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def trend(points: list[dict]) -> dict:
+    """Is the core slower or faster lately? The median of the newest three nights
+    against the (up to) 14 before them, with the same game. Medians, because one
+    busy night on the server shouldn't raise a flag."""
+    if not points:
+        return {"trend": None}
+    game = points[-1]["game_id"]
+    v = []
+    for p in reversed(points):
+        if p["game_id"] != game:
+            break
+        if p["ms"] is not None:
+            v.insert(0, p["ms"])
+    if len(v) < 6:
+        return {"trend": None, "now": v[-1] if v else None}
+    now, base = statistics.median(v[-3:]), statistics.median(v[-17:-3])
+    kind = "steady"
+    if now > base * 1.25 and now - base > 1:
+        kind = "slower"
+    elif now < base * 0.8 and base - now > 1:
+        kind = "faster"
+    return {"trend": kind, "now": round(now, 2), "base": round(base, 2)}
+
+
+@admin.get("/health")
+def health(days: int = 90):
+    """Each system's numbers over time, plus when its core was replaced."""
+    since = int(time.time()) - max(1, min(KEEP_DAYS, days)) * 86400
+    by: dict[str, list] = {}
+    for r in db.q("SELECT r.system_id, r.game_id, r.title, r.core, r.status, r.start_ms, r.fps, r.ms_frame, r.exact, r.error,"
+                  " b.started_at, b.browser FROM boot_results r JOIN boot_runs b ON b.id=r.run_id"
+                  " WHERE b.trigger<>'candidate' AND b.started_at>=? ORDER BY b.started_at", (since,)):
+        comparable = _runner_version(r["browser"]) >= METRIC_RUNNER and r["status"] == "pass"
+        by.setdefault(r["system_id"], []).append({
+            "at": r["started_at"], "status": r["status"], "game_id": r["game_id"], "title": r["title"], "core": r["core"],
+            "ms": r["ms_frame"] if comparable else None, "fps": r["fps"] if comparable else None,
+            "start_ms": r["start_ms"], "exact": r["exact"], "error": r["error"]})
+    changes: dict[str, list] = {}
+    for r in db.q("SELECT core, source, at, result, note FROM core_update_log WHERE result IN ('installed','reverted') AND at>=?"
+                  " ORDER BY at", (since,)):
+        changes.setdefault(r["core"], []).append(r)
+    out = []
+    for sid in _systems():
+        s, pts = BY_ID[sid], by.get(sid, [])
+        tested = [p for p in pts if p["status"] != "skipped"]
+        out.append({"id": sid, "name": s.name, "short": s.short, "core": s.core, "points": pts,
+                    "changes": changes.get(s.core, []), "passed": sum(p["status"] == "pass" for p in tested),
+                    "tested": len(tested), **trend(pts)})
+    return {"days": days, "systems": out}
+
+
+@admin.get("/gameshot/{gid}.png")
+def game_shot(gid: int):
+    p = SHOT_DIR / "games" / f"{gid}.png"
+    if not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
 @admin.get("/shot/{rid}/{sid}.png")

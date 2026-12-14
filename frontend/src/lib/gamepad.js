@@ -1,4 +1,4 @@
-import { styleOf } from "./padstyle.js";
+import { styleOf, okHeld, backHeld } from "./padstyle.js";
 import { hatBase } from "./padfix.js";
 // Controller navigation for the whole interface.
 //
@@ -138,15 +138,22 @@ function loop() {
       state.left ||= (h >= 0 && b(h + 2)) || dx < -DEAD || ax < -DEAD;
       state.right ||= (h >= 0 && b(h + 3)) || dx > DEAD || ax > DEAD;
     }
-    state.a ||= b(0);
-    state.b ||= b(1);
+    state.a ||= okHeld(p);
+    state.b ||= backHeld(p);
     state.x ||= b(2);
     state.y ||= b(3);
     state.lb ||= b(4);
     state.rb ||= b(5);
     // triggers: a button on most pads, an analog value on some
-    state.lt ||= b(6) || (p.buttons[6]?.value || 0) > 0.5;
-    state.rt ||= b(7) || (p.buttons[7]?.value || 0) > 0.5;
+    const lt = b(6) || (p.buttons[6]?.value || 0) > 0.5, rt = b(7) || (p.buttons[7]?.value || 0) > 0.5;
+    if (styleOf(p) === "m30") {
+      // no triggers on this pad, these are its Z and C: C confirms (see
+      // menuKeys), and Z takes the right trigger's job
+      state.rt ||= lt;
+    } else {
+      state.lt ||= lt;
+      state.rt ||= rt;
+    }
     state.start ||= b(9);
   }
   // opposite directions together (a drifting or misread axis) cancel out
@@ -312,6 +319,7 @@ export function autoFocus(root) {
 }
 
 export function focusFirst(root = scope()) {
+  if (!root) return;                 // the menu closed in the meantime
   const pref = root.querySelector("[data-autofocus]");
   const el = pref && visible(pref) ? pref : Array.from(root.querySelectorAll(SELECTOR)).find(visible);
   if (el) focusEl(el);

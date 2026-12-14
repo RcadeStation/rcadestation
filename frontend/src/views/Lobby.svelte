@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { media } from "../lib/api.js";
   import { app, navigate } from "../lib/state.svelte.js";
-  import { lobby, send, connectLobby } from "../lib/lobby.svelte.js";
+  import { lobby, send, connectLobby, linkSystems } from "../lib/lobby.svelte.js";
   import Avatar from "../components/Avatar.svelte";
   import GamePicker from "../components/GamePicker.svelte";
   import Icon from "../components/Icon.svelte";
@@ -12,7 +12,9 @@
 
   let l = $derived(lobby.current && lobby.current.id === id ? lobby.current : null);
   let me = $derived(l?.players.find((p) => p.id === app.user?.id));
+  let link = $derived(l?.mode === "link");      // two Game Boys on a cable: each player has their own game
   let isHost = $derived(l && l.host_id === app.user?.id);
+  let hero = $derived((link && me?.game) || l?.game);
   let others = $derived(l ? l.players.filter((p) => p.id !== l.host_id) : []);
   let allReady = $derived(others.length > 0 && others.every((p) => p.ready));
   let slots = $derived(l ? Array.from({ length: l.max }, (_, i) => l.players.find((p) => p.slot === i) || null) : []);
@@ -52,24 +54,26 @@
   </div>
 {:else}
   <div class="page lobby">
-    <section class="hero" style:--snap={l.game.snap ? `url(${media(l.game.snap)})` : "none"}>
+    <section class="hero" style:--snap={hero?.snap ? `url(${media(hero.snap)})` : "none"}>
       <div class="hero-in">
-        {#if l.game.cover}<img class="cover" src={media(l.game.cover)} alt="" />{/if}
+        {#if hero?.cover}<img class="cover" src={media(hero.cover)} alt="" />{/if}
         <div class="grow">
           <div class="eyebrow">{l.name}</div>
-          <h1>{l.game.title}</h1>
-          <div class="muted">{l.game.system} · {l.players.length}/{l.max} players · <span class:live={l.status === "playing"}>{l.status === "playing" ? "Game in progress" : "Waiting for players"}</span></div>
+          <h1>{(link && me?.game?.title) || l.game.title}</h1>
+          <div class="muted">{link ? "Link cable · " : ""}{(link && me?.game?.system) || l.game.system} · {l.players.length}/{l.max} players · <span class:live={l.status === "playing"}>{l.status === "playing" ? "Game in progress" : "Waiting for players"}</span></div>
           <div class="row actions">
             {#if isHost}
               <button class="btn primary big" data-autofocus disabled={!allReady && others.length > 0 || others.length === 0} onclick={() => send("start")}>
                 <Icon name="play" /> {l.status === "playing" ? "Restart for everyone" : "Start game"}
               </button>
-              <button class="btn" onclick={() => (changing = true)}>Change game</button>
+              <button class="btn" disabled={link && l.status === "playing"} onclick={() => (changing = true)}>{link ? "Change my game" : "Change game"}</button>
             {:else}
               <button class="btn big" class:primary={!me?.ready} data-autofocus onclick={() => send("ready", { v: !me?.ready })}>
                 <Icon name="check" /> {me?.ready ? "Not ready" : "Ready up"}
               </button>
-              {#if l.status === "playing"}
+              {#if link}
+                <button class="btn" disabled={l.status === "playing"} onclick={() => (changing = true)}>Change my game</button>
+              {:else if l.status === "playing"}
                 <button class="btn" onclick={() => app.playing = { id: l.game.id, fresh: true, netplay: { lobby: l.id, role: "guest", slot: me.slot, host: l.host_id } }}>Rejoin game</button>
               {/if}
             {/if}
@@ -87,10 +91,12 @@
         {#each slots as p, i}
           <div class="slot" class:empty-slot={!p} class:ready={p?.ready || (p && p.id === l.host_id)} class:off={p && !p.online}>
             <div class="port">P{i + 1}</div>
+            {#if link && p?.game?.cover}<img class="pcover" src={media(p.game.cover)} alt="" />{/if}
             {#if p}
               <Avatar avatar={p.avatar} name={p.name} size={46} ring={p.id === app.user?.id} />
               <div class="grow">
                 <div class="pname">{p.name} {#if p.id === l.host_id}<span class="crown" title="Host">♛ Host</span>{/if}</div>
+                {#if link && p.game}<div class="pgame">{p.game.title} <span class="muted">· {p.game.system_short}</span></div>{/if}
                 <div class="pstat">
                   <span class="dot"></span>
                   {#if !p.online}Reconnecting…{:else if p.id === l.host_id}Ready (host){:else if p.ready}Ready{:else}Not ready{/if}
@@ -99,10 +105,10 @@
               {#if isHost && p.id !== app.user.id}
                 <button class="btn small" onclick={() => send("kick", { user_id: p.id })} title="Remove from lobby">Remove</button>
               {/if}
-            {:else if !isHost && l.status === "waiting"}
+            {:else if !isHost && l.status === "waiting" && !link}
               <button class="take" onclick={() => send("slot", { slot: i })}>Open: take controller {i + 1}</button>
             {:else}
-              <div class="ghost">Open: controller {i + 1}</div>
+              <div class="ghost">{link ? "Open: second Game Boy" : `Open: controller ${i + 1}`}</div>
             {/if}
           </div>
         {/each}
@@ -133,8 +139,8 @@
   {#if changing}
     <div class="overlay" role="presentation" onclick={(e) => e.target === e.currentTarget && (changing = false)}>
       <div class="dialog card" data-nav-scope>
-        <h2>Change game</h2>
-        <GamePicker initialSystem={l.game.system_id} onpick={(g) => { send("game", { game_id: g.id }); changing = false; }} />
+        <h2>{link ? "Pick your game" : "Change game"}</h2>
+        <GamePicker systems={link ? linkSystems(isHost ? null : l.game.system_id) : null} initialSystem={(link && me?.game?.system_id) || l.game.system_id} onpick={(g) => { send("game", { game_id: g.id }); changing = false; }} />
         <div class="row"><span class="grow"></span><button class="btn" onclick={() => (changing = false)}>Cancel</button></div>
       </div>
     </div>
@@ -160,6 +166,9 @@
   .port { width: 34px; font-weight: 800; color: var(--muted); font-size: 0.9rem; }
   .pname { font-weight: 700; display: flex; gap: 0.5rem; align-items: center; }
   .crown { font-size: 0.72rem; color: #f5c84c; font-weight: 600; }
+  .pgame { font-size: 0.86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .slot .grow { min-width: 0; }
+  .pcover { width: 34px; height: 44px; object-fit: contain; border-radius: 4px; flex: none; }
   .pstat { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: var(--muted); }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 8px var(--warn); }
   .ready .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }

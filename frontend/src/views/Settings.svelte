@@ -23,6 +23,7 @@
   import ContributorsPanel from "./admin/ContributorsPanel.svelte";
   import BootTestPanel from "./admin/BootTestPanel.svelte";
   import CoreUpdatePanel from "./admin/CoreUpdatePanel.svelte";
+  import CoreHealthPanel from "./admin/CoreHealthPanel.svelte";
   import BordersPanel from "./admin/BordersPanel.svelte";
   import { SUPPORT_URL } from "../lib/support.js";
   import { rank, DEFAULT_RANKS } from "../lib/ranks.js";
@@ -44,6 +45,7 @@
     { id: "systems", name: "Systems", icon: "grid" },
     { id: "bios", name: "BIOS", icon: "chip" },
     { id: "boottest", name: "Boot tests", icon: "check" },
+    { id: "corehealth", name: "Core health", icon: "chart" },
     { id: "users", name: "Users", icon: "users" },
     { id: "site", name: "Site", icon: "server" },
   ];
@@ -182,7 +184,7 @@
     {/if}
   </nav>
 
-  <section class="panel">
+  <section class="panel" class:wide={tab === "corehealth"}>
     {#if tab === "display"}
       <h2>Look & feel</h2>
       {#each ["Colour", "Neutral", "Monochrome"] as grp}
@@ -436,6 +438,10 @@
       <BootTestPanel />
       <CoreUpdatePanel />
 
+    {:else if tab === "corehealth"}
+      <h2>Core health</h2>
+      <CoreHealthPanel />
+
     {:else if tab === "contributors" && (app.user?.is_admin || app.user?.rank === "curator")}
       <ContributorsPanel />
 
@@ -586,6 +592,7 @@
   .tabs button:hover { background: var(--surface); color: var(--text); }
   .tabs button.on { background: var(--grad-soft); color: var(--text); }
   .panel { min-width: 0; max-width: 980px; }
+  .panel.wide { max-width: none; }
   h2 { margin: 0.4rem 0 1.2rem; font-size: 1.6rem; }
   .tag-beta { font-size: 0.6rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 0.08rem 0.32rem; border-radius: 4px; background: var(--accent-2); color: #fff; vertical-align: 2px; }
   .opt { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }

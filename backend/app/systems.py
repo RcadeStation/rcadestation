@@ -180,7 +180,7 @@ SYSTEMS: list[System] = [
     System("c64", "Commodore 64", "C64", "Commodore", 1982, "vice_x64sc",
            ["d64", "t64", "prg", "crt", "tap", "zip"], "Commodore - 64", ["commodore 64", "c64"]),
     System("vic20", "Commodore VIC-20", "VIC-20", "Commodore", 1980, "vice_xvic",
-           ["prg", "crt", "d64", "tap", "zip", "20", "a0"], "Commodore - VIC-20", ["vic-20", "vic20"]),
+           ["prg", "crt", "d64", "tap", "zip", "20", "40", "60", "70", "a0", "b0"], "Commodore - VIC-20", ["vic-20", "vic20"]),
     System("plus4", "Commodore Plus/4", "Plus/4", "Commodore", 1984, "vice_xplus4",
            ["prg", "d64", "tap", "zip"], "Commodore - Plus-4", ["plus-4", "plus4", "plus/4"]),
     System("amiga", "Commodore Amiga", "Amiga", "Commodore", 1985, "puae",

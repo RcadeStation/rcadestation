@@ -2,12 +2,13 @@
   // Bottom legend shown while a controller is connected; matches the pad's style.
   import { app } from "../lib/state.svelte.js";
   import PadButton from "./PadButton.svelte";
+  import { menuKeys } from "../lib/padstyle.js";
   let st = $derived(app.padStyle);
 </script>
 
 <div class="hints" aria-hidden="true">
-  <span><PadButton btn="south" style={st} /> Select</span>
-  <span><PadButton btn="east" style={st} /> Back</span>
+  <span>{#each menuKeys(st).ok as k}<PadButton btn={k} style={st} />{/each} Select</span>
+  <span><PadButton btn={menuKeys(st).back} style={st} /> Back</span>
   {#if app.sheet === null}
     <span><PadButton btn="north" style={st} /> Favorite</span>
     <span><PadButton btn="start" style={st} /> Play</span>

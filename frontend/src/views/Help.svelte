@@ -3,7 +3,7 @@
   // "How to play": a quick guide for new players. Button icons follow the
   // controller that's plugged in.
   import { app, navigate } from "../lib/state.svelte.js";
-  import { STYLES } from "../lib/padstyle.js";
+  import { STYLES, menuKeys } from "../lib/padstyle.js";
   import PadButton from "../components/PadButton.svelte";
   import Icon from "../components/Icon.svelte";
 
@@ -30,8 +30,8 @@
     <h2><Icon name="pad" /> 2. Getting around with a controller</h2>
     <div class="keys">
       <div><span class="k">D-Pad / Left stick</span> Move around</div>
-      <div><span class="k"><PadButton btn="south" style={st} /></span> Select</div>
-      <div><span class="k"><PadButton btn="east" style={st} /></span> Back (press a few times to get back to Home)</div>
+      <div><span class="k">{#each menuKeys(st).ok as k}<PadButton btn={k} style={st} />{/each}</span> Select</div>
+      <div><span class="k"><PadButton btn={menuKeys(st).back} style={st} /></span> Back (press a few times to get back to Home)</div>
       <div><span class="k"><PadButton btn="north" style={st} /></span> Add or remove a favorite</div>
       <div><span class="k"><PadButton btn="west" style={st} /></span> Search</div>
       <div><span class="k"><PadButton btn="start" style={st} /></span> Play the highlighted game right away</div>

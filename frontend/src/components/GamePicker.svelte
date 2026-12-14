@@ -3,8 +3,10 @@
   import { api, media } from "../lib/api.js";
   import { app } from "../lib/state.svelte.js";
 
-  let { onpick, initialSystem = null } = $props();
-  let system = $state(initialSystem || app.systems.find((s) => s.games)?.id || "");
+  // systems: only these (the link cable takes Game Boy games only)
+  let { onpick, initialSystem = null, systems = null } = $props();
+  let choices = $derived(app.systems.filter((s) => s.games && (!systems || systems.includes(s.id))));
+  let system = $state(initialSystem || app.systems.find((s) => s.games && (!systems || systems.includes(s.id)))?.id || "");
   let q = $state("");
   let games = $state([]);
   let loading = $state(false);
@@ -33,7 +35,7 @@
 <div class="picker">
   <div class="row">
     <select class="input" bind:value={system} aria-label="System">
-      {#each app.systems.filter((s) => s.games) as s}<option value={s.id}>{s.name}</option>{/each}
+      {#each choices as s}<option value={s.id}>{s.name}</option>{/each}
     </select>
     <input class="input" placeholder="Search games…" bind:value={q} />
   </div>

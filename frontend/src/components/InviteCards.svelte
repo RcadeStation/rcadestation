@@ -14,7 +14,7 @@
       <div class="body">
         <div class="from"><Avatar avatar={inv.from.avatar} name={inv.from.name} size={22} /> <b>{inv.from.name}</b> invited you</div>
         <div class="game">{inv.lobby.game.title}</div>
-        <div class="muted small">{inv.lobby.game.system_short} · {inv.lobby.players.length}/{inv.lobby.max} players{inv.lobby.status === "playing" ? " · in progress" : ""}</div>
+        <div class="muted small">{inv.lobby.mode === "link" ? "Link cable · " : ""}{inv.lobby.game.system_short} · {inv.lobby.players.length}/{inv.lobby.max} players{inv.lobby.status === "playing" ? " · in progress" : ""}</div>
         {#if app.playing}<div class="muted small">Joining will save and close your current game.</div>{/if}
         <div class="row">
           <button class="btn primary small" data-autofocus onclick={() => acceptInvite(inv)}>Join</button>

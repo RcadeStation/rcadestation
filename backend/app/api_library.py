@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .cores import certified, rollback_core, rollback_game, version as cores_version
+from .cores import certified, rollback_core, rollback_game, version as cores_version, link_family
 from .completeness import completeness
 from . import bios, db, psp, ra, saves, zipstream
 from .auth import require_user
@@ -121,6 +121,7 @@ def systems(user=Depends(require_user)):
                         "release_list": sid not in COMPLETENESS_SKIP,   # has an official list: "% complete" and See missing "threads": s.threads, "experimental": s.experimental, "disc": s.disc,
                         # tested, patched core installed: rollback multiplayer + hardcore-safe settings
                         "certified": certified(s.core, s.id),
+                        "link": link_family(s.id),              # which link cable its games plug into ("gb", "gba"), if any
                         "bios_missing": bios.missing_required(s.id),
                         "cover_ar": ars.get(sid, 0.75)})
     # systems being worked on: listed greyed out with the reason, never playable
@@ -668,7 +669,7 @@ router.add_api_route("/bios/{system_id}.zip", bios_zip, methods=["HEAD"], includ
 
 # ---------------------------------------------------------------- play session
 @router.get("/games/{gid}/play")
-def play(gid: int, installed: bool = False, user=Depends(require_user)):
+def play(gid: int, installed: bool = False, lobby: str | None = None, user=Depends(require_user)):
     g = _game(gid)
     s = BY_ID[g["system_id"]]
     prefs = json.loads(user["prefs"] or "{}")
@@ -693,7 +694,27 @@ def play(gid: int, installed: bool = False, user=Depends(require_user)):
         "states": _states(user["id"], gid),
         "has_save": bool(db.q1("SELECT 1 FROM saves WHERE user_id=? AND game_id=?", (user["id"], gid))),
         "psp_disc_id": _psp_disc_id(g) if s.id == "psp" else None,
+        "host_core_options": _host_core_options(lobby, user["id"], s.id),
     }
+
+
+def _host_core_options(lobby: str | None, uid: int, system_id: str) -> dict | None:
+    """A guest in a sync game boots with the host's core options for the system.
+    Sent once the game runs, some options (N64's frame rate, CPU timing) only
+    apply when the core starts: the guest kept its own, and the two machines
+    differed from the first frame (constant repairs, stutter, sound dropouts)."""
+    if not lobby:
+        return None
+    from .lobby import hub
+    lb = hub.lobbies.get(lobby)
+    if not lb or lb.get("mode") == "link" or uid == lb["host_id"] or uid not in lb["players"]:
+        return None
+    r = db.q1("SELECT prefs FROM users WHERE id=?", (lb["host_id"],))
+    try:
+        p = json.loads((r and r["prefs"]) or "{}")
+    except ValueError:
+        return {}
+    return dict(((p.get("systems") or {}).get(system_id) or {}).get("coreOptions") or {})
 
 
 def _ejs_path(user: dict, core: str, installed: bool = False) -> str:
@@ -750,12 +771,12 @@ def _device(request: Request) -> tuple[str | None, str | None]:
 @router.get("/games/{gid}/save")
 def get_save(gid: int, user=Depends(require_user)):
     row = saves.current(user["id"], gid)
-    p = saves.current_path(user["id"], gid)
-    if not row or not p.exists():
+    p = saves.current_file(user["id"], gid)
+    if not row or not p:
         raise HTTPException(404, "No save")
     return FileResponse(p, media_type="application/octet-stream",
                         headers={"X-Save-Name": urllib.parse.quote(row["file_name"]), "X-Save-Sha1": row["sha1"],
-                                 "Cache-Control": "no-store"})
+                                 "X-Save-Rtc": str(row["rtc"] or ""), "Cache-Control": "no-store"})
 
 
 @router.put("/games/{gid}/save")
@@ -766,7 +787,7 @@ async def put_save(gid: int, request: Request, user=Depends(require_user)):
         raise HTTPException(400, "Bad save size")
     name = urllib.parse.unquote(request.headers.get("x-save-name", "save.srm"))[:255]
     base = (request.headers.get("x-save-base") or "")[:40] or None
-    return saves.put(user["id"], gid, data, name, base, *_device(request))
+    return saves.put(user["id"], gid, data, name, base, *_device(request), saves.rtc_value(request.headers.get("x-save-rtc")))
 
 
 @router.get("/games/{gid}/save/head")

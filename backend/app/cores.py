@@ -35,6 +35,36 @@ def rollback_core(core: str, system_id: str | None = None) -> bool:
         and (CORES_DIR / f"{core}-wasm.data").is_file()
 
 
+# Systems that can be joined by a link cable, and which cable: games plug into
+# games of the same kind only. Game Boy and Game Boy Color games run on the same
+# core and plug into each other (Gold with Red, say); Game Boy Advance games
+# have their own cable (cores/patches/mgba.py), and so do Game Gear games
+# (Gear-to-Gear, cores/patches/genesis_plus_gx.py) and Neo Geo Pocket games
+# (Pocket and Pocket Color together, cores/patches/mednafen_ngp.py).
+LINK_SYSTEMS = {"gb": "gb", "gbc": "gb", "gba": "gba", "gg": "gg", "ngp": "ngp", "ngpc": "ngp"}
+LINK_NAMES = {"gb": "Game Boy and Game Boy Color", "gba": "Game Boy Advance", "gg": "Game Gear",
+              "ngp": "Neo Geo Pocket and Neo Geo Pocket Color"}
+
+
+def link_family(system_id: str) -> str | None:
+    """Which cable this system's games plug into ("gb", "gba", "gg", "ngp"), if the installed
+    core can run two machines joined by one (cores/patches/gambatte.py, mgba.py,
+    genesis_plus_gx.py, mednafen_ngp.py)."""
+    from .systems import BY_ID
+    s = BY_ID.get(system_id)
+    if not s or system_id not in LINK_SYSTEMS or not rollback_core(s.core, s.id):
+        return None
+    try:
+        ok = bool(json.loads((CORES_DIR / "reports" / f"{s.core}.json").read_text()).get("link"))
+    except (OSError, ValueError):
+        return None
+    return LINK_SYSTEMS[system_id] if ok else None
+
+
+def link_system(system_id: str) -> bool:
+    return link_family(system_id) is not None
+
+
 def version() -> str:
     """Changes whenever a patched core is installed or rebuilt. It is part of
     the URL the player loads EmulatorJS from, so no browser or proxy cache can

@@ -1,7 +1,7 @@
 <script>
   import { app, savePrefs } from "../../lib/state.svelte.js";
-  import { RETRO_BUTTONS, MENU_COMBOS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, buttonsFor, playerMapping } from "../../lib/prefs.js";
-  import { STYLES, ffKeyName } from "../../lib/padstyle.js";
+  import { RETRO_BUTTONS, MENU_COMBOS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, buttonsFor, playerMapping, remapKey } from "../../lib/prefs.js";
+  import { STYLES, ffKeyName, styleForPlayer } from "../../lib/padstyle.js";
   import RemapGrid from "../../components/RemapGrid.svelte";
   import PadTester from "../../components/PadTester.svelte";
 
@@ -10,24 +10,28 @@
 
   const input = app.prefs.input;
   let sysCtl = $derived(scope ? app.prefs.systems[scope]?.controls : null);
-  let mapping = $derived(playerMapping(input, sysCtl, player));
+  // the player's own controller: some have their own defaults and remaps
+  let style = $derived((app.gamepads, styleForPlayer(player, app.padStyle)));
+  let mapping = $derived(playerMapping(input, sysCtl, player, style, scope));
   let buttons = $derived(scope ? buttonsFor(scope) : RETRO_BUTTONS);
 
   function assign(i, label) {
+    const key = remapKey(player, style);
     if (scope) {
       const sp = (app.prefs.systems[scope] ||= {});
       sp.controls ||= {};
-      (sp.controls[player] ||= {})[i] = label;
+      (sp.controls[key] ||= {})[i] = label;
     } else {
       input.custom ||= {};
-      (input.custom[player] ||= {})[i] = label;
+      (input.custom[key] ||= {})[i] = label;
     }
     savePrefs();
   }
 
   function resetPlayer() {
-    if (scope) delete app.prefs.systems[scope]?.controls?.[player];
-    else if (input.custom) delete input.custom[player];
+    const key = remapKey(player, style);
+    if (scope) delete app.prefs.systems[scope]?.controls?.[key];
+    else if (input.custom) delete input.custom[key];
     savePrefs();
   }
 
@@ -108,7 +112,7 @@
     {#if scope}<br />Changes here apply only to {app.systems.find((s) => s.id === scope)?.name} and override the all-systems layout.{/if}
   </div>
 
-  <RemapGrid {buttons} {mapping} style={app.padStyle} onassign={assign} />
+  <RemapGrid {buttons} {mapping} {style} onassign={assign} />
 
   <div class="section-title">Controller test</div>
   <p class="muted" style="margin:0">Press buttons and move sticks to see exactly what your browser reports. Anything that lights up here can be mapped above.</p>

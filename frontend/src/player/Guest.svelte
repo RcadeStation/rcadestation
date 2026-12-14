@@ -5,6 +5,7 @@
   import { api, media } from "../lib/api.js";
   import { mergePrefs, playerMapping, labelsOf, KEYBOARD } from "../lib/prefs.js";
   import { readLabel } from "../lib/padfix.js";
+  import { styleOf, menuKeys } from "../lib/padstyle.js";
   import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
   import { guest } from "./netplay.js";
   import PadButton from "../components/PadButton.svelte";
@@ -51,7 +52,7 @@
       document.documentElement.dataset.theme = prefs.ui.theme;
       document.title = `${cfg.game.title} · Multiplayer`;
       window.parent.postMessage({ type: "rcade:title", title: `Playing ${cfg.game.title} (${cfg.system.short}) · RcadeStation` }, location.origin);
-      mapping = playerMapping(prefs.input, prefs.systems[cfg.system.id]?.controls, 0);
+      mapping = mapFor(padStyle);
       volume = prefs.audio.volume;
     } catch {}
     conn = guest({
@@ -75,10 +76,16 @@
 
   async function attach() {
     if (!videoEl || !stream) return;
-    videoEl.srcObject = stream;
+    if (videoEl.srcObject !== stream) videoEl.srcObject = stream;   // the same stream gains its sound track: reassigning restarts playback
     videoEl.volume = volume;
     try { await videoEl.play(); needClick = false; }
-    catch { videoEl.muted = true; await videoEl.play().catch(() => {}); needClick = true; }
+    catch (e) {
+      // the sound track arrives after the picture's: that second attach interrupts
+      // the first play() (AbortError), which is no reason to mute. Only a browser
+      // that refuses sound without a click (NotAllowedError) gets the button.
+      if (e?.name !== "NotAllowedError") return;
+      videoEl.muted = true; await videoEl.play().catch(() => {}); needClick = true;
+    }
   }
   function unmute() { videoEl.muted = false; videoEl.play(); needClick = false; }
 
@@ -92,10 +99,17 @@
   }
   function onKeyUp(e) { keys.delete(keyName(e)); }
 
+  let mapStyle = null;
+  /** this player's buttons, for the controller in their hands */
+  function mapFor(style) {
+    mapStyle = style;
+    return playerMapping(prefs.input, prefs.systems[cfg.system.id]?.controls, 0, style, cfg.system.id);
+  }
   function current() {
     const out = new Map();
     const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
     const p = pads[0];
+    if (p && prefs && cfg && styleOf(p) !== mapStyle) mapping = mapFor(styleOf(p));
     for (let i = 0; i < 24; i++) {
       let v = 0;
       for (const label of p ? labelsOf(mapping[i]) : []) {   // any of the slot's buttons
@@ -134,7 +148,20 @@
     window.parent.postMessage({ type: "rcade:exit" }, location.origin);
   }
   function setVol(v) { volume = v; if (videoEl) videoEl.volume = v; }
+  // the on-screen volume bar, as in a game the player runs (Player.svelte):
+  // appears when the mouse moves, fades after a few quiet seconds
+  let volShown = $state(false), volHover = false, volTimer, preMute = 0.6;
+  function pokeVol() {
+    volShown = true;
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => { if (!volHover) volShown = false; }, 2500);
+  }
+  function toggleMute() {
+    if (volume > 0) { preMute = volume; setVol(0); } else setVol(preMute || 0.6);
+  }
 </script>
+
+<svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />
 
 <div class="stage">
   <video bind:this={videoEl} playsinline autoplay class:on={!!stream} class:above-pad={showTouch && vh > vw}></video>
@@ -165,6 +192,21 @@
     <button class="unmute btn primary" onclick={unmute}><Icon name="volume" /> Click for sound</button>
   {/if}
 
+  {#if stream && !menu && !showTouch}
+    <!-- tabindex -1 and blur after use: the keyboard keeps going to the game, not the slider -->
+    <div class="hud">
+      <div class="volbar" class:shown={volShown} role="group" aria-label="Volume"
+        onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
+        <button tabindex="-1" onclick={(e) => { toggleMute(); e.currentTarget.blur(); }} aria-label={volume > 0 ? "Mute" : "Unmute"} title={volume > 0 ? "Mute" : "Unmute"}>
+          <Icon name={volume > 0 ? "volume" : "mute"} size={20} />
+        </button>
+        <input tabindex="-1" type="range" min="0" max="1" step="0.05" value={volume} style:--pct={`${volume * 100}%`}
+          oninput={(e) => setVol(Number(e.currentTarget.value))} onpointerup={(e) => e.currentTarget.blur()} onchange={(e) => e.currentTarget.blur()} aria-label="Volume" />
+        <span class="pct">{Math.round(volume * 100)}</span>
+      </div>
+    </div>
+  {/if}
+
   <div class="badge">P{slot + 1}</div>
   {#if stats}
     <div class="stats">
@@ -184,13 +226,25 @@
         <button class="item" onclick={toggleStats}><Icon name="bolt" /> Performance stats {stats ? "(on)" : ""}</button>
         <button class="item exit" onclick={leaveGame}><Icon name="exit" /> Leave game</button>
         <QuickChat onsend={() => (menu = false)} />
-        <div class="hint muted"><PadButton btn="east" style={padStyle} /> Back · The host controls saving and settings</div>
+        <div class="hint muted"><PadButton btn={menuKeys(padStyle).back} style={padStyle} /> Back · The host controls saving and settings</div>
       </div>
     </div>
   {/if}
 </div>
 
 <style>
+  .hud { position: fixed; left: 1rem; bottom: 1rem; z-index: 16; display: flex; pointer-events: none; }
+  .volbar { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem 0.35rem 0.4rem;
+    border-radius: 99px; background: rgba(8, 6, 24, 0.72); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px); color: #fff;
+    opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.3s, transform 0.3s; }
+  .volbar.shown { opacity: 1; transform: none; pointer-events: auto; }
+  .volbar button { all: unset; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+  .volbar button:hover { background: rgba(255,255,255,.12); }
+  .volbar input { appearance: none; width: 140px; height: 6px; border-radius: 99px; cursor: pointer;
+    background: linear-gradient(90deg, var(--accent) var(--pct), rgba(255,255,255,.22) var(--pct)); }
+  .volbar input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+  .volbar input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #fff; }
+  .volbar .pct { min-width: 2ch; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.8; }
   .stage { position: fixed; inset: 0; background: #000; display: grid; place-items: center; }
   /* pinned to the viewport: sized from the screen, never from the video's
      aspect ratio (which overflowed tall on wide windows and cut off the bottom) */

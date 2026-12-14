@@ -11,6 +11,7 @@ import { readLabel } from "../lib/padfix.js";
 // game memory; there is no cheat or memory-editing path.
 
 const EJS_DATA = "/ejs/data/";
+const LINK_ROM = "/rcade_link_game.gb";
 
 const HIDDEN_BUTTONS = [
   "playPause", "play", "pause", "restart", "mute", "unmute", "settings", "fullscreen", "enterFullscreen",
@@ -58,10 +59,15 @@ export function pacingFor(hz) {
 // A bigger audio buffer for heavy systems: a slow frame (a busy scene, a disc
 // read) no longer runs the sound dry. Sound only: the emulation is unchanged.
 const AUDIO_LATENCY = { psx: 128, psp: 128, nds: 128 };
+// Sync games (multiplayer, link cable, pass the controller) write sound without
+// waiting, and a late refresh on a busy page runs a small buffer dry: room for
+// the 80 ms cushion sync.js keeps (audioCushion), and the same again.
+const SYNC_AUDIO_LATENCY = 160;
 
-function retroarchExtra(video, pacing = { swap: 1, vsync: true }, systemId = "") {
+function retroarchExtra(video, pacing = { swap: 1, vsync: true }, systemId = "", sync = false) {
+  const latency = sync ? Math.max(SYNC_AUDIO_LATENCY, AUDIO_LATENCY[systemId] || 0) : AUDIO_LATENCY[systemId];
   return [
-    ...(AUDIO_LATENCY[systemId] ? [`audio_latency = "${AUDIO_LATENCY[systemId]}"`] : []),
+    ...(latency ? [`audio_latency = "${latency}"`] : []),
     `video_vsync = "${pacing.vsync ? "true" : "false"}"`,
     `video_swap_interval = "${pacing.swap}"`,
     `video_smooth = "${video.smooth ? "true" : "false"}"`,
@@ -207,7 +213,12 @@ function patchMultiDisc() {
           return Promise.resolve();
         }
         let m3u = null;
+        const vic20 = this.getCore?.() === "vice_xvic";
         const wrapped = (name, fileData) => {
+          if (vic20 && name !== "!!notCompressedData") {
+            for (const [n, d] of vicCartridge(name, fileData)) cb(n, d);
+            return;
+          }
           if (m3u === null) m3u = /\.m3u$/i.test(name);
           if (m3u && !/\.m3u$/i.test(name) && !name.endsWith("/") && name !== "!!notCompressedData") {
             this.gameManager.FS.writeFile(`/${name}`, fileData);
@@ -215,10 +226,43 @@ function patchMultiDisc() {
           }
           cb(name, fileData);
         };
-        return orig.call(this, data, msg, wrapped);
+        const second = window.__rcadeLinkRom;
+        if (!second) return orig.call(this, data, msg, wrapped);
+        // the other machine's cartridge, unpacked the same way (it may be zipped too)
+        window.__rcadeLinkRom = null;
+        const FS = this.gameManager.FS;
+        let at = 0;
+        return Promise.resolve(orig.call(this, data, msg, wrapped)).then((r) =>
+          Promise.resolve(orig.call(this, new Uint8Array(second), msg, (name, d) => {
+            if (name.endsWith("/") || (name !== "!!notCompressedData" && !/\.(gbc?|dmg|gba|agb|gg|ngp|ngc|ngpc|npc)$/i.test(name)) || at++) return;
+            FS.writeFile(LINK_ROM, d instanceof ArrayBuffer ? new Uint8Array(d) : d);
+          })).then(() => r));
       };
     },
   });
+}
+
+// VIC-20 cartridge dumps are named after the address they sit at (.20, .40,
+// .60, .70, .b0). VICE refuses the plain ones ("could not determine type of
+// cartridge") unless the file starts with that address, as a PRG does. A
+// cartridge in two places ("Game $2000.20" + "Game $A000.a0", or a 16 KB .20,
+// which is $2000 and $A000 in one file) only works when its parts carry TOSEC
+// names: "Game [2000].crt" + "Game [A000].crt". Returns the files to write.
+function vicCartridge(name, data) {
+  const m = /^(.*)\.(20|40|60|70|a0|b0)$/i.exec(name || "");
+  if (!m || !data?.byteLength || data.byteLength % 2048) return [[name, data]];     // not a cartridge, or it has its address
+  const src = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+  const at = (page, part) => { const out = new Uint8Array(part.length + 2); out[1] = page; out.set(part, 2); return out; };
+  const page = parseInt(m[2], 16), part = /\$(2000|4000|6000|A000)/i;
+  if (part.test(m[1])) return [[`${m[1].replace(part, (_, p) => `[${p.toUpperCase()}]`)}.crt`, at(page, src)]];
+  if (page === 0xa0) return [[name, data]];
+  // cartridges that start by themselves say "A0CBM" at $A004
+  const boots = src.length === 0x4000 && [0x41, 0x30, 0xc3, 0xc2, 0xcd].every((v, i) => src[0x2004 + i] === v);
+  if (page === 0x20 && boots) {
+    const base = m[1].replace(/^.*\//, "");
+    return [[`${base} [2000].crt`, at(0x20, src.subarray(0, 0x2000))], [`${base} [A000].crt`, at(0xa0, src.subarray(0x2000))]];
+  }
+  return [[name, at(page, src)]];
 }
 
 function multiBind(emu, e) {
@@ -245,10 +289,24 @@ function multiBind(emu, e) {
 // system got the Master System pad (1, 2, D-pad): no Start, A, X, Y, Z or Mode.
 const CONTROL_SCHEME = { md: "segaMD", segacd: "segaCD", "32x": "sega32x", gg: "segaGG", sms: "segaMS", sg1000: "segaMS" };
 
-export function loadEmulator({ cfg, element, controls, options, volume, color, threads, saveBytes, saveName, hooks = {}, pacing, netplay = false }) {
-  patchGameManager(retroarchExtra(cfg.prefs_video, pacing, cfg.system?.id));
+/** A game file outside the emulator's own loading (the other Game Boy's), through the same cache. */
+export async function fetchRom(url) {
+  const hit = await romCache.get(url);
+  if (hit) return hit.data;
+  const r = await fetch(url, { credentials: "same-origin" });
+  if (!r.ok) throw new Error("Couldn't download the other player's game from the server.");
+  const data = await r.arrayBuffer();
+  romCache.put(url, data);
+  return data;
+}
+
+export function loadEmulator({ cfg, element, controls, options, volume, color, threads, saveBytes, saveName, saveRtc = 0, hooks = {}, pacing, netplay = false, link = null }) {
+  patchGameManager(retroarchExtra(cfg.prefs_video, pacing, cfg.system?.id, netplay));
   patchMultiDisc();
   romCache.dropOldEjsCache();
+
+  // link cable: the second Game Boy's game, unpacked next to the first (see checkCompression)
+  window.__rcadeLinkRom = link?.rom || null;
 
   const buttons = Object.fromEntries(HIDDEN_BUTTONS.map((b) => [b, false]));
 
@@ -287,6 +345,8 @@ export function loadEmulator({ cfg, element, controls, options, volume, color, t
         // boot (arcade clock chips, random seeds, high-score tables) use fixed
         // values instead, so every player's machine starts out identical
         if (netplay) try { FS.writeFile("/rcade_netplay", "1"); } catch (e) { console.warn(e); }
+        // two machines on a cable: what the core reads to set up the second one (cores/patches/gambatte.py, mgba.py, genesis_plus_gx.py, mednafen_ngp.py)
+        if (link) FS.writeFile("/rcade_link", `${LINK_ROM}\n${Math.floor(Date.now() / 1000)}\n`);
         if (!saveBytes || !saveName) return;
         if (saveName.endsWith(PACK_EXT)) {   // PSP: the game's memory-stick folders
           try { unpackSaves(FS, saveBytes); } catch (e) { console.warn("could not pre-load save", e); }
@@ -299,6 +359,7 @@ export function loadEmulator({ cfg, element, controls, options, volume, color, t
             try { FS.mkdir(cur); } catch {}
           }
           FS.writeFile(`/data/saves/${saveName}`, saveBytes);
+          writeRtc(FS, `/data/saves/${saveName}`, saveRtc);
         } catch (e) { console.warn("could not pre-load save", e); }
       },
       ...hooks,
@@ -309,6 +370,31 @@ export function loadEmulator({ cfg, element, controls, options, volume, color, t
     s.onerror = () => reject(new Error("Could not load the emulator"));
     document.body.appendChild(s);
   });
+}
+
+/** A Game Boy cartridge's clock goes in a file beside its save, which the core reads with it:
+ *  the moment the clock stood at zero, in unix seconds (8 bytes). */
+export function writeRtc(FS, savePath, rtc) {
+  if (!rtc) return;
+  const d = new DataView(new ArrayBuffer(8));
+  d.setUint32(0, rtc >>> 0, true);
+  d.setUint32(4, Math.floor(rtc / 4294967296), true);
+  FS.writeFile(savePath.replace(/\.[^./]+$/, "") + ".rtc", new Uint8Array(d.buffer));
+}
+
+/** Set it in the running core (the frontend reloads only the save memory from files). */
+export function setRtc(M, rtc) {
+  if (!rtc || M._rcade_memory_size?.(1) !== 8) return;
+  const d = new DataView(M.HEAPU8.buffer, M._rcade_memory_ptr(1), 8);
+  d.setUint32(0, rtc >>> 0, true);
+  d.setUint32(4, Math.floor(rtc / 4294967296), true);
+}
+
+/** That moment as the running core has it; 0 when the cartridge has no clock. */
+export function readRtc(M) {
+  if (M._rcade_memory_size?.(1) !== 8) return 0;
+  const d = new DataView(M.HEAPU8.buffer, M._rcade_memory_ptr(1), 8);
+  return d.getUint32(4, true) * 4294967296 + d.getUint32(0, true);
 }
 
 /** Parse EmulatorJS's core option dump: "key|default; v1|v2|v3" per line. */

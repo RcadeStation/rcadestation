@@ -6,6 +6,10 @@ host's player (which runs the emulator and streams it) and the guests' players
 (which send their controller input back). Game video, audio and input never
 pass through the server; they go peer to peer.
 
+A "link" lobby joins two Game Boys with a link cable: two players, each with
+their own game (players[].game). The host's is also the lobby's game. Both
+browsers run both machines, so it is an input-sync game like any other.
+
 Message types (JSON, field "t"):
   client → server: hello, list, create, join, leave, chat, ready, game, start, end,
                    kick, attach (a player page joining its lobby), signal
@@ -18,11 +22,13 @@ import json
 import logging
 import secrets
 import time
+import urllib.parse
+import zlib
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 
-from . import auth, db
-from .cores import rollback_game
+from . import auth, db, saves
+from .cores import LINK_NAMES, link_family, link_system, rollback_game
 from .systems import BY_ID
 
 log = logging.getLogger("rcade.lobby")
@@ -60,7 +66,7 @@ class Hub:
 
     # ---------------------------------------------------------------- views
     def public(self, lb: dict) -> dict:
-        return {k: lb[k] for k in ("id", "name", "host_id", "game", "max", "status", "created")} | {
+        return {k: lb[k] for k in ("id", "name", "host_id", "mode", "game", "max", "status", "created")} | {
             "players": sorted(lb["players"].values(), key=lambda p: p["slot"]),
         }
 
@@ -89,7 +95,8 @@ class Hub:
                 "role": "admin" if u["is_admin"] else u["rank"],   # highest rank: admin, curator, contributor or ''
 
                 "last_seen": u["last_seen"], "playing": act,
-                "lobby": ({"id": lb["id"], "name": lb["name"], "status": lb["status"], "game": lb["game"]["title"],
+                "lobby": ({"id": lb["id"], "name": lb["name"], "status": lb["status"],
+                           "game": (lb["players"].get(u["id"], {}).get("game") or lb["game"])["title"],
                            "open": lb["max"] - len(lb["players"])} if lb else None),
             })
         return out
@@ -157,12 +164,15 @@ class Hub:
             if not free:
                 return await conn.send({"t": "error", "msg": "That lobby is full."})
             lb["players"][uid] = self.player_entry(conn.user, free[0], conn.tab)
+            if lb["mode"] == "link":      # starts with the host's game; they can pick their own
+                lb["players"][uid]["game"] = lb["game"]
             await self.system_chat(lb, f"{conn.user['username']} joined as Player {free[0] + 1}")
         await conn.send({"t": "lobby", "lobby": self.public(lb), "chat": lb["chat"]})
         await self.broadcast_lobby(lb)
         await self.broadcast_list()
         # joining a game that's already running: go straight in
-        if lb["status"] == "playing" and uid != lb["host_id"]:
+        # (not a link game: both machines start together, so they wait for the next one)
+        if lb["status"] == "playing" and uid != lb["host_id"] and lb["mode"] != "link":
             _session_join(lb, uid)
             await self.to_user(uid, self.start_msg(lb, uid), kind="ui")
 
@@ -209,7 +219,11 @@ class Hub:
 
     def start_msg(self, lb: dict, uid: int) -> dict:
         p = lb["players"][uid]
-        return {"t": "start", "lobby": lb["id"], "game_id": lb["game"]["id"], "slot": p["slot"],
+        link = None
+        if lb["mode"] == "link":          # both players' games, player 1's first
+            link = [q["game"]["id"] for q in sorted(lb["players"].values(), key=lambda q: q["slot"])]
+        return {"t": "start", "lobby": lb["id"], "game_id": (p["game"] if link else lb["game"])["id"], "slot": p["slot"],
+                "link": link, "run": lb.get("link_run"),
                 "role": "host" if uid == lb["host_id"] else "guest", "host_id": lb["host_id"],
                 # everyone runs the game and only inputs travel (rollback netplay)
                 "sync": rollback_game(lb["game"]["id"]),
@@ -278,7 +292,7 @@ def watch_source(target: int) -> dict | None:
         return None
     lb = hub.user_lobby(target)
     if act.get("mode") == "multiplayer":
-        if not lb or lb["status"] != "playing":
+        if not lb or lb["status"] != "playing" or lb["mode"] == "link":   # (a link game takes both games and saves)
             return None
         return {"game_id": act["game_id"], "source": lb["host_id"], "lobby": lb["id"]}
     return {"game_id": act["game_id"], "source": target, "lobby": None}
@@ -305,6 +319,67 @@ def _user_from_ws(ws: WebSocket) -> dict | None:
             return None
     return db.q1("SELECT u.id, u.username, u.is_admin, u.avatar FROM sessions s JOIN users u ON u.id=s.user_id"
                  " WHERE s.token=? AND s.expires_at>?", (auth.token_key(tok), int(time.time())))
+
+
+# ---------------------------------------------------------------- link cable saves
+# Both browsers run both Game Boys, so each always has both saves at the same
+# moment. A player only ever sends their own, named together with the other's
+# ("pair": a checksum of each). Once both have sent the same pair, both are
+# stored in one step (saves.put_pair). A browser that closes in the middle of a
+# trade leaves both players with the pair from before it.
+LINK_SAVE_MAX = 256 * 1024
+LINK_SAVE_WAIT = 6          # seconds a player's request waits for the other's half
+link_runs: dict[str, dict] = {}
+
+
+def _link_start(lb: dict) -> str:
+    run = secrets.token_hex(8)
+    ps = sorted(lb["players"].values(), key=lambda p: p["slot"])
+    link_runs[run] = {"players": [(p["id"], p["game"]["id"]) for p in ps], "halves": {}, "done": None, "results": {},
+                      "stored": asyncio.Event()}
+    while len(link_runs) > 200:
+        link_runs.pop(next(iter(link_runs)))
+    return run
+
+
+def _save_key(data: bytes, rtc: int | None) -> str:
+    """One game's half of a pair, as player/linkSave.js writes it; "-" for a game without saves."""
+    return f"{zlib.crc32(data)}:{len(data)}:{rtc or 0}" if data else "-"
+
+
+@router.put("/api/link/{run}/save")
+async def link_save(run: str, request: Request, user=Depends(auth.require_user)):
+    r = link_runs.get(run)
+    slot = next((i for i, (uid, _) in enumerate(r["players"]) if uid == user["id"]), None) if r else None
+    if slot is None:
+        raise HTTPException(404, "That link game is over.")
+    h = request.headers
+    data = await request.body()
+    rtc = saves.rtc_value(h.get("x-save-rtc"))
+    pair = (h.get("x-link-pair") or "").split(",")
+    if len(data) > LINK_SAVE_MAX or len(pair) != 2 or pair[slot] != _save_key(data, rtc):
+        raise HTTPException(400, "Bad save")
+    if r["done"] == pair:
+        return {"stored": True, **r["results"][slot]}
+    r["halves"][slot] = {
+        "pair": pair, "uid": user["id"], "gid": r["players"][slot][1], "data": data, "rtc": rtc,
+        "name": urllib.parse.unquote(h.get("x-save-name") or "save.srm")[:255], "base": (h.get("x-save-base") or "")[:40] or None,
+        "device_id": (h.get("x-device-id") or "")[:64] or None, "device": urllib.parse.unquote(h.get("x-device-name") or "")[:80] or None}
+    halves = [r["halves"].get(i) for i in (0, 1)]
+    if all(x and x["pair"] == pair for x in halves):
+        results = saves.put_pair(halves)
+        if results is None:
+            raise HTTPException(409, "One of the games started without its save, so nothing was stored.")
+        r["results"], r["done"] = dict(enumerate(results)), pair
+        r["halves"].clear()
+        r["stored"].set()
+        r["stored"] = asyncio.Event()
+        return {"stored": True, **results[slot]}
+    try:
+        await asyncio.wait_for(r["stored"].wait(), LINK_SAVE_WAIT)
+    except asyncio.TimeoutError:
+        pass
+    return {"stored": True, **r["results"][slot]} if r["done"] == pair else {"stored": False}
 
 
 @router.websocket("/api/ws")
@@ -424,12 +499,15 @@ async def handle(conn: Conn, msg: dict):
         game = _game_summary(int(msg.get("game_id") or 0))
         if not game:
             return await conn.send({"t": "error", "msg": "Pick a game for the lobby."})
+        mode = "link" if msg.get("mode") == "link" else "multiplayer"
+        if mode == "link" and not link_system(game["system_id"]):
+            return await conn.send({"t": "error", "msg": "The link cable works with Game Boy, Game Boy Color, Game Boy Advance, Game Gear and Neo Geo Pocket games."})
         if lb:
             await hub.leave(lb, uid)
         lid = secrets.token_urlsafe(6)
         name = (msg.get("name") or "").strip()[:40] or f"{conn.user['username']}'s lobby"
-        mx = max(2, min(4, int(msg.get("max") or 4)))
-        new = {"id": lid, "name": name, "host_id": uid, "game": game, "max": mx, "status": "waiting",
+        mx = 2 if mode == "link" else max(2, min(4, int(msg.get("max") or 4)))
+        new = {"id": lid, "name": name, "host_id": uid, "mode": mode, "game": game, "max": mx, "status": "waiting",
                "created": int(time.time()), "players": {}, "chat": []}
         hub.lobbies[lid] = new
         return await hub.join(conn, new)
@@ -502,6 +580,30 @@ async def handle(conn: Conn, msg: dict):
     if t == "ready":
         lb["players"][uid]["ready"] = bool(msg.get("v"))
         return await hub.broadcast_lobby(lb)
+    if t == "game" and lb["mode"] == "link":      # each player picks their own game
+        game = _game_summary(int(msg.get("game_id") or 0))
+        if lb["status"] != "waiting":
+            return await conn.send({"t": "error", "msg": "You can change games once this one has ended."})
+        if not game or not link_system(game["system_id"]):
+            return await conn.send({"t": "error", "msg": "The link cable works with Game Boy, Game Boy Color, Game Boy Advance, Game Gear and Neo Geo Pocket games."})
+        cable = link_family(game["system_id"])
+        if not is_host and cable != link_family(lb["game"]["system_id"]):
+            return await conn.send({"t": "error", "msg": f"Pick a {LINK_NAMES[link_family(lb['game']['system_id']) or 'gb']} game: "
+                                                         f"only those plug into {lb['game']['title']}."})
+        me = lb["players"][uid]
+        me["game"] = game
+        me["ready"] = False
+        await hub.system_chat(lb, f"{conn.user['username']} picked {game['title']} ({game['system_short']})")
+        if is_host:
+            lb["game"] = game
+            # another kind of cable: the others' games no longer plug in, so they start with the host's
+            for p in lb["players"].values():
+                if p is not me and link_family((p.get("game") or game)["system_id"]) != cable:
+                    p["game"] = game
+                    p["ready"] = False
+                    await hub.system_chat(lb, f"{p['name']} now has {game['title']} too: pick a {LINK_NAMES[cable]} game")
+        await hub.broadcast_lobby(lb)
+        return await hub.broadcast_list()
     if t == "game" and is_host:
         game = _game_summary(int(msg.get("game_id") or 0))
         if game:
@@ -521,7 +623,13 @@ async def handle(conn: Conn, msg: dict):
         not_ready = [p["name"] for p in lb["players"].values() if not p["ready"] and p["id"] != uid]
         if not_ready:
             return await conn.send({"t": "error", "msg": f"Waiting for {', '.join(not_ready)} to ready up."})
+        if lb["mode"] == "link" and len(lb["players"]) < 2:
+            return await conn.send({"t": "error", "msg": "A link cable needs a second player."})
+        if lb["mode"] == "link" and len({link_family(p["game"]["system_id"]) for p in lb["players"].values()}) > 1:
+            return await conn.send({"t": "error", "msg": "Both games need the same link cable (Game Boy Advance games link only with each other, and so do Game Gear and Neo Geo Pocket games)."})
         lb["status"] = "playing"
+        if lb["mode"] == "link":
+            lb["link_run"] = _link_start(lb)
         _session_start(lb)
         await hub.system_chat(lb, "Game started!")
         for pid in lb["players"]:

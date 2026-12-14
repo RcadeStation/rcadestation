@@ -1,3 +1,4 @@
+import { isM30 } from "./padstyle.js";
 // Controller compatibility layer.
 //
 // Browsers only guarantee a fixed layout for pads they recognise ("standard"
@@ -45,6 +46,11 @@ const XBOX_ID = /xbox|x-box|xinput|045e|2dc8|8bitdo|0e6f|24c6|046d.*c21|gamesir|
 function looksXboxRaw(p) {
   return p.mapping !== "standard" && XBOX_ID.test(p.id || "") && p.buttons.length >= 11 && p.buttons.length <= 16 && p.axes.length >= 6;
 }
+
+// The first Bluetooth Xbox One S firmware (045e:02e0), which 8BitDo pads copy in
+// X-input mode: ten buttons in a row, A B X Y LB RB View Menu LS RS, with the
+// Guide/Home button sent as a keyboard key.
+const OLD_BT_XBOX = /045e.*02e0/i;
 
 // Xbox pads on Bluetooth (the kernel's HID driver, not xpad) report another
 // raw order: right stick on axes 2/3, right trigger 4, left trigger 5, and 15-16
@@ -154,7 +160,33 @@ function fixFirefoxBtXbox(p) {
   return proxied(p, buttons, axes);
 }
 
+// Firefox on Linux also calls the old-firmware pad "standard", but reads its ten
+// buttons in the newer firmware's order (A B C X Y Z LB RB ...): X and RB came
+// out as extra buttons 18 and 19, Y as X, LB as Y, View and Menu as LB and RB.
+// Home is button 17. (Measured on a real pad: Firefox gives a uinput copy of it
+// Y and LB the other way round, so don't check this with a virtual one.) Firefox drops the two stick clicks; nothing here can bring them back.
+const FF_LINUX = IS_FIREFOX && /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent);
+const FF_OLD_ORDER = [0, 1, 18, 2, 3, 19, 6, 7, 4, 5, -1, -1, 12, 13, 14, 15, 17];
+function looksFirefoxOldXbox(p) {
+  return FF_LINUX && p.mapping === "standard" && p.buttons.length === 20 && p.axes.length === 4 && OLD_BT_XBOX.test(p.id || "");
+}
+
+// The M30 sends L as LB, R as LT, Z as RB and C as RT. Put the shoulder buttons
+// on LB/RB, where menus and games expect them, and Z/C on LT/RT.
+const M30_ORDER = [0, 1, 2, 3, 4, 6, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+function reorder(p, order) {
+  const src = p.buttons;
+  return proxied(p, order.map((i) => src[i] || btn(false)), Array.from(p.axes));
+}
+
 function wrap(p) {
+  const q = wrapLayout(p);
+  return q && q.mapping === "standard" && isM30(q.id) ? reorder(q, M30_ORDER) : q;
+}
+
+function wrapLayout(p) {
+  if (p && looksFirefoxOldXbox(p)) return reorder(p, FF_OLD_ORDER);
   if (p && looksFirefoxBtXbox(p)) return fixFirefoxBtXbox(p);
   if (!p || p.mapping === "standard") return p;
   if (looksXboxRaw(p)) return standardizeXbox(p);

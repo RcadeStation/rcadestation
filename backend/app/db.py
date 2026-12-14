@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS saves (
     size       INTEGER NOT NULL,
     sha1       TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
+    rtc        INTEGER,                     -- cartridge clock (see saves.py)
     PRIMARY KEY (user_id, game_id)
 );
 """
@@ -136,6 +137,7 @@ MIGRATIONS = [
     ("users", "rank", "TEXT"),                 # '' | 'contributor' (may upload missing games) | 'curator' (also grants contributor)
     ("games", "board", "TEXT"),                # arcade: Neo Geo, CPS-2, … or the maker (category bubbles)
     ("games", "series", "TEXT"),               # arcade: Street Fighter, Metal Slug, …
+    ("saves", "rtc", "INTEGER"),               # cartridge clock (see saves.py)
     ("games", "famous", "INTEGER"),            # arcade: rank in the Arcade Legends list (1 = most famous)
 ]
 

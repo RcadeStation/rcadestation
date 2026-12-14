@@ -3,12 +3,13 @@
   // button "doesn't work" (non-standard layouts, wrong controller order…).
   import { onMount } from "svelte";
   import { hatBase } from "../lib/padfix.js";
+  import { STYLES, styleOf } from "../lib/padstyle.js";
   let pads = $state([]);
   onMount(() => {
     let raf;
     const tick = () => {
       pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean).map((p) => ({
-        index: p.index, id: p.id, standard: p.mapping === "standard", normalized: !!p.__normalized, hat: hatBase(p),
+        index: p.index, id: p.id, name: STYLES[styleOf(p)].name, standard: p.mapping === "standard", normalized: !!p.__normalized, hat: hatBase(p),
         buttons: Array.from(p.buttons, (b, i) => ({ i, on: b.pressed })),
         axes: Array.from(p.axes, (v, i) => ({ i, v })),
       }));
@@ -23,8 +24,8 @@
   {#each pads as p (p.index)}
     <div class="pad">
       <div class="top">
-        <b>Controller {p.index + 1}</b>
-        <span class="chip {p.standard ? 'ok' : 'warn'}">{p.normalized ? "Standard layout (translated from raw Xbox layout)" : p.standard ? "Standard layout" : "Raw layout: remap if buttons feel wrong"}</span>
+        <b>Controller {p.index + 1}</b> <span class="muted">{p.name}</span>
+        <span class="chip {p.standard ? 'ok' : 'warn'}">{p.normalized ? "Standard layout (corrected for this controller)" : p.standard ? "Standard layout" : "Raw layout: remap if buttons feel wrong"}</span>
         {#if p.hat >= 0}<span class="chip">D-pad hat → buttons {p.hat}–{p.hat + 3}</span>{/if}
         {#if p.standard && p.buttons.length < 17}<span class="chip warn">Guide button not reported by this browser: use Select + Start for the menu</span>{/if}
       </div>

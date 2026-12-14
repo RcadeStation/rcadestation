@@ -1,4 +1,4 @@
-"""RcadeStation boot test runner: boots one game per system in headless Chromium.
+"""RcadeStation boot test runner: boots games in headless Chromium.
 
 Runs as its own container (the `rcadestation-boottest` service in
 docker-compose.yml). About once a minute it asks RcadeStation whether a run is
@@ -11,6 +11,7 @@ Environment:
   RCADE_URL     RcadeStation as this container reaches it (default http://rcadestation:8080)
   RCADE_DATA    the data folder, mounted read-only, holding .boottest-token (default /data)
   RCADE_POLL    seconds between asking for a plan (default 60)
+  RCADE_MAX_RUN seconds after which a run skips its remaining random games (default 7200)
 """
 from __future__ import annotations
 
@@ -24,16 +25,22 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PWError, sync_playwright
 
-VERSION = "3"
+VERSION = "5"
 BASE = os.environ.get("RCADE_URL", "http://rcadestation:8080").rstrip("/")
 TOKEN_FILE = Path(os.environ.get("RCADE_DATA", "/data")) / ".boottest-token"
+MAX_RUN = int(os.environ.get("RCADE_MAX_RUN", "7200"))      # random games stop after this long
 POLL = int(os.environ.get("RCADE_POLL", "60"))
-WATCH = 30          # seconds to watch a started game for a picture and moving frames
-FPS_WINDOW = 5      # seconds the frame rate is measured over
+WATCH = 30          # longest a game may take to show a picture, in seconds (the plan's "watch" can be longer)
+# Speed is measured over the same stretch of the game every time, by its own
+# frame counter: the scene, not the moment the clock started, decides the cost.
+SPEED_FROM, SPEED_FRAMES = 480, 600
+PRESS_EVERY = 240   # frames between presses of Start (disc systems)
 log = logging.getLogger("rcade.boottest")
 
 # One look at the core's own picture: is it more than one colour? Returned as
-# base64 PNG so the admin page can show what the game looked like.
+# base64 PNG so the admin page can show what the game looked like. fp is the
+# picture as 40x30 grey levels (one hex digit each, darkest 0 to brightest f),
+# to recognise it again.
 SHOT_JS = """async () => {
   const gm = window.EJS_emulator?.gameManager;
   if (!gm) return null;
@@ -41,34 +48,107 @@ SHOT_JS = """async () => {
   try { d = await Promise.race([gm.screenshot(), new Promise((r) => setTimeout(() => r(null), 3000))]); } catch { return null; }
   if (!d || !d.length) return null;
   const bmp = await createImageBitmap(new Blob([d], { type: "image/png" }));
-  const c = new OffscreenCanvas(80, 60), x = c.getContext("2d");
-  x.drawImage(bmp, 0, 0, 80, 60);
-  const px = x.getImageData(0, 0, 80, 60).data, colours = new Set();
+  const look = (w, h) => {
+    const c = new OffscreenCanvas(w, h), x = c.getContext("2d");
+    x.imageSmoothingQuality = "high";
+    x.drawImage(bmp, 0, 0, w, h);
+    return x.getImageData(0, 0, w, h).data;
+  };
+  const px = look(80, 60), colours = new Set();
   for (let i = 0; i < px.length; i += 4) colours.add(((px[i] >> 4) << 8) | ((px[i + 1] >> 4) << 4) | (px[i + 2] >> 4));
+  const g = look(40, 30);
+  const grey = [];
+  for (let i = 0; i < g.length; i += 4) grey.push(g[i] * 0.3 + g[i + 1] * 0.59 + g[i + 2] * 0.11);
+  const lo = Math.min(...grey), span = Math.max(1, Math.max(...grey) - lo);
+  const fp = grey.map((v) => Math.round(((v - lo) / span) * 15).toString(16)).join("");
   let s = "";
   for (let i = 0; i < d.length; i += 0x8000) s += String.fromCharCode.apply(null, d.subarray(i, i + 0x8000));
-  return { colours: colours.size, png: btoa(s) };
+  return { colours: colours.size, png: btoa(s), fp };
 }"""
 STATE_JS = """() => {
   const b = window.__rcadeBoot || {};
   let frames = null;
   try { frames = window.EJS_emulator?.gameManager?.getFrameNum?.() ?? null; } catch {}
-  return { state: b.state || "loading", error: b.error || "", startMs: b.startMs, frames, raf: window.__rcadeRafMs || 0 };
+  return { state: b.state || "loading", error: b.error || "", startMs: b.startMs, frames };
 }"""
 # Speed: the time the page spends inside animation-frame callbacks (where the
-# emulator runs its frames and draws) is added up; divided by the frames the
+# emulator runs its frames and draws) is collected; divided by the frames the
 # game advanced, it gives milliseconds of main-thread work per emulated frame.
 # Unlike the frame rate it isn't capped at 60, so it shows a core getting slower
-# before players on weaker devices feel it.
+# before players on weaker devices feel it. The slowest tenth of the callbacks
+# is left out: those are the server being busy elsewhere, not the core.
+# The rest of each frame is spent spinning (__rcadeSpin): with a light game the
+# server's CPU would otherwise doze off and clock down, and the same core then
+# measures two or three times slower from one night to the next.
 RAF_JS = """(() => {
   const raf = window.requestAnimationFrame.bind(window);
-  window.__rcadeRafMs = 0;
+  window.__rcadeRaf = null;
+  window.__rcadeSpin = false;
   window.requestAnimationFrame = (cb) => raf((t) => {
     const s = performance.now();
-    try { cb(t); } finally { window.__rcadeRafMs += performance.now() - s; }
+    try { cb(t); } finally {
+      window.__rcadeRaf?.push([t, performance.now() - s]);
+      if (window.__rcadeSpin) while (performance.now() - t < 12);
+    }
   });
 })();"""
+SPEED_JS = """async ([from, count]) => {
+  const gm = window.EJS_emulator?.gameManager;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => gm.getFrameNum();
+  const until = async (f, secs) => {
+    const end = performance.now() + secs * 1000;
+    while (frame() < f) { if (performance.now() > end) return false; await sleep(5); }
+    return true;
+  };
+  if (!gm || !(await until(from - 120, 40))) return null;
+  window.__rcadeSpin = true;                       // two seconds to warm up
+  await until(from, 10);
+  const f0 = frame(), t0 = performance.now();
+  window.__rcadeRaf = [];
+  await until(f0 + count, 45);
+  const f1 = frame(), t1 = performance.now(), ticks = window.__rcadeRaf;
+  window.__rcadeRaf = null;
+  window.__rcadeSpin = false;
+  if (f1 - f0 < count / 4) return null;
+  // several callbacks can share one animation frame: add those up first
+  const byTick = new Map();
+  for (const [t, ms] of ticks) byTick.set(t, (byTick.get(t) || 0) + ms);
+  const all = [...byTick.values()].sort((a, b) => a - b), kept = all.slice(0, Math.ceil(all.length * 0.9));
+  const ms = kept.reduce((a, b) => a + b, 0) / ((f1 - f0) * (kept.length / all.length));
+  return { ms: Math.round(ms * 100) / 100, fps: Math.round(((f1 - f0) * 10000) / (t1 - t0)) / 10 };
+}"""
+# Press Start every so many frames, for as long as the page lives: past the
+# console's start-up screen ("press Start", a disc menu) and into the game.
+# Counted in frames, so a core and its update see the same presses.
+PRESS_JS = """(every) => {
+  const gm = window.EJS_emulator?.gameManager;
+  let next = every, down = false;
+  setInterval(() => {
+    const f = gm.getFrameNum();
+    if (!down && f >= next) { gm.simulateInput(0, 3, 1); down = true; }
+    else if (down && f >= next + 8) { gm.simulateInput(0, 3, 0); down = false; next += every; }
+  }, 4);
+}"""
 SLOWER_RATIO, SLOWER_MS, SLOWER_FPS = 1.25, 1.0, 3.0      # same as coreupdate.py on the server
+
+
+def looks_like(fp: str, idle: list[str]) -> bool:
+    """Is this picture one of the "nothing loaded" screens? What counts is the
+    writing (or drawing) on it: cells that only show the background or the border
+    say nothing, so another mostly empty screen must not match."""
+    a = [int(c, 16) for c in fp]
+    for ref in idle:
+        b = [int(c, 16) for c in ref]
+        if len(a) != len(b):
+            continue
+        flat = {v for v in set(b) if b.count(v) >= len(b) * 0.1}
+        ink = sum(v not in flat for v in b)
+        off = sum(abs(x - y) >= 2 for x, y in zip(a, b))
+        if ink >= 8 and off <= ink * 0.1:
+            return True
+    return False
+
 
 # Rollback netplay needs a core whose states restore exactly. Played twice from
 # the same loaded state (no input), the same number of frames must give the
@@ -120,10 +200,26 @@ def api(path: str, body: dict | None = None) -> dict:
         return json.loads(r.read() or b"{}")
 
 
-def boot(browser, g: dict, installed: bool = False) -> dict:
+def report(path: str, body: dict | None = None) -> dict:
+    """api(), but while RcadeStation restarts (an update) it waits for it, up to five minutes."""
+    end = time.time() + 300
+    while True:
+        try:
+            return api(path, body)
+        except urllib.error.HTTPError as e:
+            if e.code not in (502, 503, 504) or time.time() > end:
+                raise
+        except OSError:
+            if time.time() > end:
+                raise
+        time.sleep(5)
+
+
+def boot(browser, g: dict, installed: bool = False, speed_only: bool = False) -> dict:
     """Open one game in the player and judge how it starts. installed: a core-update
-    run's comparison boot with the installed core (no rollback check)."""
-    res = {"system_id": g["system_id"], "game_id": g["game_id"]}
+    run's comparison boot with the installed core. speed_only: a repeat measurement
+    (no picture, no rollback check)."""
+    res = {"system_id": g["system_id"], "game_id": g["game_id"], "extra": bool(g.get("extra"))}
     if g.get("missing_bios"):
         return {**res, "status": "skipped", "error": "Missing BIOS: " + ", ".join(g["missing_bios"])}
     ctx = browser.new_context(viewport={"width": 960, "height": 720})
@@ -147,34 +243,45 @@ def boot(browser, g: dict, installed: bool = False) -> dict:
             why = st.get("error") or ("; ".join(errors[-2:]) if errors else f"Didn't start within {g.get('timeout', 60)} s")
             return {**res, "status": "fail", "error": why, **_shot(page)}
         res["start_ms"] = st.get("startMs")
-        # watch it: the picture must change from one colour and the frame counter must move
-        best, f0, t0 = None, st.get("frames"), time.time()
-        end = time.time() + WATCH
-        while time.time() < end:
-            time.sleep(2)
+        f0, t0 = st.get("frames"), time.time()
+        if g.get("press"):
+            page.evaluate(PRESS_JS, PRESS_EVERY)
+        if not g.get("extra"):      # first, undisturbed: taking pictures costs time too
+            speed = page.evaluate(SPEED_JS, [SPEED_FROM, SPEED_FRAMES])
+            if speed:
+                res["ms_frame"], res["fps"] = speed["ms"], speed["fps"]
+        if speed_only:
+            return {**res, "status": "pass" if res.get("ms_frame") is not None else "stalled"}
+        # then watch it until the plan's time is up, and on (up to twice that) while the
+        # picture is one colour or the console's own "nothing loaded" screen
+        watch, idle = g.get("watch", 10), g.get("idle") or []
+        good = last = None
+        waiting = True
+        while time.time() - t0 < watch or (waiting and time.time() - t0 < max(WATCH, watch * 2)):
+            time.sleep(3)
             st = page.evaluate(STATE_JS)
             if st["state"] == "error":
-                return {**res, "status": "fail", "error": st["error"], **_shot(page, best)}
+                return {**res, "status": "fail", "error": st["error"], **_shot(page, good)}
             shot = page.evaluate(SHOT_JS)
-            if shot and (not best or shot["colours"] > best["colours"]):
-                best = shot
-            if best and best["colours"] > 1 and time.time() - t0 > 6:
-                break
-        s1 = page.evaluate(STATE_JS)
-        time.sleep(FPS_WINDOW)
-        s2 = page.evaluate(STATE_JS)
-        f1, f2 = s1.get("frames"), s2.get("frames")
-        if f2 is not None and f1 is not None:
-            res["frames"] = f2
-            res["fps"] = round((f2 - f1) / FPS_WINDOW, 1)
-            if f2 > f1:
-                res["ms_frame"] = round((s2["raf"] - s1["raf"]) / (f2 - f1), 2)
-        moving = f2 is not None and f0 is not None and f2 > f0 and f2 > f1
-        if not moving:
-            return {**res, "status": "stalled", "error": "The game started, but its frames stopped", **_shot(page, best)}
-        if not best or best["colours"] <= 1:
-            return {**res, "status": "blank", "error": "The picture stayed one colour", **_shot(page, best)}
-        res = {**res, "status": "pass", "shot": best["png"]}
+            if not shot:
+                continue
+            last = shot
+            waiting = shot["colours"] <= 1 or looks_like(shot["fp"], idle)
+            if not waiting:
+                good = shot
+        f1 = page.evaluate(STATE_JS).get("frames")
+        time.sleep(2)
+        f2 = page.evaluate(STATE_JS).get("frames")
+        res["frames"] = f2
+        if not (f2 is not None and f0 is not None and f1 is not None and f2 > f0 and f2 > f1):
+            return {**res, "status": "stalled", "error": "The game started, but its frames stopped", **_shot(page, good or last)}
+        # a scene can be black, so any real picture on the way counts; but ending up back
+        # on the start screen doesn't (the game was looked for and not found)
+        if last and looks_like(last["fp"], idle):
+            return {**res, "status": "nostart", "error": "Still on the console's own start screen: the game didn't load", **_shot(page, last)}
+        if not good:
+            return {**res, "status": "blank", "error": "The picture stayed one colour", **_shot(page, last)}
+        res = {**res, "status": "pass", **_shot(page, good)}
         if g.get("exact") and not installed:
             try:
                 ex = page.evaluate(EXACT_JS, EXACT_FRAMES)
@@ -202,37 +309,42 @@ def slower(c: dict, b: dict) -> bool:
 
 
 def compare(browser, g: dict) -> dict:
-    """Core update: the installed core, then the candidate, on the same game. If the
-    candidate looks slower, both are measured once more and each keeps its best."""
+    """Core update: the installed core and the candidate on the same game, taking
+    turns (so a busy spell on the server hits both), each keeping its best speed:
+    other work can only make a core look slower than it is. Two rounds, and up to
+    two more while the candidate still looks slower."""
     base = boot(browser, g, installed=True)
     cand = boot(browser, g)
-    if cand["status"] == "pass" and base["status"] == "pass" and slower(cand, base):
-        log.info("  %-8s looks slower (%s vs %s ms/frame), measuring again", g["system_id"],
-                 cand.get("ms_frame"), base.get("ms_frame"))
-        b2, c2 = boot(browser, g, installed=True), boot(browser, g)
-        for a, x in ((base, b2), (cand, c2)):
-            if x["status"] == "pass":
-                if x.get("ms_frame") is not None and (a.get("ms_frame") is None or x["ms_frame"] < a["ms_frame"]):
-                    a["ms_frame"] = x["ms_frame"]
-                if x.get("fps") is not None and (a.get("fps") is None or x["fps"] > a["fps"]):
-                    a["fps"] = x["fps"]
-    if base["status"] == "pass":
-        cand["base_ms"], cand["base_fps"] = base.get("ms_frame"), base.get("fps")
+    if cand["status"] != "pass" or base["status"] != "pass":
+        return cand
+    for n in range(3):
+        if n and not slower(cand, base):
+            break
+        if n:
+            log.info("  %-8s looks slower (%s vs %s ms/frame), measuring again", g["system_id"],
+                     cand.get("ms_frame"), base.get("ms_frame"))
+        for best, inst in ((base, True), (cand, False)):
+            x = boot(browser, g, installed=inst, speed_only=True)
+            if x.get("ms_frame") is not None and (best.get("ms_frame") is None or x["ms_frame"] < best["ms_frame"]):
+                best["ms_frame"] = x["ms_frame"]
+            if x.get("fps") is not None and (best.get("fps") is None or x["fps"] > best["fps"]):
+                best["fps"] = x["fps"]
+    cand["base_ms"], cand["base_fps"] = base.get("ms_frame"), base.get("fps")
     return cand
 
 
 def _shot(page, best=None) -> dict:
-    if best:
-        return {"shot": best["png"]}
     try:
-        s = page.evaluate(SHOT_JS)
-        return {"shot": s["png"]} if s else {}
+        s = best or page.evaluate(SHOT_JS)
+        return {"shot": s["png"], "fp": s["fp"]} if s else {}
     except PWError:
         return {}
 
 
 def run(plan: dict) -> None:
-    log.info("run %s (%s): %d systems", plan["run_id"], plan["trigger"], len(plan["games"]))
+    extra = sum(bool(g.get("extra")) for g in plan["games"])
+    log.info("run %s (%s): %d systems, %d random games", plan["run_id"], plan["trigger"], len(plan["games"]) - extra, extra)
+    ends = time.time() + MAX_RUN
     with sync_playwright() as p:
         browser = p.chromium.launch(args=[
             "--autoplay-policy=no-user-gesture-required",
@@ -241,15 +353,29 @@ def run(plan: dict) -> None:
             f"--unsafely-treat-insecure-origin-as-secure={BASE}",
         ])
         try:
+            # A processor that has been resting runs faster than usual for a little
+            # while. Comparisons start with the installed core, which then looked up to
+            # 15% faster than any new build: use that up first, on a start nobody measures.
+            first = next((g for g in plan["games"] if g.get("compare")), None)
+            if first:
+                boot(browser, first, installed=True, speed_only=True)
             for g in plan["games"]:
                 t = time.time()
-                r = compare(browser, g) if g.get("compare") else boot(browser, g)
+                if g.get("extra") and t > ends:
+                    log.info("  out of time: the remaining random games get their turn another night")
+                    break
+                test = compare if g.get("compare") else boot
+                r = test(browser, g)
+                if r["status"] == "fail":       # once more: the site may have been restarting
+                    time.sleep(15)
+                    r = test(browser, g)
                 speed = f"{r['ms_frame']} ms/frame" if r.get("ms_frame") is not None else ""
                 if r.get("base_ms") is not None:
                     speed += f" (installed {r['base_ms']})"
-                log.info("  %-8s %-7s %4.0fs %s %s", g["system_id"], r["status"], time.time() - t, speed, r.get("error") or "")
+                log.info("  %-8s %-7s %4.0fs %s %s%s", g["system_id"], r["status"], time.time() - t, speed, r.get("error") or "",
+                         f" [{g.get('title')}]" if g.get("extra") else "")
                 try:
-                    api(f"/api/boottest/runs/{plan['run_id']}/results", r)
+                    report(f"/api/boottest/runs/{plan['run_id']}/results", r)
                 except urllib.error.HTTPError as e:
                     if e.code == 409:       # an admin started over, or the run was closed
                         return
@@ -257,7 +383,7 @@ def run(plan: dict) -> None:
         finally:
             browser.close()
             try:
-                api(f"/api/boottest/runs/{plan['run_id']}/finish")
+                report(f"/api/boottest/runs/{plan['run_id']}/finish")
             except urllib.error.HTTPError:
                 pass
 
@@ -277,9 +403,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     version = f"runner {VERSION}, Chromium {browser_version()}"
     log.info("%s, asking %s every %d s", version, BASE, POLL)
+    fresh = True
     while True:
         try:
-            plan = api("/api/boottest/plan", {"version": version})
+            plan = api("/api/boottest/plan", {"version": version, "fresh": fresh})
+            fresh = False
             if plan.get("due"):
                 run(plan)
                 continue

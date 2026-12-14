@@ -5,7 +5,7 @@
 <p align="center"><b>Your own retro game library, in the browser, with friends.</b><br>
 Self-hosted. Point it at your own game folders (local or on a network share) and play from any browser, with a controller, alone or online with lag-free rollback netplay.</p>
 
-<p align="center"><i>Public beta (0.3.1-beta). Feedback and bug reports welcome.</i><br>
+<p align="center"><i>Public beta (0.4.0-beta). Feedback and bug reports welcome.</i><br>
 <a href="https://discord.gg/5yS9CZftSW"><b>Join the RcadeStation Discord</b></a> for help, news and people to play with.</p>
 
 <p align="center"><img src="docs/screenshots/home.webp" width="900" alt="The home page: a daily pick with why it was chosen, live rooms and discovery shelves"></p>

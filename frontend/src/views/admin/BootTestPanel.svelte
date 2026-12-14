@@ -12,8 +12,8 @@
   let big = $state(null);         // screenshot shown large
   let timer;
 
-  const LABEL = { pass: "Passed", blank: "Blank picture", stalled: "Stalled", fail: "Failed", skipped: "Skipped" };
-  const CHIP = { pass: "ok", blank: "warn", stalled: "warn", fail: "bad", skipped: "" };
+  const LABEL = { pass: "Passed", blank: "Blank picture", nostart: "Didn't load", stalled: "Stalled", fail: "Failed", skipped: "Skipped" };
+  const CHIP = { pass: "ok", blank: "warn", nostart: "bad", stalled: "warn", fail: "bad", skipped: "" };
 
   async function load() {
     clearTimeout(timer);
@@ -27,6 +27,20 @@
     toast(d?.runner?.seen_at ? "The test starts within a minute" : "Queued: it starts once the runner is up");
     load();
   }
+  async function retest(games) {
+    await api.post("/api/admin/boottest/run", { games });
+    toast(d?.runner?.seen_at ? "The test starts within a minute" : "Queued: it starts once the runner is up");
+    load();
+  }
+  /** "This isn't the game": the picture is the console's own start screen */
+  async function notTheGame(r) {
+    if (!confirm("Is this the console's own start screen instead of the game? From now on, games of this system that end on this picture count as \"didn't load\".")) return;
+    try {
+      await api.post("/api/admin/boottest/screens", r.run_id && !r.gameshot ? { run_id: r.run_id, system_id: r.system_id } : { game_id: r.game_id });
+      toast("Noted: that screen counts as not loaded"); big = null; load();
+    } catch (e) { toast(e.message, "error"); }
+  }
+  const sysName = (id) => d.systems.find((s) => s.id === id)?.short || id;
   async function save(body) {
     try { d.settings = await api.put("/api/admin/boottest/settings", body); load(); } catch (e) { toast(e.message, "error"); }
   }
@@ -35,15 +49,15 @@
   // the runner asks every minute: quiet for 3+ minutes means it isn't running
   let runnerUp = $derived(d?.runner?.seen_at && Date.now() / 1000 - d.runner.seen_at < 180);
   let running = $derived(d?.running);
-  let done = $derived(running ? d.systems.filter((s) => s.latest?.run_id === running.id).length : 0);
+  let total = $derived(running ? running.systems + (running.extra || 0) : 0);
   let last = $derived(d?.runs.find((r) => r.finished_at));
   const hourLabel = (h) => new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const secs = (ms) => (ms == null ? "" : `${(ms / 1000).toFixed(1)} s`);
-  const shotUrl = (r) => `/api/admin/boottest/shot/${r.run_id}/${r.system_id}.png`;
+  const shotUrl = (r) => (r.gameshot ? `/api/admin/boottest/gameshot/${r.game_id}.png?${r.at}` : `/api/admin/boottest/shot/${r.run_id}/${r.system_id}.png`);
 </script>
 
 <div class="stack">
-  <p class="muted">Every night each system boots a game in a headless browser on this server, so a broken core shows up here before players find it. A test passes when the game starts, its frames keep coming and the picture isn't blank.</p>
+  <p class="muted">Every night each system boots a game in a headless browser on this server, so a broken core shows up here before players find it. A test passes when the game starts, its frames keep coming and the picture isn't blank or the console's own "nothing loaded" screen. A few random games per system are tried as well, so over time the whole library gets checked.</p>
 
   {#if d}
     <div class="card inner stack">
@@ -62,9 +76,14 @@
           {#each Array(24) as _, h}<option value={h}>{hourLabel(h)}</option>{/each}
         </select>
         <span class="muted small">(server time)</span>
+        <span>plus</span>
+        <select class="input" style="width:auto" aria-label="Random games per system" value={d.settings.extra} disabled={!d.settings.enabled} onchange={(e) => save({ extra: Number(e.currentTarget.value) })}>
+          {#each [0, 1, 2, 3, 5, 10] as n}<option value={n}>{n === 0 ? "no random games" : n === 1 ? "1 random game" : `${n} random games`}</option>{/each}
+        </select>
+        <span>per system</span>
         <span class="grow"></span>
         {#if running}
-          <span class="chip"><Icon name="refresh" size={14} /> {running.trigger === "candidate" ? `Testing new core builds (${running.systems} systems)…` : `Testing… ${done} of ${running.systems}`}</span>
+          <span class="chip"><Icon name="refresh" size={14} /> {running.trigger === "candidate" ? `Testing new core builds (${running.systems} systems)…` : `Testing… ${running.done} of ${total}`}</span>
         {:else if d.requested}
           <span class="chip"><Icon name="clock" size={14} /> Starting soon</span>
         {:else}
@@ -75,9 +94,37 @@
         <div class="row small">
           <span class="muted">Last run {fmtAgo(last.started_at)} ({last.trigger === "nightly" ? "nightly" : "started by hand"}, took {Math.max(1, Math.round((last.finished_at - last.started_at) / 60))} min):</span>
           {#each Object.entries(last.counts) as [st, n]}<span class="chip {CHIP[st]}">{n} {LABEL[st].toLowerCase()}</span>{/each}
+          {#if last.extra}<span class="muted">and {last.extra_done} random games, {last.extra_bad ? `${last.extra_bad} with a problem` : "no problems"}</span>{/if}
         </div>
       {/if}
     </div>
+
+    {#if d.coverage?.tested}
+      <div class="card inner stack">
+        <div class="row">
+          <b>Random games</b>
+          <span class="muted small">{d.coverage.tested.toLocaleString()} of {d.coverage.total.toLocaleString()} games tried so far, {d.coverage.passed.toLocaleString()} passed</span>
+          <span class="grow"></span>
+          {#if d.failing.length}<button class="btn small" disabled={!!running || d.requested} onclick={() => retest(d.failing.map((g) => g.game_id))}><Icon name="restart" /> Test these again</button>{/if}
+        </div>
+        {#if d.failing.length}
+          <div class="fails">
+            {#each d.failing as g (g.game_id)}
+              <div class="fail">
+                <button class="thumb" disabled={!g.shot} onclick={() => (big = { ...g, gameshot: true })} aria-label="Show the picture">
+                  {#if g.shot}<img src={shotUrl({ ...g, gameshot: true })} alt="" loading="lazy" />{:else}<Icon name="monitor" />{/if}
+                </button>
+                <div class="grow small">
+                  <div><b>{g.title}</b> <span class="muted">{sysName(g.system_id)}</span></div>
+                  <div><span class="chip {CHIP[g.status]}">{LABEL[g.status]}</span> <span class="muted">{fmtAgo(g.at)}</span></div>
+                  {#if g.error}<div class="err">{g.error}</div>{/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}<p class="muted small">No problems found.</p>{/if}
+      </div>
+    {/if}
 
     {#if !d.systems.length}
       <p class="muted">No enabled systems with games yet.</p>
@@ -139,7 +186,8 @@
   <div class="overlay" role="presentation" onclick={() => (big = null)}>
     <figure class="big card">
       <img src={shotUrl(big)} alt="" />
-      <figcaption class="small">{big.title} · {LABEL[big.status]} · {new Date(big.at * 1000).toLocaleString()}</figcaption>
+      <figcaption class="small">{big.title} · {LABEL[big.status]} · {new Date(big.at * 1000).toLocaleString()}
+        {#if big.markable && big.status === "pass"}<button class="link" onclick={(e) => { e.stopPropagation(); notTheGame(big); }}>This isn't the game</button>{/if}</figcaption>
     </figure>
   </div>
 {/if}
@@ -159,7 +207,9 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--surface-2); }
   .dot.pass { background: var(--ok); }
   .dot.blank, .dot.stalled { background: var(--warn); }
-  .dot.fail { background: var(--danger); }
+  .dot.fail, .dot.nostart { background: var(--danger); }
+  .fails { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 0.6rem; max-height: 26rem; overflow: auto; }
+  .fail { display: flex; gap: 0.7rem; align-items: flex-start; }
   .overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 1.5rem; background: rgba(3, 2, 12, 0.6); backdrop-filter: blur(6px); }
   .dialog { width: min(620px, 100%); display: grid; gap: 0.8rem; background: var(--surface-solid); }
   .dialog h3 { margin: 0; }
