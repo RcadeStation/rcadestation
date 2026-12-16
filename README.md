@@ -41,12 +41,15 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 <td><img src="docs/screenshots/time-to-beat.webp" alt="A game card with Main story, Main + extra and Completionist times"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/arcade-legends.webp" alt="Arcade page with genre, Arcade Legends, series and decade bubbles"></td>
+<td><img src="docs/screenshots/arcade-legends.webp" alt="Arcade page showing Arcade Legends, the most famous cabinets first"></td>
 <td><img src="docs/screenshots/details-view.webp" alt="Details view with stats per game"></td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/controller-guide.webp" alt="Controller guide: pressing A and right on an Xbox controller lights up B and right on the Super Nintendo controller it plays as"></td>
 <td><img src="docs/screenshots/link-cable.webp" alt="Link cable: a two-player Tetris match online, with the other player's Game Boy screen in the bottom-right corner"></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/link-cable-trade.webp" alt="Link Cable Support: Pokémon Red and Pokémon Blue side by side, two players online about to trade Pikachu for Charmander"></td>
 </tr>
 </table>
 
