@@ -6,6 +6,8 @@
   import { toast } from "../../lib/state.svelte.js";
   import Icon from "../../components/Icon.svelte";
   import TrendChart from "../../components/TrendChart.svelte";
+  import DeviceBench from "./DeviceBench.svelte";
+  import TranslationHealth from "./TranslationHealth.svelte";
 
   let d = $state(null);
   let days = $state(30);
@@ -42,7 +44,8 @@
 </script>
 
 <div class="stack">
-  <p class="muted">How each system's core does over time, from the nightly boot tests. The numbers come from this server's own test browser, so watch how they change: they say nothing about how fast a game runs on your players' devices.</p>
+  <p class="muted">How each system's core does over time, from the nightly boot tests. The numbers come from this server's own test browser, so watch how they change: for how fast games run on your players' devices, test one under This device.</p>
+  <DeviceBench />
 
   {#if d && !systems.length}
     <div class="card inner"><p class="muted">Nothing here yet. Turn on the nightly tests under Settings › Boot tests; each night adds a point.</p></div>
@@ -103,6 +106,7 @@
   {:else}
     <p class="muted">Loading…</p>
   {/if}
+  <TranslationHealth />
 </div>
 
 <style>

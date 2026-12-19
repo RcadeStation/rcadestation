@@ -25,7 +25,11 @@
    next save after a rewind differs. Restore the stale time too. Loading RCNT
    also keeps its low bits (the cable's lines) from before, and SIODATA8 /
    SIOMLT_SEND is written back through the serial mode from before loading,
-   which can refuse it. Load both as saved.
+   which can refuse it. Load both as saved. SIOMLT_SEND (= SIODATA8) isn't in
+   mGBA's table of registers to save at all, so save it too: without that it
+   loaded back as 0, and a game that writes its next word to send and then
+   crosses a frame boundary (every frame in a sync game) sent 0 instead.
+   Pokemon Ruby/Sapphire/Emerald's Cable Club never saw a partner.
 
 5. A saved BIOS prefetch of 0 (a game that hasn't called the BIOS yet) was not
    loaded back, so the value from before loading stayed. Always load it.
@@ -81,6 +85,10 @@ edit("gba/io.c", "\tGBASIOWriteRCNT(&gba->sio, gba->memory.io[GBA_REG(RCNT)]);\n
      "\tGBASIOWriteRCNT(&gba->sio, gba->memory.io[GBA_REG(RCNT)]);\n"
      f"\tgba->sio.rcnt = gba->memory.io[GBA_REG(RCNT)];\t// {TAG}: all of it, as saved\n"
      "\tLOAD_16(gba->memory.io[GBA_REG(SIOMLT_SEND)], GBA_REG_SIOMLT_SEND, state->io);\n")
+
+edit("gba/io.c", "\tSTORE_32(gba->memory.dmaTransferRegister, 0, &state->dmaTransferRegister);\n",
+     f"\tSTORE_16(gba->memory.io[GBA_REG(SIOMLT_SEND)], GBA_REG_SIOMLT_SEND, state->io);\t// {TAG}: not in the table of registers to save, but loaded back\n"
+     "\tSTORE_32(gba->memory.dmaTransferRegister, 0, &state->dmaTransferRegister);\n")
 
 edit("gba/serialize.c", "\tif (state->biosPrefetch) {\n\t\tLOAD_32(gba->memory.biosPrefetch, 0, &state->biosPrefetch);\n\t}\n",
      f"\tLOAD_32(gba->memory.biosPrefetch, 0, &state->biosPrefetch);\t// {TAG}: 0 too\n")

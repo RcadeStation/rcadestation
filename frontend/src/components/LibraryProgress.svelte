@@ -70,7 +70,8 @@
     }
   }
 
-  let { systemId } = $props();
+  // (Japan's own machines, the Super Famicom: against Japan's own releases)
+  let { systemId, compact = false } = $props();     // compact: one line, for the system's banner
   let c = $state(null);
   let open = $state(false);
   let missing = $state(null);
@@ -104,7 +105,13 @@
   let shown = $derived((missing || []).filter((t) => !filter.trim() || t.toLowerCase().includes(filter.trim().toLowerCase())));
 </script>
 
-{#if c}
+{#if c && compact}
+  <span class="lpc" title={`${c.owned} of ${c.total} official ${c.region_name} releases`}>
+    <span class="mini"><span style:width={`${c.percent}%`}></span></span>
+    <span><b>{Math.floor(c.percent)}%</b> of {c.region_name} releases</span>
+    {#if c.owned < c.total}<button class="more" onclick={showMissing}>{(c.total - c.owned).toLocaleString()} missing</button>{/if}
+  </span>
+{:else if c}
   <div class="lp" title={`${c.owned} of ${c.total} official ${c.region_name} releases`}>
     <div class="lp-top">
       <span class="pct">{Math.floor(c.percent)}%</span>
@@ -172,6 +179,11 @@
 {/if}
 
 <style>
+  .lpc { display: inline-flex; align-items: center; gap: 0.55rem; font-size: 0.88rem; color: var(--muted); flex-wrap: wrap; }
+  .lpc b { color: var(--text); font-weight: 700; }
+  .lpc .more { margin-left: 0; }
+  .mini { width: 70px; height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--text) 12%, transparent); overflow: hidden; }
+  .mini span { display: block; height: 100%; border-radius: inherit; background: var(--grad, var(--accent)); }
   .lp { display: grid; gap: 0.45rem; margin: 0.8rem 0 0.2rem; max-width: 560px; }
   .lp-top { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
   .pct { font-size: 1.35rem; font-weight: 800; }

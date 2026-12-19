@@ -6,7 +6,10 @@
   import { media, fmtTime, fmtAgo } from "../lib/api.js";
   import { launch, toggleFav, focusedGameId } from "../lib/actions.js";
   import Icon from "./Icon.svelte";
-  let { games, sort = "az", onsort } = $props();
+  // showSystem: lists that mix systems (search, favorites) name it on narrow screens
+  let { games, sort = "az", onsort, showSystem = false } = $props();
+  const sysName = (id) => app.systems.find((s) => s.id === id)?.short || "";
+  const meta = (g) => [showSystem && sysName(g.system_id), g.year, g.genre].filter(Boolean).join(" · ");
 
   onMount(() => {
     const byId = (id) => games.find((g) => g.id === id);
@@ -56,7 +59,7 @@
     <div class="tr" role="row">
       <button class="hit" data-game-id={g.id} onclick={() => (app.sheet = g.id)} aria-label={`${g.title}: details`}></button>
       <span class="c-art">{#if g.cover && !failed[g.id]}<img src={media(g.cover)} alt="" loading="lazy" decoding="async" onerror={() => (failed[g.id] = true)} />{/if}</span>
-      <span class="title"><b>{g.title}</b>{#if g.fav} <span class="fav">★</span>{/if}{#if g.region} <span class="reg">{g.region}</span>{/if}</span>
+      <span class="title"><b>{g.title}</b>{#if g.fav} <span class="fav">★</span>{/if}{#if g.region} <span class="reg">{g.region}</span>{/if}<span class="meta">{meta(g)}</span></span>
       <span class="c-year">{g.year || "–"}</span>
       <span class="c-genre">{g.genre || "–"}</span>
       <span class="c-pl">{players(g.players)}</span>
@@ -101,4 +104,15 @@
   /* narrower screens drop the least important columns */
   @container (max-width: 880px) { .tr { --cols: 40px minmax(9rem, 1fr) 3.2rem 7rem 3.6rem 4.8rem 6rem 36px; } .c-size, .c-by { display: none; } }
   @container (max-width: 640px) { .tr { --cols: 36px minmax(8rem, 1fr) 3.2rem 6rem 36px; } .c-genre, .c-pl, .c-time { display: none; } }
+  /* phones: a list. Small box, title over system · year · genre, Play always showing */
+  .meta { display: none; }
+  @container (max-width: 520px) {
+    .tr { --cols: 48px minmax(0, 1fr) 40px; padding: 0.45rem 0.3rem; gap: 0.75rem; }
+    .th, .c-year, .c-last { display: none; }
+    .c-art { width: 48px; height: 56px; }
+    .title { white-space: normal !important; line-height: 1.25; }
+    .title b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .meta { display: block; margin-top: 0.15rem; font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .play { opacity: 1; width: 38px; height: 38px; }
+  }
 </style>

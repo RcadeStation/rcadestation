@@ -6,7 +6,13 @@ export class ApiError extends Error {
   }
 }
 
+// The device benchmark (player/bench.js) only looks: what it would change is
+// dropped before it leaves the page.
+let readOnly = false;
+export function setReadOnly() { readOnly = true; }
+
 async function req(method, url, body, opts = {}) {
+  if (readOnly && method !== "GET") throw new ApiError(0, "Nothing is saved during a device benchmark.");
   const init = { method, credentials: "same-origin", headers: {} };
   if (body instanceof Blob || body instanceof ArrayBuffer || body instanceof Uint8Array || body instanceof FormData) {
     init.body = body;

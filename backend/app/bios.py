@@ -70,7 +70,7 @@ def save_upload(name: str, data: bytes) -> str | None:
 
 
 def import_from(src, rel: str, depth: int = 2) -> list[str]:
-    """Copy every recognised BIOS file found under rel (a few levels deep)."""
+    """Copy every recognized BIOS file found under rel (a few levels deep)."""
     want = known_names()
     got = []
     stack = [(rel, 0)]

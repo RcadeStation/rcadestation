@@ -50,7 +50,7 @@
 
   // one discovery shelf at a time, picked with tabs (favorites is one of them)
   let shelves = $derived([
-    ...(data?.rows || []).map((r) => ({ id: r.id, title: r.title, games: r.games })),
+    ...(data?.rows || []).map((r) => ({ id: r.id, title: r.title, games: r.games, link: r.link })),
     ...(data?.favorites?.length ? [{ id: "fav", title: "Favorites", games: data.favorites }] : []),
   ]);
   let shelfId = $state(null);
@@ -157,6 +157,7 @@
       {#each shelves as r (r.id)}
         <button role="tab" class="tab" class:on={r.id === shelf.id} aria-selected={r.id === shelf.id} onclick={() => (shelfId = r.id)}>{r.title}</button>
       {/each}
+      {#if shelf.link}<button class="tab seeall" onclick={() => navigate(shelf.link)}>See all ›</button>{/if}
     </div>
     {#key shelf.id}<GameRow games={shelf.games} />{/key}
   {/if}
@@ -270,6 +271,7 @@
   .tab { all: unset; cursor: pointer; padding: 0.4rem 0.95rem; border-radius: 999px; font-weight: 700; font-size: 0.95rem; color: var(--muted); border: 1px solid transparent; }
   .tab:hover, .tab:focus-visible, :global(.pad-mode) .tab:focus { color: var(--text); border-color: var(--line); outline: none; }
   .tab.on { color: var(--text); background: var(--surface); border-color: var(--line); }
+  .tab.seeall { margin-left: auto; color: var(--accent-2); font-weight: 600; }
 
   /* news: one line */
   .news { margin-top: 1.2rem; border-top: 1px solid var(--line); padding-top: 0.9rem; }

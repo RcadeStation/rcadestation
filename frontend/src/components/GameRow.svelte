@@ -14,6 +14,6 @@
 
 <style>
   .row-scroll { display: flex; gap: 1.2rem; overflow-x: auto; padding: 0.6rem 0.4rem 1rem; margin: 0 -0.4rem; scroll-snap-type: x proximity; }
-  .cell { flex: none; width: calc(var(--card-w, 170px) * var(--w, 1)); scroll-snap-align: start; }
-  .wide .cell { width: calc(var(--card-w, 170px) * 1.7); }
+  .cell { flex: none; width: min(calc(var(--card-w, 170px) * var(--w, 1)), 36vw); scroll-snap-align: start; }
+  .wide .cell { width: min(calc(var(--card-w, 170px) * 1.7), 60vw); }
 </style>

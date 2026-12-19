@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 
 os.environ.setdefault("RCADE_DATA", tempfile.mkdtemp(prefix="rcade-test-"))
 
@@ -68,6 +69,7 @@ def start_candidate_run(c):
 
 def test_plan_lists_installed_cores():
     c = runner()
+    db.set_setting("coreupdate_last_check", int(time.time()))   # (run inside the nightly window too)
     assert c.post("/api/coreupdate/plan", json={}).json() == {"due": False}
     db.set_setting("coreupdate_check_request", {"at": 1})
     p = c.post("/api/coreupdate/plan", json={"version": "t"}).json()

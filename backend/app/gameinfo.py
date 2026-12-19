@@ -41,7 +41,7 @@ FIELDS = ("fields name,slug,first_release_date,total_rating,total_rating_count,g
 def init_tables(c) -> None:
     c.execute("CREATE TABLE IF NOT EXISTS igdb_games (igdb_id INTEGER PRIMARY KEY, data TEXT NOT NULL, fetched_at INTEGER NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS wiki_pages (url TEXT PRIMARY KEY, data TEXT, fetched_at INTEGER NOT NULL)")
-    # "I played this before" (kind 'played') / "a childhood favourite" (kind 'loved'), even on other hardware
+    # "I played this before" (kind 'played') / "a childhood favorite" (kind 'loved'), even on other hardware
     c.execute("CREATE TABLE IF NOT EXISTS game_marks (user_id INTEGER NOT NULL, game_id INTEGER NOT NULL, kind TEXT NOT NULL,"
               " created_at INTEGER NOT NULL, PRIMARY KEY (user_id, game_id))")
     # player memories, shared by every version of a game (game_key = normalized title)
@@ -249,7 +249,7 @@ def library_by_key() -> dict[str, list[dict]]:
 def on_system(platform_id: int, system_id: str) -> bool:
     """IGDB platform = this system? (PC Engine CD and TurboGrafx CD are one
     console under two names, Neo Geo MVS is arcade hardware, and so on.)"""
-    return platform_id in igdb.PLATFORMS.get(system_id, [])
+    return platform_id in igdb.platforms(system_id)
 
 
 def origin_note(game: dict, info: dict | None) -> str | None:

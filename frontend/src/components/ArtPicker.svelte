@@ -112,4 +112,27 @@
   .img img { max-width: 100%; max-height: 100%; object-fit: contain; }
   .nm { font-size: 0.72rem; color: var(--muted); line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .empty { grid-column: 1/-1; padding: 2rem; text-align: center; }
+  .grid { overscroll-behavior: contain; }
+
+  /* phones: the whole screen, and the results as a scrolling list with a small picture */
+  @media (max-width: 860px), (max-height: 500px) and (pointer: coarse) {
+    .overlay { padding: 0; place-items: stretch; }
+    .artpick { width: 100%; max-height: none; height: 100dvh; border-radius: 0; border: 0; gap: 0.6rem;
+      padding: max(0.9rem, env(safe-area-inset-top)) max(0.9rem, env(safe-area-inset-right)) 0 max(0.9rem, env(safe-area-inset-left)); }
+    .tabs { align-self: stretch; overflow-x: auto; }
+    .tabs button { flex: 1; white-space: nowrap; padding: 0.45rem 0.6rem; }
+    .sys { flex: 1; min-width: 0; max-width: none; }
+    .hint { display: none; }
+    .grid { grid-template-columns: minmax(0, 1fr); gap: 2px; min-height: 0; padding: 0 0 max(0.9rem, env(safe-area-inset-bottom)); align-content: start; }
+    .opt { grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 0.75rem; padding: 6px 8px; border-radius: 10px; }
+    .img { width: 56px; height: 56px; aspect-ratio: auto; border-radius: 6px; }
+    .nm { font-size: 0.88rem; color: var(--text); }
+  }
+  @media (max-width: 600px) { .row .grow { flex: 1 1 100%; } }
+  /* landscape phones: one row of inputs, results in two columns */
+  @media (max-height: 500px) and (pointer: coarse), (max-height: 500px) and (max-width: 860px) {
+    .head .muted { display: none; }
+    .row { flex-wrap: nowrap; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
 </style>

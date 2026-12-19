@@ -124,6 +124,21 @@ static int rcade_exact_save(uint8 *state)
   bufferptr += rcade_sound_save(&state[bufferptr]);
   bufferptr += rcade_vdp_save(&state[bufferptr]);
   bufferptr += rcade_gamepad_save(&state[bufferptr]);
+  /* RCX2: what a CPU held while waiting for the Sega CD bus (/DTACK), the
+   * instruction it goes back to when the wait ends */
+  save_param("RCX2", 4);
+  save_param(&m68k.ir, sizeof(m68k.ir));
+  save_param(&m68k.prev_pc, sizeof(m68k.prev_pc));
+  save_param(m68k.prev_dr, sizeof(m68k.prev_dr));
+  save_param(m68k.prev_ar, sizeof(m68k.prev_ar));
+  save_param(&s68k.ir, sizeof(s68k.ir));
+  save_param(&s68k.prev_pc, sizeof(s68k.prev_pc));
+  save_param(s68k.prev_dr, sizeof(s68k.prev_dr));
+  save_param(s68k.prev_ar, sizeof(s68k.prev_ar));
+  /* the CD controller's interrupt line: a load works it out again from the
+   * status registers, which isn't always what it was */
+  save_param(&cdc.irq, sizeof(cdc.irq));
+  save_param(&cdc.ar_mask, sizeof(cdc.ar_mask));
   return bufferptr;
 }
 
@@ -141,6 +156,19 @@ static int rcade_exact_load(uint8 *state)
   bufferptr += rcade_sound_load(&state[bufferptr]);
   bufferptr += rcade_vdp_load(&state[bufferptr]);
   bufferptr += rcade_gamepad_load(&state[bufferptr]);
+  if (bufferptr + 4 > STATE_SIZE || memcmp(&state[bufferptr], "RCX2", 4))
+    return bufferptr;               /* an RCX1-only state */
+  bufferptr += 4;
+  load_param(&m68k.ir, sizeof(m68k.ir));
+  load_param(&m68k.prev_pc, sizeof(m68k.prev_pc));
+  load_param(m68k.prev_dr, sizeof(m68k.prev_dr));
+  load_param(m68k.prev_ar, sizeof(m68k.prev_ar));
+  load_param(&s68k.ir, sizeof(s68k.ir));
+  load_param(&s68k.prev_pc, sizeof(s68k.prev_pc));
+  load_param(s68k.prev_dr, sizeof(s68k.prev_dr));
+  load_param(s68k.prev_ar, sizeof(s68k.prev_ar));
+  load_param(&cdc.irq, sizeof(cdc.irq));
+  load_param(&cdc.ar_mask, sizeof(cdc.ar_mask));
   return bufferptr;
 }
 
@@ -586,6 +614,50 @@ edit_lr("""   is_running = true;
       return;
    }
 """)
+# Sega CD backup RAM (8K internal + the 512K RAM cartridge) is save memory,
+# not part of a state: a rollback undid the frames that wrote to it but not
+# the writes, so the replay read back data the other machine never wrote.
+# Rollback-netplay states carry both after the regular state; ordinary save
+# states are unchanged (loading one never rolls back a player's saves).
+edit_lr("size_t retro_serialize_size(void) { return rcade_link ? rcade_link_size() : STATE_SIZE; }",
+        """/* RcadeStation: netplay-exact */
+#define RCADE_BRAM_EXTRA (0x2000 + 0x80000)
+static int rcade_rollback_ctx(void)
+{
+   int ctx = 0;
+   return system_hw == SYSTEM_MCD && environ_cb
+       && environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &ctx)
+       && ctx == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
+}
+static size_t rcade_state_size(void) { return STATE_SIZE + (rcade_rollback_ctx() ? RCADE_BRAM_EXTRA : 0); }
+size_t retro_serialize_size(void) { return rcade_link ? rcade_link_size() : rcade_state_size(); }""")
+edit_lr("""   if (size != STATE_SIZE)
+      return FALSE;
+
+   state_save(data);""", """   if (size != rcade_state_size())
+      return FALSE;
+
+   state_save(data);
+   if (size > STATE_SIZE)   /* RcadeStation: backup RAM, rollback states only */
+   {
+      memcpy((uint8_t*)data + STATE_SIZE, scd.bram, 0x2000);
+      memcpy((uint8_t*)data + STATE_SIZE + 0x2000, scd.cartridge.area, 0x80000);
+   }""")
+edit_lr("""   if (size != STATE_SIZE)
+      return FALSE;
+
+   if (!state_load((uint8_t*)data))
+      return FALSE;""", """   if (size != STATE_SIZE && size != STATE_SIZE + RCADE_BRAM_EXTRA)
+      return FALSE;
+
+   if (!state_load((uint8_t*)data))
+      return FALSE;
+   if (size > STATE_SIZE && system_hw == SYSTEM_MCD)   /* RcadeStation: backup RAM */
+   {
+      memcpy(scd.bram, (const uint8_t*)data + STATE_SIZE, 0x2000);
+      memcpy(scd.cartridge.area, (const uint8_t*)data + STATE_SIZE + 0x2000, 0x80000);
+   }""")
+
 # the link code itself (cores/patches/genesis_plus_gx_link.c), before retro_reset
 edit_lr("void retro_reset(void)\n{", Path(__file__).with_name("genesis_plus_gx_link.c").read_text() + "\nvoid retro_reset(void)\n{")
 print("patched", top)

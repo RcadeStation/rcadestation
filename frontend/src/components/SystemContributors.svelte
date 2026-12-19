@@ -10,6 +10,7 @@
   let { system } = $props();
   let data = $state(null);
   let open = $state(null);        // id of the person whose games are listed
+  let board = $state(false);      // the full leaderboard (one line until then)
 
   // The system list reloads after every game. Only a real change of system may
   // clear this section, or the page below it jumps.
@@ -18,7 +19,7 @@
     const id = sid;
     api.get(`/api/systems/${id}/contributors`).then((r) => { if (id === sid) data = r; }).catch(() => {});
   }
-  $effect(() => { sid; data = null; open = null; load(); });
+  $effect(() => { sid; data = null; open = null; board = false; load(); });
   $effect(() => {
     const on = (e) => { if (e.detail?.systemId === sid) load(); };
     window.addEventListener("rcade:library-changed", on);
@@ -48,14 +49,15 @@
 </script>
 
 {#if data?.people?.length}
-  <section class="sc" aria-label="Library builders">
-    <header>
-      <div>
-        <div class="eyebrow">Library builders</div>
-        <h2>{data.games.toLocaleString()} {data.games === 1 ? "game" : "games"} added by {data.people.length === 1 ? "1 person" : `${data.people.length} people`}</h2>
-      </div>
-      <span class="muted small">{size(data.bytes)} of verified dumps</span>
-    </header>
+  <section class="sc" class:open={board} aria-label="Library builders">
+    <button class="strip" onclick={() => (board = !board)} aria-expanded={board}>
+      <span class="faces">{#each data.people.slice(0, 3) as p (p.id)}<Avatar avatar={p.avatar} name={p.username} size={24} />{/each}</span>
+      <span class="sum">Added by <b>{data.people.slice(0, 2).map((p) => p.username).join(", ")}</b>{data.people.length > 2 ? ` +${data.people.length - 2}` : ""}
+        <span class="muted"> · {data.games.toLocaleString()} {data.games === 1 ? "game" : "games"}</span></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+    </button>
+    {#if board}
+    <div class="muted small total">{data.games.toLocaleString()} {data.games === 1 ? "game" : "games"} added by {data.people.length === 1 ? "1 person" : `${data.people.length} people`} · {size(data.bytes)} of verified dumps</div>
     <ol class="board">
       {#each data.people as p (p.id)}
         {@const r = who(p)}
@@ -80,25 +82,32 @@
         </li>
       {/each}
     </ol>
+    {/if}
   </section>
 {:else if data && canUpload && system.release_list && system.games}
   <div class="sc empty muted small">Nobody has added a game to {system.short || system.name} yet. Upload one from <b>See missing</b> above to take 1st place.</div>
 {/if}
 
 <style>
-  .sc { margin: -0.6rem 0 1.8rem; padding: 1rem 1.2rem; border-radius: 20px; border: 1px solid var(--line);
+  .sc { margin: -0.4rem 0 1rem; }
+  .sc.open { padding: 0.8rem 1rem 1rem; border-radius: 18px; border: 1px solid var(--line);
     background: linear-gradient(120deg, color-mix(in srgb, var(--bg-2) 85%, transparent), color-mix(in srgb, var(--surface-solid) 70%, transparent)); }
+  .strip { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.4rem; border-radius: 999px; font-size: 0.85rem; }
+  .strip:hover, .strip:focus-visible { background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .strip svg { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.2s; }
+  .strip[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .faces { display: inline-flex; }
+  .faces > :global(*) { margin-left: -6px; box-shadow: 0 0 0 2px var(--bg); border-radius: 50%; }
+  .faces > :global(*:first-child) { margin-left: 0; }
+  .total { margin: 0.5rem 0 0.7rem; }
   .sc.empty { padding: 0.8rem 1.2rem; }
-  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
-  .eyebrow { font-size: 0.72rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent-2); font-weight: 600; }
-  h2 { margin: 0.2rem 0 0; font-size: 1.15rem; }
   .board { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; align-items: start; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
   .board > li { --m: color-mix(in srgb, var(--text) 30%, transparent); position: relative; overflow: hidden; border-radius: 12px;
     border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); background: color-mix(in srgb, var(--text) 3%, transparent); }
   .board > li.gold { --m: #f5c542; }
   .board > li.silver { --m: #c9d3e0; }
   .board > li.bronze { --m: #d38a4f; }
-  /* medal winners: a thin bar in the medal's colour and a faint wash behind */
+  /* medal winners: a thin bar in the medal's color and a faint wash behind */
   .board > li:not(.rest) { border-color: color-mix(in srgb, var(--m) 28%, transparent);
     background: linear-gradient(90deg, color-mix(in srgb, var(--m) 10%, transparent), transparent 70%); }
   .board > li:not(.rest)::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--m);

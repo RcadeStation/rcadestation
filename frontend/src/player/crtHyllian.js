@@ -1,5 +1,5 @@
 // "CRT – Hyllian": a one-pass port of libretro's crt-hyllian preset (MIT),
-// served from /shaders/crt-hyllian/ with its Sony Wega colour LUT.
+// served from /shaders/crt-hyllian/ with its Sony Wega color LUT.
 
 export const HYLLIAN_ID = "crt-hyllian.glslp";
 const BASE = "/shaders/crt-hyllian/";

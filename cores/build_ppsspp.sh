@@ -33,7 +33,7 @@ if [ "$(git -C "$P" rev-parse HEAD)" != "$WANT" ]; then
   git -C "$P" submodule update -q --init --recursive --depth 1
 fi
 SOURCE=$(git -C "$P" rev-parse HEAD)
-PATCH=$(cat /tools/apply_patch.py /tools/patches/ppsspp.py | sha1sum | cut -c1-12)
+PATCH=$(sh /tools/fingerprint.sh /tools ppsspp)   # same hash the core updater computes
 git -C "$P" checkout -q -- Core libretro Common
 python3 /tools/patches/ppsspp.py "$P"
 

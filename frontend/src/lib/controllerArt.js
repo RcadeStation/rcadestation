@@ -3,18 +3,18 @@
 //
 // body:    SVG shapes for the controller itself ({d} paths or {rect}/{circle}/{ellipse})
 // buttons: what the console has. i = RetroPad slot (see SYSTEM_BUTTONS in prefs.js),
-//          kind: circle | pill | rect | shape (a path d, label at x, y) | dpad | stick | cbuttons (d: distance from the centre).
+//          kind: circle | pill | rect | shape (a path d, label at x, y) | dpad | stick | cbuttons (d: distance from the center).
 //          A dpad or stick button covers four slots (up, down, left, right).
 //          lbl: text on the drawn button (default: the console's own name for it)
 // view:    the SVG viewBox
-// Everything is drawn as one-colour neon outlines: shapes only, no logos.
+// Everything is drawn as one-color neon outlines: shapes only, no logos.
 
 const DPAD = [4, 5, 6, 7];          // up, down, left, right
 const LSTICK = [19, 18, 17, 16];
 const RSTICK = [23, 22, 21, 20];
 
 // Outlines are traced from real top-down photos; buttons sit where they measure
-// on the same photos. Units: millimetres x 4 for the controller's width.
+// on the same photos. Units: millimeters x 4 for the controller's width.
 // Reference photos the outlines were traced from (Wikimedia Commons):
 //   NES-Controller-Flat.jpg, SNES-Controller-Flat.jpg, Game-Boy-Original.jpg,
 //   Nintendo-Game-Boy-Original-Top-Casing-Back-Flat.jpg, Genesis-CDX-Console-Set.jpg (public domain);
@@ -715,7 +715,7 @@ const COLECO = {
   ],
 };
 
-// two-button microswitch joystick from above (the home computers' favourite): 360 x 420
+// two-button microswitch joystick from above (the home computers' favorite): 360 x 420
 const COMPRO = {
   view: [-12, -12, 384, 444],
   body: [
@@ -763,9 +763,10 @@ export const ART = {
   compro: COMPRO, compro8: COMPRO8,
 };
 
-/** Which drawing each system uses (others get the list view). */
+/** Which drawing each system uses (others get the list view; Japan's own machines without
+ *  an entry, their western system's: the Super Famicom's pad is the SNES one). */
 export const SYSTEM_ART = {
-  nes: "nes", fds: "famicom", snes: "snes", n64: "n64", gb: "gb", gbc: "gbc", gba: "gba", nds: "ds", vb: "vb",
+  nes: "nes", famicom: "famicom", fds: "famicom", snes: "snes", n64: "n64", gb: "gb", gbc: "gbc", gba: "gba", nds: "ds", vb: "vb",
   sg1000: "sms", sms: "sms", md: "genesis", segacd: "genesis", "32x": "genesis", gg: "gg", saturn: "saturn",
   psx: "ps1", psp: "psp",
   pce: "pce", pcecd: "pce", sgx: "sgx", tg16: "turbopad", tgcd: "turbopad", pcfx: "pcfx",

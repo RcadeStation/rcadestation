@@ -24,6 +24,9 @@
   import Multiplayer from "./views/Multiplayer.svelte";
   import Lobby from "./views/Lobby.svelte";
   import Relay from "./views/Relay.svelte";
+  import SoundTest from "./views/SoundTest.svelte";
+  import SoundTestMini from "./components/SoundTestMini.svelte";
+  import { snd, pause as pauseMusic } from "./lib/soundtest.svelte.js";
   import { connectLobby } from "./lib/lobby.svelte.js";
 
   onMount(async () => {
@@ -95,6 +98,9 @@
     setTimeout(() => autoFocus(document.querySelector("main")), 250);
   }
 
+  // a game's own sound takes over: Sound Test pauses when one starts
+  $effect(() => { if (app.playing !== null) pauseMusic(); });
+
   let page = $derived.by(() => {
     const p = route.path;
     let m;
@@ -102,8 +108,10 @@
     if (p === "/login") return { c: Login, bare: true };
     if (p === "/") return { c: Home };
     if (p === "/favorites") return { c: Library, props: { favorites: true } };
+    if (p === "/japanese") return { c: Library, props: { japanese: true }, key: "japanese" };
     if (p === "/search") return { c: Search };
     if (p === "/help") return { c: Help };
+    if (p === "/soundtest") return { c: SoundTest };
     if (p === "/multiplayer") return { c: Multiplayer };
     m = match("/multiplayer/:id");
     if (m) return { c: Lobby, props: { id: m.id }, key: "lobby-" + m.id };
@@ -158,6 +166,9 @@
   {#if app.gamepads && app.playing === null}
     <PadHints />
   {/if}
+  {#if snd.index >= 0 && route.path !== "/soundtest" && app.playing === null}
+    <SoundTestMini />
+  {/if}
 {/if}
 
 {#if app.playing !== null}
@@ -189,8 +200,12 @@
     .userscol :global(.users) { position: static; height: 100%; border-left: 0; }
   }
   /* phones: one column; systems in a drawer, the main sections in a tab bar */
-  @media (max-width: 860px) {
+  @media (max-width: 860px), (max-height: 500px) and (pointer: coarse) {
     .shell, .shell.with-users { grid-template-columns: minmax(0, 1fr); --top-h: 60px; }
     main { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  }
+  @media (max-width: 860px) and (max-height: 500px), (max-height: 500px) and (pointer: coarse) {
+    .shell, .shell.with-users { --top-h: 48px; }
+    main { padding-bottom: calc(50px + env(safe-area-inset-bottom)); }
   }
 </style>

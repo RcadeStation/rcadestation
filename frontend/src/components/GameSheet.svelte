@@ -1,7 +1,8 @@
 <script>
   import { onMount } from "svelte";
   import { api, media, fmtTime, fmtAgo, fmtBytes } from "../lib/api.js";
-  import { app, toast } from "../lib/state.svelte.js";
+  import { wasmSimd, NEEDS_SIMD } from "../lib/wasm.js";
+  import { app, toast, navigate } from "../lib/state.svelte.js";
   import { launch, toggleFav } from "../lib/actions.js";
   import { keepPlace, autoFocus } from "../lib/gamepad.js";
   import Icon from "./Icon.svelte";
@@ -49,7 +50,7 @@
     try {
       const r = await api.put(`/api/games/${id}/mark`, { kind: next });
       story.mark = r.mark;
-      if (r.mark) toast(r.mark === "loved" ? "Marked as a childhood favourite" : "Marked as played before");
+      if (r.mark) toast("Marked as played before");
     } catch (e) { toast(e.message); }
   }
   let memText = $state("");
@@ -98,9 +99,25 @@
     catch (e) { toast(e.message); }
   }
 
+  // Sound Test: open this game's soundtrack, or (curators) rip it from the game
+  let rip = $state(null);
+  let ripTimer = null;
+  async function loadRip() {
+    clearTimeout(ripTimer);
+    try { rip = await api.get(`/api/soundtest/rip/${id}`); } catch { rip = null; return; }
+    if (["queued", "running"].includes(rip.job?.state)) ripTimer = setTimeout(loadRip, 3000);
+  }
+  async function sendToSoundTest() {
+    try { rip.job = await api.post(`/api/soundtest/rip/${id}`, {}); toast("Ripping the soundtrack: it'll appear in Sound Test as Track 1, 2, 3… when it's done"); loadRip(); }
+    catch (e) { toast(e.message); }
+  }
+  function openSoundTest() { app.sheet = null; navigate(`/soundtest?game=${id}`); }
+  onMount(() => () => clearTimeout(ripTimer));
+
   async function load() {
     try {
       g = await api.get(`/api/games/${id}`);
+      loadRip();
       if (g.has_save) loadSaves();
       loadAch();
       loadBeat();
@@ -145,10 +162,16 @@
       <div class="body">
         <div class="cover">
           {#if g.cover}<img src={media(g.cover)} alt="" />{:else}<div class="ph display">{g.system.short}</div>{/if}
+          {#if app.user?.is_admin}
+            <button class="btn icon edit-art" onclick={() => (fixing = true)}
+              title={g.cover ? "Change this game's box art, screenshot or title screen" : "Find box art for this game"}
+              aria-label={g.cover ? "Change art" : "Fix box art"}><Icon name="pencil" size={18} /></button>
+          {/if}
         </div>
         <div class="info">
           <div class="sys display">{g.system.name}</div>
           <h1>{g.title}</h1>
+          {#if g.aka?.length}<div class="aka muted small">Also known as {g.aka.slice(0, 4).join(" · ")}</div>{/if}
           <div class="chips">
             {#if g.year}<span class="chip">{g.year}</span>{/if}
             {#if g.genre}<span class="chip">{g.genre}</span>{/if}
@@ -167,6 +190,7 @@
           {#if g.system.threads && !window.crossOriginIsolated}
             <div class="warn">This system needs HTTPS (secure connection) to run. Open the site through its https:// address.</div>
           {/if}
+          {#if g.system.simd && !wasmSimd}<div class="warn">{NEEDS_SIMD}</div>{/if}
 
           <div class="actions">
             <button class="btn primary big" data-autofocus onclick={play}>
@@ -175,9 +199,6 @@
             {#if auto && app.prefs.play.autoResume}
               <button class="btn" onclick={() => launch(g.id, { fresh: true })}><Icon name="restart" /> Start fresh</button>
             {/if}
-            {#if app.user?.is_admin}
-              <button class="btn" onclick={() => (fixing = true)} title="Change this game's box art, screenshot or title screen"><Icon name="palette" /> {g.cover ? "Change art" : "Fix box art"}</button>
-            {/if}
             <button class="btn" onclick={() => toggleFav(g)}>
               <span style:color={g.fav ? "#ffd34d" : ""}>★</span> {g.fav ? "Favorited" : "Favorite"}
             </button>
@@ -185,11 +206,33 @@
               <button class="btn" class:on={story.mark === "played"} onclick={() => setMark("played")} title="You played it before, here or anywhere else: recommendations take it into account">
                 <Icon name="check" size={16} /> {story.mark === "played" ? "Played before" : "I've played this"}
               </button>
-              <button class="btn" class:on={story.mark === "loved"} onclick={() => setMark("loved")} title="A childhood favourite: recommendations lean towards games like it">
-                <span class="heart" class:full={story.mark === "loved"}><Icon name="heart" size={16} /></span> Childhood favourite
-              </button>
+            {/if}
+            {#if rip}
+              {@const busy = ["queued", "running"].includes(rip.job?.state)}
+              {#if rip.has_soundtrack && !busy}
+                <button class="btn" onclick={openSoundTest}><Icon name="music" size={16} /> Open in Sound Test</button>
+              {/if}
+              {#if rip.can && (busy || !rip.has_soundtrack)}
+                {#if busy}
+                  <button class="btn ripping" disabled title={rip.job.step}><Icon name="music" size={16} /> {rip.has_soundtrack ? "Ripping again" : "Rip to Sound Test"}
+                    <span class="ripbar" role="progressbar" aria-label="Ripping the soundtrack" aria-valuemin="0" aria-valuemax="100" aria-valuenow={rip.job.pct || 0}><span style:width={`${Math.max(2, rip.job.pct || 0)}%`}></span></span></button>
+                {:else if rip.support.ok}
+                  <button class="btn" onclick={sendToSoundTest} title={`Rip the music from the game itself (${rip.support.board}) as chip instructions`}><Icon name="music" size={16} /> Rip to Sound Test</button>
+                {:else}
+                  <button class="btn" disabled title={rip.support.why}><Icon name="music" size={16} /> Rip to Sound Test</button>
+                {/if}
+              {/if}
             {/if}
           </div>
+          {#if rip?.job && rip.can}
+            {#if ["queued", "running"].includes(rip.job.state)}
+              <!-- progress shows on the button -->
+            {:else if rip.job.state === "error"}
+              <div class="ripnote bad">Couldn't rip the soundtrack: {rip.job.step}</div>
+            {:else if rip.job.state === "done"}
+              <div class="ripnote">{rip.job.step}.</div>
+            {/if}
+          {/if}
 
           {#if beat}
             <div class="beat">
@@ -408,9 +451,19 @@ ${a.description}`}>
     width: 100%; border-radius: 14px; box-shadow: 0 25px 60px -15px rgba(0,0,0,.85); background: var(--bg-2);
   }
   .cover .ph { aspect-ratio: 3/4; display: grid; place-items: center; color: var(--accent-2); }
+  /* admins: change the art from a pencil on the cover's corner */
+  .cover { position: relative; }
+  .edit-art {
+    position: absolute; top: 0.5rem; right: 0.5rem; width: 2.1rem; height: 2.1rem; padding: 0;
+    background: rgba(0,0,0,.55); color: #fff; border-radius: 50%; backdrop-filter: blur(4px);
+    opacity: 0.75; transition: opacity .15s, transform .15s;
+  }
+  .cover:hover .edit-art, .edit-art:focus-visible { opacity: 1; }
+  .edit-art:hover { transform: scale(1.08); }
   .info { padding-top: 120px; min-width: 0; }
   .sys { color: var(--accent-2); font-size: 0.75rem; font-weight: 700; }
   h1 { margin: 0.3rem 0 0.8rem; font-size: clamp(1.5rem, 3vw, 2.2rem); line-height: 1.1; }
+  .aka { margin: -0.2rem 0 0.5rem; }
   .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .desc { margin: 1rem 0 0; line-height: 1.55; color: color-mix(in srgb, var(--text) 82%, transparent); font-size: 0.93rem; max-height: 7.8em; overflow-y: auto; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.7rem; margin: 1.5rem 0; }
@@ -437,7 +490,6 @@ ${a.description}`}>
   .origin { display: flex; gap: 0.45rem; align-items: center; margin-top: 0.9rem; font-size: 0.9rem; font-weight: 600; color: var(--accent-2); }
   .origin :global(svg) { flex: none; }
   .btn.on { background: var(--grad-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-  .heart.full :global(svg) { fill: #ff5c8a; stroke: #ff5c8a; }
   .story { padding: 0 2rem 1.5rem; }
   .story .section-title { margin-top: 0.4rem; }
   .plats { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1.1rem; }
@@ -489,4 +541,26 @@ ${a.description}`}>
     .info { padding-top: 0; }
     .story { padding: 0 1rem 1.2rem; }
   }
+  /* phones on their side: a short hero and a small cover, so Play shows without scrolling */
+  @media (max-height: 500px) and (min-width: 701px) {
+    .overlay { padding: 0 max(0.5rem, env(safe-area-inset-right)) 0 max(0.5rem, env(safe-area-inset-left)); }
+    .sheet { max-height: 100vh; border-radius: 0; }
+    .hero { height: 96px; }
+    .close { top: 0.5rem; right: 0.5rem; }
+    .body { grid-template-columns: 130px 1fr; gap: 1.2rem; padding: 0 1.2rem 1rem; margin-top: -64px; }
+    .info { padding-top: 64px; }
+    h1 { margin: 0.2rem 0 0.5rem; }
+    .desc { max-height: 4.7em; margin-top: 0.6rem; }
+    .actions { margin: 0.9rem 0; }
+    .big { padding: 0.7em 1.6em; }
+  }
+  .ripnote { margin-top: 0.5rem; font-size: 0.85rem; opacity: 0.8; }
+  .ripnote.bad { color: #ff8a8a; opacity: 1; }
+  .btn.ripping { animation: ripfade 2.4s ease-in-out infinite; opacity: 1; cursor: progress; }
+  @keyframes ripfade { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .btn.ripping { animation: none; opacity: 0.8; } }
+  /* the progress runs along the button's bottom edge: the button keeps its size, so the row doesn't reflow */
+  .btn.ripping { position: relative; }
+  .ripping .ripbar { position: absolute; left: 0.7rem; right: 0.7rem; bottom: 0.3rem; height: 2px; border-radius: 2px; background: rgba(255,255,255,0.15); overflow: hidden; }
+  .ripping .ripbar span { display: block; height: 100%; background: currentColor; transition: width 1s linear; }
 </style>

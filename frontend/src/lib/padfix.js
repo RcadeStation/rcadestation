@@ -1,7 +1,7 @@
 import { isM30 } from "./padstyle.js";
 // Controller compatibility layer.
 //
-// Browsers only guarantee a fixed layout for pads they recognise ("standard"
+// Browsers only guarantee a fixed layout for pads they recognize ("standard"
 // mapping). Others come through raw: the D-pad is often a single "hat" axis
 // whose value encodes 8 directions, and sticks/triggers land on other axes.
 // We wrap navigator.getGamepads() so a hat D-pad also appears as four extra
@@ -90,10 +90,10 @@ function standardizeXbox(p) {
     const r = r0[i] ?? -1;
     return r < -0.5 ? Math.max(0, (v + 1) / 2) : Math.max(0, v);
   };
-  const centred = (i) => ax.length > i && Math.abs(r0[i] ?? 0) < 0.3;
+  const centered = (i) => ax.length > i && Math.abs(r0[i] ?? 0) < 0.3;
   const h = detectHat(p);
   const hat = h >= 0 ? hatDirs(ax[h]) : [];
-  const dx = h < 0 && centred(6) ? ax[6] : 0, dy = h < 0 && centred(7) ? ax[7] : 0;
+  const dx = h < 0 && centered(6) ? ax[6] : 0, dy = h < 0 && centered(7) ? ax[7] : 0;
   if (isBluetoothLayout(p, r0)) {
     const lt = trig(5), rt = trig(4);
     const buttons = [
@@ -133,9 +133,9 @@ function proxied(p, buttons, axes) {
 
 // Firefox on Linux calls the Bluetooth Xbox pad "standard" but assumes the
 // right stick is on RX/RY and the triggers on Z/RZ. On this pad Z/RZ are the
-// right stick, so the stick comes out as LT/RT (a centred stick reads as LT half
+// right stick, so the stick comes out as LT/RT (a centered stick reads as LT half
 // pressed), and the real triggers land on axes 6/7. Firefox only reports a value
-// once it changes: until then a stick reads as centred and a trigger as released.
+// once it changes: until then a stick reads as centered and a trigger as released.
 const IS_FIREFOX = typeof navigator !== "undefined" && /firefox/i.test(navigator.userAgent || "");
 const ffSeen = new Map(); // pad index -> {b6, b7, a6low, a7low}
 function looksFirefoxBtXbox(p) {

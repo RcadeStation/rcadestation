@@ -19,14 +19,14 @@ from . import bios, db, psp, ra, saves, zipstream
 from .auth import require_user
 from .config import USER_DIR
 from .storage import LocalSource, get_source
-from .systems import BY_ID, SYSTEMS
+from .systems import BY_ID, SYSTEMS, base_id
 from .completeness import SKIP as COMPLETENESS_SKIP
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger("rcade.library")
 
 LIST_COLS = ("g.id, g.system_id, g.title, g.sort_title, g.cover, g.snap, g.year, g.genre, g.players, g.region, "
-             "g.developer, g.publisher, g.board, g.series, g.famous")
+             "g.developer, g.publisher, g.board, g.series, g.famous, g.aka")
 
 
 DEFAULT_STUN = ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]
@@ -118,27 +118,30 @@ def systems(user=Depends(require_user)):
         if s and (counts.get(sid) or show_all()):
             out.append({"id": s.id, "name": s.name, "short": s.short, "maker": s.maker, "year": s.year,
                         "games": counts.get(sid, 0) if sid in en else 0,
-                        "release_list": sid not in COMPLETENESS_SKIP,   # has an official list: "% complete" and See missing "threads": s.threads, "experimental": s.experimental, "disc": s.disc,
+                        "variant_of": s.variant_of,              # Japan's own version of this system (Super Famicom: "snes")
+                        "release_list": sid not in COMPLETENESS_SKIP,   # has an official list: "% complete" and See missing
+                        "threads": s.threads, "simd": s.simd, "experimental": s.experimental, "disc": s.disc,
                         # tested, patched core installed: rollback multiplayer + hardcore-safe settings
                         "certified": certified(s.core, s.id),
                         "link": link_family(s.id),              # which link cable its games plug into ("gb", "gba"), if any
                         "bios_missing": bios.missing_required(s.id),
                         "cover_ar": ars.get(sid, 0.75)})
-    # systems being worked on: listed greyed out with the reason, never playable
+    # systems being worked on: listed grayed out with the reason, never playable
     for s in SYSTEMS:
         if s.shelved:
             out.append({"id": s.id, "name": s.name, "short": s.short, "maker": s.maker, "year": s.year,
-                        "games": counts.get(s.id, 0), "shelved": True, "note": s.note, "threads": s.threads,
+                        "games": counts.get(s.id, 0), "shelved": True, "note": s.note, "threads": s.threads, "simd": s.simd,
                         "experimental": False, "disc": s.disc, "certified": False, "bios_missing": [],
-                        "cover_ar": ars.get(s.id, 0.75)})
-    out.sort(key=lambda s: (s["maker"].lower(), s["year"], s["name"]))
+                        "variant_of": s.variant_of, "cover_ar": ars.get(s.id, 0.75)})
+    # by maker and age; Japan's own machine right after its western one (Super Famicom under Super Nintendo)
+    out.sort(key=lambda s: (s["maker"].lower(), BY_ID[base_id(s["id"])].year, BY_ID[base_id(s["id"])].name, s["id"] != base_id(s["id"])))
     return out
 
 
 @router.get("/systems/{sid}/completeness")
 def system_completeness(sid: str, missing: bool = False, user=Depends(require_user)):
     """How much of the system's official home-region library is here, and
-    (with missing=true) which titles aren't."""
+    (with missing=true) which titles aren't. (Japan's own machines: Japan's own releases.)"""
     c = completeness(sid, with_missing=missing)
     if c is None:
         raise HTTPException(404, "No release list for this system.")
@@ -147,7 +150,7 @@ def system_completeness(sid: str, missing: bool = False, user=Depends(require_us
 
 @router.get("/games")
 def games(user=Depends(require_user), system: str | None = None, q: str | None = None,
-          favorites: bool = False, limit: int = 5000, offset: int = 0):
+          favorites: bool = False, region: str | None = None, limit: int = 5000, offset: int = 0):
     en = _enabled()
     if not en:
         return []
@@ -158,10 +161,13 @@ def games(user=Depends(require_user), system: str | None = None, q: str | None =
         args.append(system)
     if _hide_dups() and not favorites:
         where.append("g.dup_of IS NULL")
+    if region:                                   # "Japan": the Japanese games page
+        where.append("g.region LIKE ?")
+        args.append(f"%{region}%")
     if q:
-        for word in q.split()[:6]:
-            where.append("g.title LIKE ?")
-            args.append(f"%{word}%")
+        for word in q.split()[:6]:     # (in its title or a name it had elsewhere: Wonder Boy finds Dragon's Curse)
+            where.append("(g.title LIKE ? OR g.aka LIKE ?)")
+            args += [f"%{word}%", f"%{word}%"]
     join = "LEFT JOIN favorites f ON f.game_id=g.id AND f.user_id=?"
     if favorites:
         join = "JOIN favorites f ON f.game_id=g.id AND f.user_id=?"
@@ -203,7 +209,7 @@ def home(user=Depends(require_user), shuffle: int = 0):
 
     # featured: an unplayed game with art and a description, preferably in a
     # genre this person plays most (relax if none), with a line on why it's here
-    # games marked "played before" / "childhood favourite" count as an hour / three hours of play
+    # games marked "played before" / "childhood favorite" count as an hour / three hours of play
     top = [r["genre"] for r in db.q(
         "SELECT genre, SUM(s) s FROM ("
         " SELECT g.genre, p.seconds s FROM play_stats p JOIN games g ON g.id=p.game_id WHERE p.user_id=?"
@@ -256,6 +262,14 @@ def home(user=Depends(require_user), shuffle: int = 0):
     if len(rows) > 3:                     # rotate which three appear
         k = today % len(rows)
         rows = [rows[(k + i) % len(rows)] for i in range(3)]
+    # Japanese games, playable in English with live translation: always on the shelf while a
+    # translator is set up (not one of the rotating three)
+    from . import translate
+    if translate.config()["provider"] != "off":
+        games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE {base} AND g.region LIKE '%Japan%' AND g.cover IS NOT NULL {order} LIMIT 24", en)
+        if len(games_) >= 4:
+            rows.append({"id": "japan", "title": "Japanese games in English", "subtitle": "Live translation (beta)",
+                         "games": games_, "link": "/japanese"})
 
     # stats
     total = db.q1("SELECT COALESCE(SUM(seconds),0) s, COUNT(*) n FROM play_stats WHERE user_id=?", (uid,))
@@ -390,8 +404,9 @@ def game(gid: int, user=Depends(require_user)):
     return {
         **{k: g[k] for k in ("id", "system_id", "title", "file_name", "size", "region", "matched_name", "cover",
                              "snap", "title_img", "genre", "year", "developer", "publisher", "players", "description")},
+        "aka": [n for n in (g["aka"] or "").split("\n") if n],     # the names it had elsewhere (Wikidata)
         "discs": len(extra.get("multi") or []) or None,
-        "system": {"id": s.id, "name": s.name, "short": s.short, "core": s.core, "threads": s.threads},
+        "system": {"id": s.id, "name": s.name, "short": s.short, "core": s.core, "threads": s.threads, "simd": s.simd},
         "fav": bool(fav),
         "stats": stats or {"seconds": 0, "launches": 0, "last_played": None},
         "states": _states(user["id"], gid),
@@ -676,10 +691,13 @@ def play(gid: int, installed: bool = False, lobby: str | None = None, user=Depen
     has_bios = bool(bios.files_for(s.id))
     name = _rom_name(g)
     return {
-        "game": {"id": g["id"], "title": g["title"], "system_id": s.id, "cover": g["cover"], "snap": g["snap"], "genre": g["genre"]},
-        "system": {"id": s.id, "name": s.name, "short": s.short},
+        "game": {"id": g["id"], "title": g["title"], "system_id": s.id, "cover": g["cover"], "snap": g["snap"], "genre": g["genre"],
+                 "region": g["region"],
+                 "fav": bool(db.q1("SELECT 1 FROM favorites WHERE user_id=? AND game_id=?", (user["id"], gid)))},
+        "system": {"id": s.id, "name": s.name, "short": s.short, "disc": s.disc},
         "core": s.core,
         "threads": s.threads,
+        "simd": s.simd,
         "rollback": rollback_game(g["id"]),
         "ejs_path": _ejs_path(user, s.core, installed),
         "rom_url": f"/api/games/{gid}/rom/{urllib.parse.quote(name)}",
@@ -953,7 +971,7 @@ def _ra_hash(g: dict) -> str | None:
     """The game's RetroAchievements hash (cartridge systems), computed once and kept."""
     if g.get("ra_hash"):
         return g["ra_hash"]
-    if g["system_id"] not in ra.CART_HASH:
+    if not ra.cart_hash(g["system_id"]):
         return None
     folder, src = _folder_src(g)
     try:
@@ -980,7 +998,7 @@ def achievements(gid: int, user=Depends(require_user)):
     c = ra.creds(user["id"])
     if not c:
         return {"status": "not_linked"}
-    console = ra.CONSOLE.get(g["system_id"])
+    console = ra.console_id(g["system_id"])
     if console is None:
         return {"status": "no_console"}
     h = _ra_hash(g)

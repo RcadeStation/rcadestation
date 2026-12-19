@@ -2,6 +2,16 @@ import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import legacy from "@vitejs/plugin-legacy";
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+
+// Sound Test's player files load from /soundtest/v/<hash>/…: a new build means new URLs, so a
+// browser can never pair an old cached st-core.js with a new st.wasm (backend: soundtest_file).
+function soundTestVersion() {
+  const dir = resolve(__dirname, "public/soundtest"), h = createHash("sha256");
+  for (const f of readdirSync(dir).filter((f) => /\.(js|wasm)$/.test(f)).sort()) h.update(f).update(readFileSync(resolve(dir, f)));
+  return h.digest("hex").slice(0, 12);
+}
 import { compatCss } from "./legacy/compat-css.js";
 
 // Chrome/Samsung Internet engines older than 88 drop any rule with :where() (which
@@ -30,6 +40,7 @@ function whereCompat() {
 const backend = process.env.RCADE_BACKEND || "http://localhost:8080";
 
 export default defineConfig({
+  define: { __ST_VER__: JSON.stringify(soundTestVersion()) },
   plugins: [
     svelte(),
     whereCompat(),

@@ -3,7 +3,7 @@ import { hatBase } from "./padfix.js";
 // Controller navigation for the whole interface.
 //
 // D-pad / left stick move focus spatially between focusable elements,
-// A activates, B goes back, LB/RB switch systems, Y toggles favourite,
+// A activates, B goes back, LB/RB switch systems, Y toggles favorite,
 // X opens search. Fires window events so views can react:
 //   rcade:back, rcade:tab {detail: -1|1}, rcade:y, rcade:x, rcade:start
 //
@@ -29,7 +29,7 @@ export function startGamepadNav({ isSuspended, onConnectedCount, onPadStyle } = 
   if (isSuspended) suspended = isSuspended;
   if (onPadStyle) onStyle = onPadStyle;
   if (onConnectedCount) onCount = onConnectedCount;
-  window.addEventListener("gamepadconnected", countPads);
+  window.addEventListener("gamepadconnected", () => { countPads(); wake(); });
   window.addEventListener("gamepaddisconnected", countPads);
   window.addEventListener("mousemove", () => document.body.classList.remove("pad-mode"), { passive: true });
   window.addEventListener("keydown", (e) => {
@@ -38,7 +38,14 @@ export function startGamepadNav({ isSuspended, onConnectedCount, onPadStyle } = 
   // remember the last page control used (not ones in dialogs), see keepPlace()
   document.addEventListener("focusin", (e) => { if (!e.target.closest?.("[data-nav-scope], iframe")) lastEl = e.target; });
   countPads();
-  loop();
+  wake();
+}
+
+// The loop runs only while a controller is connected: a page polling every
+// frame for nothing makes the browser draw every frame too, which on a phone
+// or tablet costs battery and the game's CPU time.
+function wake() {
+  if (!raf) loop();
 }
 
 // ------------------------------------------------------------ keeping your place
@@ -109,9 +116,13 @@ function pads() {
 }
 
 function loop() {
-  raf = requestAnimationFrame(loop);
   const list = pads();
-  if (!list.length) return;
+  if (!list.length) {
+    raf = 0;
+    for (const k in held) delete held[k];
+    return;
+  }
+  raf = requestAnimationFrame(loop);
   // icons follow whichever controller was used last
   for (const p of list) if (p.buttons.some((b) => b.pressed)) { setStyle(styleOf(p)); break; }
   if (paused || suspended() || !document.hasFocus()) {
@@ -347,8 +358,10 @@ function move(dir, repeat = false) {
   const cur = document.activeElement;
   if (!cur || cur === document.body || !root.contains(cur)) return resume(root);
 
-  // Inputs/selects: left/right edit in place
-  if (cur.tagName === "SELECT" && (dir === "left" || dir === "right")) return cycleSelect(cur, dir === "left" ? -1 : 1);
+  // Selects: left/right move on like anywhere else (A opens the list). Only in the in-game
+  // menu ([data-nav-cycle], one column of settings) do they change the value in place.
+  if (cur.tagName === "SELECT" && (dir === "left" || dir === "right") && cur.closest("[data-nav-cycle]")) return cycleSelect(cur, dir === "left" ? -1 : 1);
+  // sliders: left/right change the value
   if (cur.type === "range" && (dir === "left" || dir === "right")) {
     const step = Number(cur.step) || 1;
     cur.value = Number(cur.value) + (dir === "left" ? -step : step);

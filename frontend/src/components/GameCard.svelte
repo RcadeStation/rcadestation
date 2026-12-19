@@ -1,6 +1,7 @@
 <script>
   import { app } from "../lib/state.svelte.js";
   import { media } from "../lib/api.js";
+  import { artId } from "../lib/japanese.js";
   let { game, showSystem = false, wide = false } = $props();
   let loaded = $state(false);
   let failed = $state(false);
@@ -38,7 +39,7 @@
       {#if showSystem}
         <div class="s sys">
           {#if game.system_id === "arcade"}<span class="sysico" style:--icon="url(/sys-icons/arcade.png)"></span>
-          {:else}<img class="sysimg" src={`/systems/thumb/${game.system_id}.webp`} alt="" loading="lazy" />{/if}
+          {:else}<img class="sysimg" src={`/systems/thumb/${artId(game.system_id)}.webp`} alt="" loading="lazy" />{/if}
           <span>{sysName(game.system_id)}{game.year ? ` · ${game.year}` : ""}</span>
         </div>
       {/if}

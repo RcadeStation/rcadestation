@@ -21,15 +21,16 @@ from PIL import Image
 
 from . import db
 from .config import CACHE_DIR, MEDIA_DIR
-from .names import display_title, norm, pick_best, sort_key, strip_tags, thumb_filename
-from .systems import BY_ID
+from .names import display_title, norm, pick_best, sort_key, strip_tags, thumb_filename, with_region
+from .systems import BY_ID, by_system
 
 log = logging.getLogger("rcade.scrape")
 
 RAW_DB = "https://raw.githubusercontent.com/libretro/libretro-database/master/"
 RAW_THUMB = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{kind}/{name}.png"
 MIRROR_THUMB = "https://thumbnails.libretro.com/{system}/{kind}/{name}.png"
-# systems whose artwork sets overlap (try the sibling when our own set has nothing)
+# systems whose artwork sets overlap (try the sibling when our own set has nothing); Japan's own
+# machines share their western system's set, and so its siblings (by_system)
 SIBLINGS = {"gb": ["gbc"], "gbc": ["gb"], "fds": ["nes"], "nes": ["fds"], "sms": ["sg1000"], "sg1000": ["sms"],
             "ngp": ["ngpc"], "ngpc": ["ngp"], "ws": ["wsc"], "wsc": ["ws"], "pce": ["tg16", "sgx"], "tg16": ["pce", "sgx"], "sgx": ["pce", "tg16"], "pcecd": ["tgcd"], "tgcd": ["pcecd"]}
 TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master?recursive=1"
@@ -45,7 +46,7 @@ def http() -> httpx.Client:
     """Plain client for downloads (never sends credentials)."""
     global _http
     if _http is None:
-        _http = httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": "RcadeStation (self-hosted)"},
+        _http = httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": "RcadeStation (self-hosted; https://github.com/RcadeStation/rcadestation)"},
                              limits=httpx.Limits(max_connections=32, max_keepalive_connections=32))
     return _http
 
@@ -191,6 +192,49 @@ def arcade_index() -> dict[str, dict]:
     return _cached("fbneo-arcade", fetch) or {}
 
 
+_REGION = re.compile(r"\((USA|Japan|Europe|World|Korea|Germany|France|Spain|Italy|Brazil|Asia|Australia)\b[^)]*\)")
+
+
+def _loose(name: str) -> tuple[str, str]:
+    """A database name's title and region, its other tags dropped: "Final Fantasy VII (USA)
+    (Disc 1 of 3)" and "Final Fantasy VII (USA) (Disc 1)" meet; so do Rev 1 and the original."""
+    m = _REGION.search(name or "")
+    return norm(re.sub(r"\s*[\(\[].*$", "", name or "")), m.group(1) if m else ""
+
+
+class MetaIndex:
+    """A system's metadata, found by the exact database name or, when that fails (the PlayStation
+    database names discs "Disc 1 of 3", the art lists "Disc 1"), by title and region, then by
+    title alone. Each loose key keeps the first record that has a genre."""
+    def __init__(self, meta: dict[str, dict]):
+        self.meta = meta
+        self.loose: dict[tuple[str, str], dict] = {}
+        for name, info in meta.items():
+            t, r = _loose(name)
+            if not t:
+                continue
+            for k in ((t, r), (t, "")):
+                if k not in self.loose or (info.get("genre") and not self.loose[k].get("genre")):
+                    self.loose[k] = info
+
+    def get(self, *names: str | None) -> dict | None:
+        """The exact record, its missing fields (often the genre: the genre list spells names
+        its own way) filled from the loose matches."""
+        out: dict = {}
+        for n in names:
+            if n and n in self.meta:
+                out = dict(self.meta[n])
+                break
+        for n in names:
+            if not n:
+                continue
+            t, r = _loose(n)
+            for info in (self.loose.get((t, r)), self.loose.get((t, ""))):
+                for k, v in (info or {}).items():
+                    out.setdefault(k, v)
+        return out or None
+
+
 class Matcher:
     def __init__(self, names: set[str]):
         self.exact = {n.lower(): n for n in names}
@@ -320,7 +364,7 @@ def _find_art(name: str | None, stem: str, kind: str, thumb_sets: dict, repo_nam
         hit = m.match(probe) if probe else None
         if hit:
             return repo_name, hit
-    for sib in SIBLINGS.get(system_id, []):
+    for sib in by_system(SIBLINGS, system_id, []):
         sname = BY_ID[sib].thumbs
         sset = thumb_index(sname).get(kind, [])
         sm = _kind_matcher(sname, kind, sset)
@@ -338,7 +382,7 @@ def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool
     if game_ids:
         where += f" AND id IN ({','.join('?' * len(game_ids))})"
         args += game_ids
-    games = db.q(f"SELECT id, file_name, rel_path, title FROM games WHERE {where}", tuple(args))
+    games = db.q(f"SELECT id, file_name, rel_path, title, region FROM games WHERE {where}", tuple(args))
     if not games:
         return 0
 
@@ -351,11 +395,12 @@ def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool
     for lst in thumbs.values():
         names.update(lst)
     matcher = Matcher(names)
+    index = MetaIndex(meta)
     thumb_sets = {k: set(v) for k, v in thumbs.items()}
     out_dir = MEDIA_DIR / system_id
 
     def work(g):
-        stem = g["file_name"].rsplit(".", 1)[0]
+        stem = with_region(g["file_name"].rsplit(".", 1)[0], g["region"])     # (Japan) from its header too
         upd = {"scraped_at": int(time.time())}
         romset = stem
         if system_id == "arcade":
@@ -369,7 +414,7 @@ def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool
         name = matcher.match(stem)
         if name:
             upd["matched_name"] = name
-            for k, v in meta.get(name, {}).items():
+            for k, v in (index.get(name, stem) or {}).items():
                 upd[k] = v
         if system_id == "arcade":   # genre, players, hardware and series from FBNeo itself
             from .arcade_meta import fields
@@ -426,18 +471,13 @@ def refresh_metadata(progress=None) -> int:
         for lst in thumbs.values():
             names.update(lst)
         matcher = Matcher(names)
-        rows = db.q("SELECT id, file_name, matched_name FROM games WHERE system_id=?", (sid,))
+        index = MetaIndex(meta)
+        rows = db.q("SELECT id, file_name, matched_name, region FROM games WHERE system_id=?", (sid,))
         updates = []
         for i, g in enumerate(rows):
-            stem = g["file_name"].rsplit(".", 1)[0]
-            info = None
-            for probe in (stem, g["matched_name"]):
-                if probe and probe in meta:
-                    info = meta[probe]
-                    break
-            if info is None:
-                name = matcher.match(stem)
-                info = meta.get(name) if name else None
+            stem = with_region(g["file_name"].rsplit(".", 1)[0], g["region"])
+            name = None if stem in meta or g["matched_name"] in meta else matcher.match(stem)
+            info = index.get(stem, g["matched_name"], name)
             if info:
                 updates.append((info.get("genre"), info.get("year"), info.get("developer"), info.get("publisher"),
                                 info.get("players"), info.get("description"), g["id"]))
@@ -448,7 +488,44 @@ def refresh_metadata(progress=None) -> int:
                           " publisher=COALESCE(?,publisher), players=COALESCE(?,players), description=COALESCE(?,description)"
                           " WHERE id=?", updates)
         changed += len(updates)
+    return changed + genre_passes()
+
+
+def genre_passes() -> int:
+    """Genres beyond each game's own database record: the same game's on another system, then
+    Wikidata's (CC0), for games with none and for those with only the catch-all "Action". After
+    a metadata refresh and after every scrape, so games added later get them too."""
+    changed = genres_from_other_systems()
+    try:
+        from .wikidata import fill_genres, fill_other_names, refine_catchall
+        changed += fill_genres()
+        changed += refine_catchall()
+        fill_other_names()        # (and the names the games had elsewhere, for search)
+    except Exception:
+        log.exception("genres from Wikidata")
     return changed
+
+
+def genres_from_other_systems() -> int:
+    """A game the databases give no genre on one system takes it from the same game on another
+    (Ys III on the PC Engine CD from its Super Nintendo version): matched by title."""
+    known: dict[str, str] = {}
+    for r in db.q("SELECT title, matched_name, genre FROM games WHERE genre IS NOT NULL AND genre<>'' ORDER BY system_id"):
+        for t in (r["title"], r["matched_name"]):
+            k = _loose(t or "")[0]
+            if k and len(k) >= 4:
+                known.setdefault(k, r["genre"])
+    updates = []
+    for r in db.q("SELECT id, title, matched_name FROM games WHERE genre IS NULL OR genre=''"):
+        for t in (r["title"], r["matched_name"]):
+            g = known.get(_loose(t or "")[0])
+            if g:
+                updates.append((g, r["id"]))
+                break
+    if updates:
+        with db.tx() as c:
+            c.executemany("UPDATE games SET genre=? WHERE id=? AND (genre IS NULL OR genre='')", updates)
+    return len(updates)
 
 
 def scrape_missing_art(progress=None) -> int:
@@ -473,3 +550,4 @@ def scrape_missing(progress=None, force: bool = False):
                 scrape_system(s, force=force, progress=progress)
             except Exception:
                 log.exception("scrape failed for %s", s)
+    genre_passes()      # (newly added games: the genres a metadata refresh would give them)

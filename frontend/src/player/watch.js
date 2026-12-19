@@ -6,7 +6,7 @@
 // The spectator only ever plays confirmed frames, so there is nothing to
 // predict or roll back: it runs a few frames behind the players.
 
-import { signalling } from "./netplay.js";
+import { signaling } from "./netplay.js";
 
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
 const KEYS = 24;
@@ -126,7 +126,7 @@ export function watchSession(o) {
   }
 
   // ---- connection to the player
-  const sig = signalling(null, async (from, data) => {
+  const sig = signaling(null, async (from, data) => {
     if (from !== sourceId) return;
     if (data.offer) {
       pc?.close();

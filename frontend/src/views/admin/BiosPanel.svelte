@@ -38,13 +38,13 @@
     for (const f of e.currentTarget.files) fd.append("files", f);
     const r = await api.post("/api/admin/bios/upload", fd);
     status = r.status;
-    toast(`Saved ${r.saved.length}${r.rejected.length ? `, skipped ${r.rejected.length} unrecognised` : ""}`);
+    toast(`Saved ${r.saved.length}${r.rejected.length ? `, skipped ${r.rejected.length} unrecognized` : ""}`);
     e.currentTarget.value = "";
   }
 </script>
 
 <div class="stack">
-  <p class="muted">Some systems need BIOS files dumped from your own hardware. Point at the folder where you keep them and RcadeStation copies the ones it recognises.</p>
+  <p class="muted">Some systems need BIOS files dumped from your own hardware. Point at the folder where you keep them and RcadeStation copies the ones it recognizes.</p>
 
   {#if sources.length}
     <div class="card inner stack">

@@ -58,6 +58,11 @@ static uint8_t *rcade_snap_buf = NULL;
 static size_t   rcade_snap_size = 0;
 static unsigned rcade_snap_frame[RCADE_SNAPS];
 static bool     rcade_snap_ok[RCADE_SNAPS];
+/* Save RAM beside each snapshot: most cores keep it out of their states, so
+ * a rollback undid the frames that wrote a save but not the writes, and the
+ * re-run read back data the other machines never had. */
+static uint8_t *rcade_sram_buf = NULL;
+static size_t   rcade_sram_size = 0;
 static bool     rcade_in_batch = false;  /* C is mid-batch (only if something slept) */
 void simulate_input(int user, int key, int down);
 extern unsigned rcade_core_runs;   /* counted in core_run() (runloop.c) */
@@ -155,6 +160,19 @@ static void rcade_snapshot(unsigned frame) {
             rcade_snap_buf + slot * rcade_snap_size, rcade_snap_size);
     rcade_netplay_context = false;
     rcade_snap_frame[slot] = frame;
+    {
+        void *sp = runloop_st->current_core.retro_get_memory_data
+            ? runloop_st->current_core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
+        size_t sn = sp && runloop_st->current_core.retro_get_memory_size
+            ? runloop_st->current_core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) : 0;
+        if (sn != rcade_sram_size) {
+            free(rcade_sram_buf);
+            rcade_sram_buf = sn ? (uint8_t*)malloc(sn * RCADE_SNAPS) : NULL;
+            rcade_sram_size = rcade_sram_buf ? sn : 0;
+        }
+        if (rcade_sram_size)
+            memcpy(rcade_sram_buf + slot * rcade_sram_size, sp, rcade_sram_size);
+    }
 }
 
 /* Run every granted frame now (more than one only after a rollback). */
@@ -238,6 +256,13 @@ int rcade_rollback(unsigned f) {
     if (rcade_reload)   /* loaded twice, as in rcade_snapshot() */
         runloop_st->current_core.retro_unserialize(rcade_snap_buf + slot * rcade_snap_size, rcade_snap_size);
     rcade_netplay_context = false;
+    if (rcade_sram_size && runloop_st->current_core.retro_get_memory_data
+        && runloop_st->current_core.retro_get_memory_size
+        && runloop_st->current_core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == rcade_sram_size) {
+        void *sp = runloop_st->current_core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+        if (sp)   /* the save RAM as it was then (see rcade_sram_buf) */
+            memcpy(sp, rcade_sram_buf + slot * rcade_sram_size, rcade_sram_size);
+    }
     rcade_next = f;
     rcade_granted = 0;
     return 1;
@@ -354,11 +379,268 @@ void audio_driver_sample(int16_t left, int16_t right)
       return;
 #endif""")
 
-# PC Engine CD audio: the core brings its own libchdr and must not get RetroArch's too.
+# CD audio (PC Engine CD, Sega CD, Saturn, PC-FX): these cores bring their own
+# libchdr and must not get RetroArch's too.
 # Built with HAVE_CHD=1, RetroArch links an older libchdr whose chd_* functions
 # win over the core's at link time; FLAC-compressed audio hunks then fail to
 # decode (chd_read_sector error=27) and CD music plays as noise. EmulatorJS
 # already lists pcsx_rearmed here for the same reason (EmulatorJS issue #1248).
 edit("emulatorjs/build-emulatorjs.sh",
      'noCHD=("mame2003" "mame2003_plus" "pcsx_rearmed")',
-     'noCHD=("mame2003" "mame2003_plus" "pcsx_rearmed" "mednafen_pce")')
+     'noCHD=("mame2003" "mame2003_plus" "pcsx_rearmed" "mednafen_pce" "genesis_plus_gx" "yabause" "mednafen_pcfx" "opera" "virtualjaguar")')
+
+
+# ---------------------------------------------------------------- lean asyncify (RCADE_LEAN_ASYNC=1)
+# The browser build pauses the emulator mid-call ("asyncify") when RetroArch
+# sleeps, chiefly while the audio output is full. To allow a pause anywhere,
+# Emscripten instruments every function that makes a pointer call, which is
+# nearly all of a core's hot code (a CPU interpreter calls one per instruction).
+# That costs a lot of speed for nothing: the only sleep a core can reach is the
+# audio write. So, for cores built with RCADE_LEAN_ASYNC=1 (cores/build.sh):
+#  - the audio a core makes during its frame is held and written out after the
+#    frame returns; the core's own code is never under a sleep;
+#  - a sleep asked for while a core runs is skipped (nothing in a core needs one);
+#  - the link instruments only RetroArch's own path to the audio write
+#    (ASYNCIFY_IGNORE_INDIRECT, with that path listed).
+# Same samples in the same order, at most one frame later.
+edit("Makefile.emulatorjs", """   DEFINES += -DEMSCRIPTEN_ASYNCIFY -DEMSCRIPTEN_FULL_ASYNCIFY
+   LDFLAGS += -s ASYNCIFY=1 -s ASYNCIFY_STACK_SIZE=8192
+""", """   DEFINES += -DEMSCRIPTEN_ASYNCIFY -DEMSCRIPTEN_FULL_ASYNCIFY
+   LDFLAGS += -s ASYNCIFY=1 -s ASYNCIFY_STACK_SIZE=8192
+   ifeq ($(RCADE_LEAN_ASYNC), 1)
+      # RcadeStation: only RetroArch's own way to a sleep is instrumented
+      DEFINES += -DRCADE_LEAN_ASYNC
+      LDFLAGS += -s ASYNCIFY_IGNORE_INDIRECT=1 -s ASYNCIFY_ADD='audio_driver_flush,rcade_audio_after_core,emscripten_mainloop,dynCall_*'
+   endif
+""")
+
+edit("audio/audio_driver.c", """static void audio_driver_flush(audio_driver_state_t *audio_st,
+      float slowmotion_ratio,
+      const int16_t *data, size_t samples,
+      bool is_slowmotion, bool is_fastforward)
+{""", """#ifdef RCADE_LEAN_ASYNC
+/* RcadeStation: a core's audio waits here until its frame returns */
+int rcade_in_core = 0;
+static int rcade_audio_flushing = 0;
+static int16_t *rcade_defer = NULL;
+static size_t rcade_defer_len = 0, rcade_defer_cap = 0;   /* samples */
+
+static void rcade_defer_push(const int16_t *data, size_t samples)
+{
+   if (rcade_defer_len + samples > rcade_defer_cap)
+   {
+      size_t cap = rcade_defer_cap ? rcade_defer_cap : 16384;
+      int16_t *n;
+      while (cap < rcade_defer_len + samples)
+         cap *= 2;
+      if (cap > 4 * 96000)
+         return;   /* nothing is draining it (paused): drop, as a paused flush would */
+      n = (int16_t *)realloc(rcade_defer, cap * sizeof(int16_t));
+      if (!n)
+         return;
+      rcade_defer = n;
+      rcade_defer_cap = cap;
+   }
+   memcpy(rcade_defer + rcade_defer_len, data, samples * sizeof(int16_t));
+   rcade_defer_len += samples;
+}
+#endif
+
+static void audio_driver_flush(audio_driver_state_t *audio_st,
+      float slowmotion_ratio,
+      const int16_t *data, size_t samples,
+      bool is_slowmotion, bool is_fastforward)
+{""")
+
+edit("audio/audio_driver.c", """   src_data.data_out                 = NULL;
+   src_data.output_frames            = 0;
+   /* We'll assign a proper output to the resampler later in this function */
+""", """#ifdef RCADE_LEAN_ASYNC
+   if (!rcade_audio_flushing)
+   {
+      rcade_defer_push(data, samples);
+      return;
+   }
+#endif
+
+   src_data.data_out                 = NULL;
+   src_data.output_frames            = 0;
+   /* We'll assign a proper output to the resampler later in this function */
+""")
+
+edit("audio/audio_driver.c", """size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
+{""", """#ifdef RCADE_LEAN_ASYNC
+/* After the core's frame: write out what it made (this may sleep; only
+ * RetroArch's own functions are on the stack here). */
+void rcade_audio_after_core(void)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+   uint32_t runloop_flags;
+   size_t off = 0;
+   if (!rcade_defer_len)
+      return;
+   runloop_flags = runloop_get_flags();
+   if (!(   (runloop_flags & RUNLOOP_FLAG_PAUSED)
+         || !(audio_st->flags & AUDIO_FLAG_ACTIVE)
+         || !(audio_st->output_samples_buf)))
+   {
+      float ratio = config_get_ptr()->floats.slowmotion_ratio;
+      rcade_audio_flushing = 1;
+      while (off < rcade_defer_len)
+      {
+         size_t n = rcade_defer_len - off;
+         if (n > AUDIO_CHUNK_SIZE_NONBLOCKING)
+            n = AUDIO_CHUNK_SIZE_NONBLOCKING;
+         audio_driver_flush(audio_st, ratio, rcade_defer + off, n,
+               (runloop_flags & RUNLOOP_FLAG_SLOWMOTION) ? true : false,
+               (runloop_flags & RUNLOOP_FLAG_FASTMOTION) ? true : false);
+         off += n;
+      }
+      rcade_audio_flushing = 0;
+   }
+   rcade_defer_len = 0;
+}
+#endif
+
+size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
+{""")
+
+edit("runloop.c", """   current_core->retro_run();
+#ifdef EMULATORJS
+   rcade_core_runs++;""", """#ifdef RCADE_LEAN_ASYNC
+   {
+      extern int rcade_in_core;
+      void rcade_audio_after_core(void);
+      rcade_in_core = 1;
+      current_core->retro_run();
+      rcade_in_core = 0;
+      rcade_audio_after_core();
+   }
+#else
+   current_core->retro_run();
+#endif
+#ifdef EMULATORJS
+   rcade_core_runs++;""")
+
+edit("frontend/drivers/platform_emulatorjs.c", """void retro_sleep(unsigned msec)
+{""", """void retro_sleep(unsigned msec)
+{
+#ifdef RCADE_LEAN_ASYNC
+   /* RcadeStation: a core's code is not instrumented to pause; never sleep under it */
+   extern int rcade_in_core;
+   if (rcade_in_core)
+      return;
+#endif""")
+
+# ---------------------------------------------------------------- translation layer
+# Live translation (frontend/src/player/screentext.js) draws the English into an RGBA
+# layer at the core's own resolution (rcade_overlay(w, h) gives it), laid over the frame
+# here, as it's handed to the video driver: the shaders (a CRT, a Game Boy LCD) then treat
+# it like the rest of the picture. Off (and nothing changes) until rcade_overlay_enable(1).
+# Only the picture shown changes: frame_cache_data (screenshots, the OCR's reading) keeps
+# the core's own frame, and rcade_frame_info lets the page sample it without the English.
+# Cores that render with the GPU hand over no pixels: the page draws above the picture then.
+edit("gfx/video_driver.c", """void video_driver_frame(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{""", """#ifdef EMULATORJS
+/* ---- RcadeStation translation layer (cores/apply_patch.py) ---- */
+static uint32_t *rcade_ov;              /* RGBA as the page writes it: R | G<<8 | B<<16 | A<<24 */
+static unsigned  rcade_ov_w, rcade_ov_h;
+static int       rcade_ov_on;
+static uint8_t  *rcade_ov_out;
+static size_t    rcade_ov_cap;
+static unsigned  rcade_fi[5];
+static unsigned  rcade_ov_y0, rcade_ov_y1; /* the rows with anything in them (none: y0 == y1) */
+void *rcade_overlay(unsigned w, unsigned h)
+{
+   rcade_ov_on = 0;
+   uint32_t *p = (uint32_t*)realloc(rcade_ov, (size_t)w * h * 4);
+   if (!p) return NULL;
+   rcade_ov = p; rcade_ov_w = w; rcade_ov_h = h;
+   memset(rcade_ov, 0, (size_t)w * h * 4);
+   return rcade_ov;
+}
+/* called by the page after each change of the layer: finds the rows with anything in them once,
+ * so each frame touches only those */
+void rcade_overlay_enable(int on)
+{
+   unsigned x, y;
+   rcade_ov_y0 = rcade_ov_y1 = 0;
+   rcade_ov_on = 0;
+   if (!on || !rcade_ov) return;
+   for (y = 0; y < rcade_ov_h; y++)
+   {
+      const uint32_t *o = rcade_ov + (size_t)y * rcade_ov_w;
+      for (x = 0; x < rcade_ov_w; x++) if (o[x] >> 24) break;
+      if (x == rcade_ov_w) continue;
+      if (rcade_ov_y1 == 0) rcade_ov_y0 = y;
+      rcade_ov_y1 = y + 1;
+   }
+   rcade_ov_on = rcade_ov_y1 > rcade_ov_y0;
+}
+/* the core's own last frame: data pointer, width, height, pitch, pixel format (retro_pixel_format) */
+void *rcade_frame_info(void)
+{
+   video_driver_state_t *v = &video_driver_st;
+   rcade_fi[0] = (unsigned)(uintptr_t)v->frame_cache_data;
+   rcade_fi[1] = v->frame_cache_width;
+   rcade_fi[2] = v->frame_cache_height;
+   rcade_fi[3] = (unsigned)v->frame_cache_pitch;
+   rcade_fi[4] = (unsigned)v->pix_fmt;
+   return rcade_fi;
+}
+static const void *rcade_overlay_blend(const void *data, unsigned w, unsigned h,
+      size_t *pitch, bool xrgb)
+{
+   unsigned x, y, bpp = xrgb ? 4 : 2;
+   size_t   op     = (size_t)w * bpp;
+   if (rcade_ov_cap < op * h)
+   {
+      uint8_t *p = (uint8_t*)realloc(rcade_ov_out, op * h);
+      if (!p) return data;
+      rcade_ov_out = p; rcade_ov_cap = op * h;
+   }
+   /* a copy (the core's own buffer is never touched), its pitch width x bytes per pixel */
+   for (y = 0; y < h; y++)
+      memcpy(rcade_ov_out + y * op, (const uint8_t*)data + y * *pitch, op);
+   for (y = rcade_ov_y0; y < rcade_ov_y1; y++)
+   {
+      const uint32_t *o = rcade_ov + (size_t)y * w;
+      uint8_t *row      = rcade_ov_out + y * op;
+      for (x = 0; x < w; x++)
+      {
+         uint32_t c = o[x];
+         if (!(c >> 24)) continue;
+         if (xrgb)
+            ((uint32_t*)row)[x] = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+         else
+            ((uint16_t*)row)[x] = (uint16_t)(((c & 0xf8) << 8) | ((c >> 5) & 0x7e0) | ((c >> 19) & 0x1f));
+      }
+   }
+   *pitch = op;
+   return rcade_ov_out;
+}
+#endif
+
+void video_driver_frame(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{""")
+edit("gfx/video_driver.c", """      data                = video_st->scaler_ptr->scaler_out;
+      pitch               = video_st->scaler_ptr->scaler->out_stride;
+   }
+""", """      data                = video_st->scaler_ptr->scaler_out;
+      pitch               = video_st->scaler_ptr->scaler->out_stride;
+   }
+#ifdef EMULATORJS
+   /* RcadeStation: the translation layer over the picture shown (not over frame_cache_data) */
+   if (     rcade_ov_on && rcade_ov && data
+         && data != RETRO_HW_FRAME_BUFFER_VALID
+         && width == rcade_ov_w && height == rcade_ov_h)
+      data = rcade_overlay_blend(data, width, height, &pitch,
+            video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888);
+#endif
+""")
+edit("Makefile.emulatorjs",
+     "_rcade_snapshot_ptr,_rcade_busy,_rcade_fps,_rcade_set_reload\n",
+     "_rcade_snapshot_ptr,_rcade_busy,_rcade_fps,_rcade_set_reload, \\\n"
+     "                     _rcade_overlay,_rcade_overlay_enable,_rcade_frame_info\n")

@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <link.h>
 #include <unistd.h>
 #include <fstream>
 #include <iterator>
@@ -40,6 +41,7 @@
 #include <string>
 #include <vector>
 typedef std::vector<uint8_t> Bytes;
+static std::string want;
 static int ctx = 0;
 static uint32_t vh, ah; static unsigned W, HH; static std::vector<uint16_t> pic;
 static unsigned pad[2];
@@ -53,6 +55,10 @@ static bool env(unsigned c, void *d) {
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:   /* SYSDIR: BIOS files (FBNeo: neogeo.zip) */
     { static char dir[4096];   /* a full-size buffer: FBNeo copies MAX_PATH bytes from it */
       snprintf(dir, sizeof dir, "%s", getenv("SYSDIR") ? getenv("SYSDIR") : "."); *(const char**)d = dir; return true; }
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {   /* OPTS="key=value;key=value" */
+      auto *v = (retro_variable*)d; static std::string val; const char *o = getenv("OPTS"); if (!o || !v || !v->key) return false;
+      std::string all = std::string(";") + o + ";", k = std::string(";") + v->key + "="; size_t at = all.find(k); if (at == std::string::npos) return false;
+      at += k.size(); val = all.substr(at, all.find(';', at) - at); v->value = val.c_str(); return true; }
     case RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT: if (d) *(int*)d = ctx; return true;
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: ((retro_log_callback*)d)->log = logcb; return true;
   }
@@ -60,6 +66,7 @@ static bool env(unsigned c, void *d) {
 }
 static void video(const void *d, unsigned w, unsigned h, size_t pitch) { if (!d) { vh = 1; return; } W = w; HH = h; pic.resize(w * h * bpp / 2); vh = 2166136261u; for (unsigned y = 0; y < h; y++) { memcpy(&pic[y * w * bpp / 2], (const char*)d + y * pitch, w * bpp); vh = fnv(&pic[y * w * bpp / 2], w * bpp, vh); } }
 static size_t audio(const int16_t *d, size_t n) { ah = fnv(d, n * 4, ah); return n; }
+static void audio1(int16_t l, int16_t r) { int16_t d[2] = { l, r }; ah = fnv(d, 4, ah); }   /* cores that send one sample at a time (cap32) */
 static void poll() {}
 static int16_t input(unsigned port, unsigned, unsigned, unsigned id) {
   /* libretro ids: B 0, Y 1, Select 2, Start 3, Up 4, Down 5, Left 6, Right 7, A 8, X 9, L 10, R 11 */
@@ -70,18 +77,18 @@ struct Core {
   void *h;
 #define F(n) decltype(&retro_##n) n;
 #define ALL F(init) F(run) F(load_game) F(serialize) F(unserialize) F(serialize_size) F(reset) F(get_memory_data) F(get_memory_size) F(get_system_av_info) \
-  F(set_environment) F(set_video_refresh) F(set_audio_sample_batch) F(set_input_poll) F(set_input_state)
+  F(set_environment) F(set_video_refresh) F(set_audio_sample_batch) F(set_audio_sample) F(set_input_poll) F(set_input_state)
   ALL
 #undef F
   Bytes rom; retro_system_av_info av;
   Core(const std::string &so, const std::string &game) {   /* a private copy: dlopen shares one by path */
     static int n = 0; std::string t = "/tmp/mgba-core" + std::to_string(getpid()) + "-" + std::to_string(n++) + ".so"; { std::ifstream i(so, std::ios::binary); std::ofstream o(t, std::ios::binary); o << i.rdbuf(); }
-    h = dlopen(t.c_str(), RTLD_NOW | RTLD_LOCAL); remove(t.c_str()); if (!h) { puts(dlerror()); exit(1); }
+    h = dlopen(t.c_str(), RTLD_NOW | RTLD_LOCAL); want = t; if (!getenv("KEEPSO")) remove(t.c_str()); if (!h) { puts(dlerror()); exit(1); }
 #define F(n) n = (decltype(&retro_##n))dlsym(h, "retro_" #n);
     ALL
 #undef F
     srand(1);   /* (Genesis Plus GX: a fresh process each time, as in a browser) */
-    set_environment(env); set_video_refresh(video); set_audio_sample_batch(audio); set_input_poll(poll); set_input_state(input); init();
+    set_environment(env); set_video_refresh(video); set_audio_sample_batch(audio); if (set_audio_sample) set_audio_sample(audio1); set_input_poll(poll); set_input_state(input); init();
     std::ifstream f(game, std::ios::binary); rom.assign(std::istreambuf_iterator<char>(f), {});
     retro_game_info gi = { game.c_str(), rom.data(), rom.size(), nullptr };
     if (!load_game(&gi)) { puts("load failed"); exit(1); } get_system_av_info(&av);
@@ -94,6 +101,15 @@ static void ppm(const std::string &name) {
   FILE *f = fopen(name.c_str(), "wb"); fprintf(f, "P6\n%u %u\n255\n", W, HH);
   for (uint16_t p : pic) { uint8_t q[3] = { (uint8_t)(p >> 11 << 3), (uint8_t)((p >> 5 & 63) << 2), (uint8_t)((p & 31) << 3) }; fwrite(q, 1, 3, f); } fclose(f);
 }
+
+struct Seg { uintptr_t a; size_t n; };
+static std::vector<Seg> segs; static uintptr_t sobase;
+static int phdr_cb(struct dl_phdr_info *i, size_t, void *) {
+  if (!i->dlpi_name || want != i->dlpi_name) return 0; sobase = i->dlpi_addr;
+  for (int k = 0; k < i->dlpi_phnum; k++) { const ElfW(Phdr) &p = i->dlpi_phdr[k]; if (p.p_type == PT_LOAD && (p.p_flags & PF_W)) segs.push_back({ i->dlpi_addr + p.p_vaddr, p.p_memsz }); }
+  return 0;
+}
+static Bytes grab() { Bytes b; for (auto &s : segs) b.insert(b.end(), (uint8_t*)s.a, (uint8_t*)s.a + s.n); return b; }
 static const unsigned B[] = { 0, 1, 2, 16, 32, 128, 0, 64, 8 };
 int main(int c, char **v) {
   std::mt19937 g(7); std::string mode = v[1];
@@ -109,6 +125,35 @@ int main(int c, char **v) {
         if (i % 500 == 250) keep = a.save(); if (i % 500 == 499) { a.load(keep); b.load(keep); }   /* an old core's state in the new one */
         if (!ok && !bad++) printf("first difference at frame %d (picture %d, sound %d, state %d)\n", i, x != vh, y != ah, p != q); } }
     printf("solo: %d of %d frames differ (%d state bytes)\n", bad, N, bytes); return bad != 0;
+  }
+  if (mode == "guest") {   /* guest <core> <game> <boot frames> <frames> [guest boot frames]: a guest loads the host's state, then both run the same buttons */
+    ctx = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY; { std::ofstream f("/rcade_netplay"); f << "1\n"; }
+    int S = atoi(v[4]), N = atoi(v[5]), GB = c > 6 ? atoi(v[6]) : S; Core a(v[2], v[3]); if (getenv("GAP")) sleep(atoi(getenv("GAP"))); Core b(v[2], v[3]);
+    for (int i = 0; i < S; i++) { pad[0] = 0; a.run(); } for (int i = 0; i < GB; i++) { pad[0] = 0; b.run(); }
+    Bytes s = a.save(); a.load(s); a.load(s); b.load(s); b.load(s); int bad = 0, first = -1, badv = 0; std::vector<char> mask; int rbs = 0;
+    for (int i = 0; i < N; i++) { pad[0] = i % 300 < 20 ? 8 : B[(i / 7) % 9];
+      Bytes x = a.save(), y = b.save(); if (getenv("RELOAD")) { a.load(x); a.load(x); b.load(y); b.load(y); }
+      if (getenv("MASK") && i == 0) { mask.assign(x.size(), 0); for (size_t q = 0; q < x.size() && q < y.size(); q++) if (x[q] != y[q]) mask[q] = 1; }   /* pointers differ per copy of the .so */
+      if (!mask.empty()) for (size_t q = 0; q < x.size() && q < y.size(); q++) if (mask[q]) y[q] = x[q];
+      if (x != y) { if (first < 0) { first = i; if (getenv("DUMP")) for (size_t q = 0; q < x.size() && q < y.size(); q++) if (x[q] != y[q]) printf("  +0x%zx: %02x -> %02x\n", q, x[q], y[q]); } bad++; }
+      if (getenv("RB") && (getenv("RBAT") ? (i >= atoi(getenv("RBAT")) && i < (getenv("RBTO") ? atoi(getenv("RBTO")) : atoi(getenv("RBAT")) + 1)) && i % 3 == 0 : i % 3 == 0)) { Bytes z = b.save(); int k = 1 + (i * 7) % 8; Bytes m0; if (getenv("MEMD")) { b.load(z); b.load(z); if (segs.empty()) dl_iterate_phdr(phdr_cb, nullptr); m0 = grab(); } for (int j = 0; j < k; j++) { uint16_t keep = pad[0]; pad[0] = B[(i + j) % 9]; b.run(); pad[0] = keep; } b.load(z); b.load(z); rbs++;
+        if (!m0.empty()) { Bytes m1 = grab(); size_t off = 0; for (auto &sg : segs) { for (size_t q = 0; q < sg.n; q++) if (m0[off + q] != m1[off + q]) printf("%zx 1\n", sg.a - sobase + q); off += sg.n; } } }
+      a.run(); uint32_t va = vh; b.run(); badv += va != vh; }
+    printf("guest (%d rollbacks): ", rbs); printf("states differ %d of %d (first %d), pictures %d\n", bad, N, first, badv); return bad != 0;
+  }
+  if (mode == "memdiff") {   /* memdiff <core> <game> <frames> <garbage frames> <rounds>: globals a load does not put back */
+    ctx = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY; { std::ofstream f("/rcade_netplay"); f << "1\n"; }
+    Core k(v[2], v[3]); dl_iterate_phdr(phdr_cb, nullptr); int N = atoi(v[4]), G = atoi(v[5]), R = c > 6 ? atoi(v[6]) : 20;
+    std::map<size_t, int> hits;
+    for (int i = 0; i < N; i++) { pad[0] = i % 300 < 20 ? 8 : B[g() % 8]; k.run(); }
+    for (int r = 0; r < R; r++) {
+      for (int i = 0; i < (getenv("STEP") ? atoi(getenv("STEP")) : 37); i++) { pad[0] = B[g() % 8]; k.run(); }
+      Bytes s = k.save(); k.load(s); k.load(s); Bytes m0 = grab();
+      for (int i = 0; i < G; i++) { pad[0] = B[g() % 9]; k.run(); }
+      k.load(s); k.load(s); Bytes m1 = grab();
+      size_t off = 0; for (auto &sg : segs) { for (size_t q = 0; q < sg.n; q++) if (m0[off + q] != m1[off + q]) hits[sg.a - sobase + q]++; off += sg.n; }
+    }
+    for (auto &h : hits) printf("%zx %d\n", h.first, h.second); return 0;
   }
   { std::ofstream f("/rcade_netplay"); f << "1\n"; }   /* a sync game, as the page sets it up */
   if (mode == "play") {   /* play <core> <game1> <game2> <state in|-> <script> <frames> <shot prefix> <state out>: a few screens at a time */
@@ -149,12 +194,13 @@ int main(int c, char **v) {
       if (q < s1) return "machine 1 @" + std::to_string(q / 0x400) + "K"; if (q < o1) return "machine 2 @" + std::to_string((q - s1) / 0x400) + "K";
       if (q < o2) return "save 1"; if (q < o2 + (o2 - o1)) return "save 2"; return "cable";
     };
-    auto snap = [&] { Bytes s = k.save(); k.load(s); k.load(s); return k.save(); };   /* compared in loaded form, like the fingerprints */
+    int snapn = 0;   /* NORELOAD: as the page does by default, a load only every 60th snapshot */
+    auto snap = [&] { Bytes s = k.save(); if (getenv("NORELOAD") && snapn++ % 60 != 1) return s; k.load(s); k.load(s); return k.save(); };   /* compared in loaded form, like the fingerprints */
     int rb = 0, bad = 0, badv = 0, first = -1; auto t0 = std::chrono::steady_clock::now();
     if (!pass) printf("state %zu KB (machines %zu + %zu), save memory %zu + %zu bytes, picture up to %ux%u\n", k.serialize_size() / 1024, s1, s2, k.get_memory_size(0), k.get_memory_size(0x100), k.av.geometry.max_width, k.av.geometry.max_height);
     for (int i = 0; i < N; i++) {
       Bytes s = snap();
-      bool rewound = pass && g() % 3 == 0 && !getenv("NORW");   /* NORW: a second straight run (is a fresh core alike?) */
+      bool rewound = pass && g() % 3 == 0 && !getenv("NORW") && i >= (getenv("RWFROM") ? atoi(getenv("RWFROM")) : 0);   /* NORW: a second straight run (is a fresh core alike?) */
       if (rewound) { int d = 1 + g() % 8; for (int j = 0; j < d; j++) { snap(); pad[0] = B[g() % 9]; pad[1] = B[g() % 9]; if (getenv("RWQUIET")) pad[0] = pad[1] = 0; k.run(); }   /* RWQUIET: no buttons in thrown-away frames */ k.load(s); k.load(s); rb++; s = snap(); }
       if (!pass) ref[i] = s; else if (s != ref[i]) { if (first < 0 || (getenv("DUMPALL") && i < first + atoi(getenv("DUMPALL")))) { if (first < 0) first = i; if (getenv("DUMP")) for (size_t q = 0; q < s.size(); q++) if (s[q] != ref[i][q]) printf("  frame %d: %s +0x%zx: %02x -> %02x\n", i, where(q).c_str(), q < s1 ? q : q < o1 ? q - s1 : q < o2 + (o2 - o1) ? q : q - o2 - (o2 - o1), ref[i][q], s[q]); } bad++; for (size_t q = 0; q < s.size(); q++) if (s[q] != ref[i][q]) fields[where(q)]++; }
       pad[0] = in[i].first; pad[1] = in[i].second; k.run();

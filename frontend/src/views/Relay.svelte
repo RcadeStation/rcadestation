@@ -63,10 +63,10 @@
     } catch (e) { toast(e.message, "error"); }
   }
   async function del() {
-    if (!confirm("Delete this relay and all of its saves? This can't be undone.")) return;
+    if (!confirm("Delete this session and all of its saves? This can't be undone.")) return;
     try { await api.del(`/api/relays/${id}`); navigate("/multiplayer"); } catch (e) { toast(e.message, "error"); }
   }
-  const REASON = { pass: "handed off", time: "time ran out", left: "left the relay", skipped: "skipped", stopped: "relay ended" };
+  const REASON = { pass: "handed off", time: "time ran out", left: "left the session", skipped: "skipped", stopped: "session ended" };
 </script>
 
 {#if missing}
@@ -94,11 +94,11 @@
 
     {#if r.status !== "active"}
       <div class="banner" class:won={r.status === "done"}>
-        <Icon name={r.status === "done" ? "star" : "info"} /> {r.status === "done" ? `Beaten! ${r.members.length} players finished it together in ${fmtTime(r.played_s)}.` : "This relay has ended."}
+        <Icon name={r.status === "done" ? "star" : "info"} /> {r.status === "done" ? `Beaten! ${r.members.length} players finished it together in ${fmtTime(r.played_s)}.` : "This session has ended."}
       </div>
     {/if}
     {#if r.core_changed}
-      <div class="banner"><Icon name="info" /> This system's emulator changed after the relay started, so its progress can't be loaded. Saves in the game itself may still work.</div>
+      <div class="banner"><Icon name="info" /> This system's emulator changed after the session started, so its progress can't be loaded. Saves in the game itself may still work.</div>
     {/if}
 
     <div class="cols">
@@ -208,7 +208,7 @@
           </ol>
           {#if r.status === "active"}
             {#if r.member}
-              <button class="btn small" onclick={() => act("leave", undefined, mine && cur?.status === "playing" ? "Leave the relay? Your turn ends now and your last checkpoint is passed on." : "Leave this relay's queue?")}>Leave the queue</button>
+              <button class="btn small" onclick={() => act("leave", undefined, mine && cur?.status === "playing" ? "Leave the session? Your turn ends now and your last checkpoint is passed on." : "Leave this session's queue?")}>Leave the queue</button>
             {:else}
               <button class="btn primary small" onclick={() => act("join")}><Icon name="plus" /> Join the queue</button>
             {/if}
@@ -221,12 +221,12 @@
             <p class="muted small">{manual ? "Players hand off when they're ready" : "Turns end on their own when time runs out"}, and anyone who doesn't start in time is skipped.</p>
             {#if cur && cur.status === "open"}<button class="btn small" onclick={() => act("skip")}>Give it to {cur.user.name} now</button>
             {:else if cur}<button class="btn small" onclick={() => act("skip", undefined, `Skip ${cur.user.name}'s turn? ${cur.status === "playing" ? "Their last checkpoint is kept." : ""}`)}>Skip {cur.user.name}</button>{/if}
-            <button class="btn small" onclick={() => act("end", { beaten: true }, "Mark the game as beaten and end the relay?")}><Icon name="star" /> We beat it!</button>
-            <button class="btn small" onclick={() => act("end", { beaten: false }, "End this relay? Nobody will get another turn.")}>End relay</button>
+            <button class="btn small" onclick={() => act("end", { beaten: true }, "Mark the game as beaten and end the session?")}><Icon name="star" /> We beat it!</button>
+            <button class="btn small" onclick={() => act("end", { beaten: false }, "End this session? Nobody will get another turn.")}>End session</button>
           </div>
         {/if}
         {#if manage}
-          <button class="btn small danger" onclick={del}>Delete relay</button>
+          <button class="btn small danger" onclick={del}>Delete session</button>
         {/if}
 
         <div class="card muted small how">

@@ -24,6 +24,7 @@ import httpx
 
 from . import db
 from .config import CACHE_DIR
+from .systems import base_id, by_system
 
 log = logging.getLogger("rcade.ra")
 API = "https://retroachievements.org/API/"
@@ -43,6 +44,15 @@ CONSOLE = {
 CART_HASH = {"md", "n64", "snes", "gb", "gba", "gbc", "nes", "pce", "tg16", "sgx", "32x", "sms", "lynx", "ngp", "ngpc",
              "gg", "jaguar", "a2600", "vb", "sg1000", "coleco", "a5200", "a7800", "ws", "wsc", "fds", "arcade"}
 MAX_HASH = 64 * 1024 * 1024
+
+
+def console_id(system_id: str) -> int | None:
+    """RetroAchievements console of a system (the Super Famicom's is the SNES's)."""
+    return by_system(CONSOLE, system_id)
+
+
+def cart_hash(system_id: str) -> bool:
+    return base_id(system_id) in CART_HASH
 
 _http: httpx.Client | None = None
 
@@ -104,6 +114,7 @@ def _swap32(b: bytes) -> bytes:
 
 def rom_hash(system_id: str, data: bytes, file_name: str) -> str | None:
     """MD5 as RetroAchievements computes it for cartridge systems."""
+    system_id = base_id(system_id)      # (a Famicom cartridge is hashed as a NES one)
     if system_id == "arcade":
         return hashlib.md5(file_name.rsplit(".", 1)[0].encode()).hexdigest()
     if system_id == "nes" and data[:4] == b"NES\x1a":
@@ -127,7 +138,7 @@ def rom_hash(system_id: str, data: bytes, file_name: str) -> str | None:
 
 
 def hash_game(g: dict, src, full_rel: str) -> str | None:
-    if g["system_id"] not in CART_HASH:
+    if not cart_hash(g["system_id"]):
         return None
     if g["system_id"] == "arcade":
         return rom_hash("arcade", b"", g["file_name"])

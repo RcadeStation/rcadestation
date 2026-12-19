@@ -5,7 +5,7 @@
 <p align="center"><b>Your own retro game library, in the browser, with friends.</b><br>
 Self-hosted. Point it at your own game folders (local or on a network share) and play from any browser, with a controller, alone or online with lag-free rollback netplay.</p>
 
-<p align="center"><i>Public beta (0.4.0-beta). Feedback and bug reports welcome.</i><br>
+<p align="center"><i>Public beta (0.5.0-beta). Feedback and bug reports welcome.</i><br>
 <a href="https://discord.gg/5yS9CZftSW"><b>Join the RcadeStation Discord</b></a> for help, news and people to play with.</p>
 
 <p align="center"><img src="docs/screenshots/home.webp" width="900" alt="The home page: a daily pick with why it was chosen, live rooms and discovery shelves"></p>
@@ -13,21 +13,27 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 ## Highlights
 
 - **Lag-free online multiplayer.** Every player runs the game on their own machine; inputs are exchanged and late ones are fixed with *rollback*, so playing together feels like playing alone. Systems marked ★ are **RcadeStation Certified**: their cores are patched and tested so both machines stay frame-for-frame identical.
-- **Pass the controller.** Beat a game together in relay: players queue up and take turns (timed, or hand off when ready), the game travels from player to player as a save, and anyone can watch the run live. Relay chat follows the run, and the player sees it in their game.
+- **Live translation for Japanese games (beta).** Press F6 in a Japanese game and its text turns into English in the game's own text box, letters and colours, under your CRT shader: dialogue, menus, names, text that types out or scrolls. It reads the screen, so it works on every system, and each line is translated once and kept for everyone on your server. Bring a free DeepL key or your own model (Ollama).
+- **Pass the controller.** Couch gaming with your friends, like in the 80s and 90s: one of you plays, then hands the controller to the next. Friends queue up and take turns on the same game (timed, or hand off when you're ready), the game travels from player to player as a save, and everyone else can watch live and chat, with the chat shown in the player's game.
 - **Controller guide.** The console's original controller drawn next to the one in your hands: press a button and it lights up on both, so you always know which button is which. Doubles as a button tester, and pops up the first time you play each system.
 - **Watch anyone's game.** Spectate from the player list on a glossy black CRT that reflects the game on its bezel (a port of the Mega Bezel reflection shader), and chat with the player while they play.
 - **TV mode (beta).** A couch-friendly crossbar interface, driven entirely by a controller: categories by maker, search with an on-screen keyboard, triggers jump letter to letter.
-- **CRT and LCD looks.** TV and monitor consoles start on **CRT – Easymode**; **CRT – Hyllian** (a one-pass port of libretro's crt-hyllian with its Sony Wega colour LUT), zFast and others are a click away, per system or for everything. Handhelds get LCD shaders, including a Game Boy dot-matrix screen, and can play inside a picture of the console ([handheld borders](#handheld-console-borders)).
+- **Phones and tablets.** Install RcadeStation as an app on your phone or tablet: games fill the screen, touch pads sit beside the picture in landscape, the back gesture steps through the game menu, and the heaviest systems start on lighter settings.
+- **CRT and LCD looks.** TV and monitor consoles start on **CRT – Easymode**; **CRT – Hyllian** (a one-pass port of libretro's crt-hyllian with its Sony Wega color LUT), zFast and others are a click away, per system or for everything. Handhelds get LCD shaders, including a Game Boy dot-matrix screen, and can play inside a picture of the console ([handheld borders](#handheld-console-borders)).
 - **How long to beat.** Every game card shows *Main story*, *Main + extra* and *Completionist* times from RetroAchievements' tracked play sessions and IGDB, with a link to HowLongToBeat.
 - **Controls your way.** Remap any console button per system, and give a console button several controller buttons at once (A **and** Y as Genesis B).
 - **Your folders, your names.** Add an SMB share or a mounted folder and tell RcadeStation which folder is which system. Nothing has to be renamed. Box art, screenshots and details come from the open libretro databases: no API keys.
 - **A library you can explore.** A daily pick with a reason it suits you, discovery shelves, favorites by system, Boxes / Icons / Details views, genre bubbles, and for arcade: **Arcade Legends** (Pac-Man, Galaga, Street Fighter II…), series and decades.
 - **Library completeness.** Each system shows how much of its official home-region library you have, and what's missing.
 - **Contributors.** People you trust can add a missing game by uploading their own dump; it's only accepted if it matches No-Intro's checksum for that exact release.
-- **Accounts and ranks.** Per-player saves with automatic backups and a save history (restore any earlier save, and a warning when two devices change the same save), save states with screenshots, play time and settings. Admins, curators and contributors, with rank names and colours you choose. The player list groups everyone by rank, and admins change a rank right from a player's card.
+- **Accounts and ranks.** Per-player saves with automatic backups and a save history (restore any earlier save, and a warning when two devices change the same save), save states with screenshots, play time and settings. Admins, curators and contributors, with rank names and colors you choose. The player list groups everyone by rank, and admins change a rank right from a player's card.
 - **Hardcore-safe.** No cheats, no memory editors, no code patching. Built with [RetroAchievements](https://retroachievements.org) hardcore mode in mind.
 
 <table>
+<tr>
+<td><img src="docs/screenshots/translation-ja.webp" alt="Dragon Quest VI (Super Famicom) as it was released in Japan: a party around a campfire, and the line お！ふたりとも もう起きてたか！ in the text box"></td>
+<td><img src="docs/screenshots/translation-en.webp" alt="The same moment with live translation on: the text box now reads &quot;Oh! You two are already awake!&quot; in the game's own font"></td>
+</tr>
 <tr>
 <td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a glossy black CRT that reflects the game, with chat, the systems list and the player list"></td>
 <td><img src="docs/screenshots/tv-mode.webp" alt="TV mode crossbar"></td>
@@ -57,9 +63,11 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 
 | Status | Systems |
 |---|---|
-| ★ **Certified**: lag-free online multiplayer, watch mode | NES, Famicom Disk System, SNES, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System, Genesis / Mega Drive, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, Neo Geo Pocket / Color, Atari 2600, 5200 and 7800, ColecoVision |
-| **Arcade** (FinalBurn Neo) | Rollback multiplayer on Capcom CPS-1 / CPS-2 and Konami boards; other boards play online by streaming |
-| **Playable** (single player and streamed multiplayer; not yet certified) | Sega CD, 32X, WonderSwan / Color, Atari Lynx, Atari Jaguar, Nintendo DS (DeSmuME), Saturn, PC-FX, 3DO, Commodore 64 / 128 / VIC-20 / Plus/4 / PET / Amiga, ZX Spectrum, ZX81, Amstrad CPC, PSP (needs HTTPS and a fast PC) |
+| ★ **Certified**: lag-free online multiplayer, watch mode | NES / Famicom, Famicom Disk System, SNES / Super Famicom, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System / Mark III, Genesis / Mega Drive, Sega CD / Mega-CD, 32X, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, PC-FX, 3DO, Neo Geo Pocket / Color, WonderSwan / Color, Atari 2600, 5200 and 7800, Atari Lynx, Atari Jaguar, ColecoVision |
+| ★ **Arcade** (FinalBurn Neo) | Certified rollback multiplayer on about 3,000 romsets: Capcom CPS-1 / CPS-2, Konami, Neo Geo and more than a dozen other boards, each verified to stay exactly in sync; other boards play online by streaming |
+| **Playable** (single player and streamed multiplayer; not yet certified) | Saturn, Nintendo DS (DeSmuME), Commodore 64 / 128 / VIC-20 / Plus/4 / PET / Amiga, ZX Spectrum, ZX81, Amstrad CPC, PSP (needs HTTPS and a fast PC) |
+
+Japan's own versions of the NES, SNES, Master System, Genesis and Sega CD (Famicom, Super Famicom, Mark III, Mega Drive, Mega-CD) are systems of their own, so their games can have folders of their own; they play on the same emulators.
 
 Every playable system is listed from the start, even before you have games for it: its page shows what's missing, and people with the contributor rank can add games they own (an admin can turn this off in **Settings → Site**).
 
@@ -105,7 +113,7 @@ Open `http://<your-server>:8686` and follow the setup wizard:
 1. Create the admin account.
 2. Add where your games are: an SMB share (server, share, optional sub-folder, user and password) or a folder mounted at `/roms`.
 3. Match folders to systems. Each one is pre-filled from the folder name; change or untick anything that's wrong.
-4. BIOS: point at the folder with your BIOS dumps (recognised by name and copied in), or upload them.
+4. BIOS: point at the folder with your BIOS dumps (recognized by name and copied in), or upload them.
 5. Scan. Games appear as soon as the scan finishes; artwork keeps loading in the background.
 
 The image includes the RcadeStation-patched cores; they're installed into `data/cores` on first start.
@@ -124,7 +132,7 @@ Version numbers: the weekly releases count up the last number (0.3.1, 0.3.2…).
 
 ### Nightly boot tests (optional)
 
-The compose file also has an optional `rcadestation-boottest` service: headless Chromium (about 1 GB) that boots one game per system every night and shows the results, with a picture from each game, in Settings → Boot tests. Start it with `docker compose --profile boottest up -d`. It publishes no ports and only reads the data folder (for its shared secret). In the browser it plays as a read-only visitor that can't change anything, so tests never touch saves or play statistics.
+The repository's full [`docker-compose.yml`](docker-compose.yml) (not the shorter one above) also has an optional `rcadestation-boottest` service: headless Chromium (about 1 GB) that boots one game per system every night and shows the results, with a picture from each game, in Settings → Boot tests. Start it with `docker compose --profile boottest up -d`. It publishes no ports and only reads the data folder (for its shared secret). In the browser it plays as a read-only visitor that can't change anything, so tests never touch saves or play statistics.
 
 The update check is the only request RcadeStation makes on its own (to `api.github.com`, every few hours); you can turn it off in Settings → Site.
 
@@ -162,7 +170,11 @@ Controller: press **Guide/Home** (or hold **Select + Start**, or press Esc) in a
 
 Host a room from **Multiplayer**, pick a game and invite people from the player list (or share the room). On ★ systems everyone runs the game locally with rollback; other systems stream the host's game. Peers connect directly (WebRTC); for players behind strict NATs, add a TURN server in **Settings → Site**.
 
-**Pass the controller** (in **Multiplayer → Create**) starts a relay instead: people join a queue and take turns playing the same game, with timed turns or hand-off-when-ready, and either a fixed order or whoever grabs the controller next. The game moves between players as a save state plus the in-game save, checkpointed every 2 minutes, so a closed tab loses little. Turns never touch anyone's own saves.
+**Pass the controller** (in **Multiplayer → Create**) starts a couch session instead: people join a queue and take turns playing the same game, with timed turns or hand-off-when-ready, and either a fixed order or whoever grabs the controller next. The game moves between players as a save state plus the in-game save, checkpointed every 2 minutes, so a closed tab loses little. Turns never touch anyone's own saves.
+
+## Live translation
+
+An admin picks a translation service in **Settings → Site → Translation**: [DeepL](https://www.deepl.com/pro-api) (its free API plan covers 500,000 characters a month), or any OpenAI-compatible model, including one you run yourself with Ollama. Then press **F6** in a Japanese game, or choose **Translate to English** in the game menu. **Replace** draws the English over the Japanese; **Subtitles** keeps the Japanese and shows the English in a bar under the picture. Text is read from the picture by the server (Famicom and Disk System games learn their own letters as you play), and every line is translated once and kept for everyone. **Report a translation problem** in the game menu sends the screen in.
 
 ## RetroAchievements
 
@@ -193,12 +205,13 @@ Without a picture, the game simply plays full size.
 
 ## Known issues and roadmap
 
-- Certification for Lynx, WonderSwan, 32X (some games) and Neo Geo (arcade) is in progress.
+- Saturn, DS and N64 are still too heavy for older tablets (Galaxy Tab S4 class): they play, but below full speed. Saturn doesn't play online with rollback yet (it streams).
+- Amiga games in .ipf form don't start; use .adf.
 - PSP needs HTTPS and a fast PC, and heavier games can still be too slow in a browser.
-- MS-DOS and PlayStation 2 are in the works: they're listed greyed out, but their games can't be played yet. EmulatorJS 4.2.3's DOSBox Pure core can't start games, and the 4.3.0-pre core runs most games but crashes on some (Quake); no browser PS2 emulator is stable enough yet.
+- MS-DOS and PlayStation 2 are in the works: they're listed grayed out, but their games can't be played yet. EmulatorJS 4.2.3's DOSBox Pure core can't start games, and the 4.3.0-pre core runs most games but crashes on some (Quake); no browser PS2 emulator is stable enough yet.
 - Disc games (PlayStation, Sega CD…) can't be uploaded by contributors yet.
 
-See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster cores, phone-as-controller, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
+See **[ROADMAP.md](ROADMAP.md)** for what's planned: nightly core tests, faster cores, an Android TV app, offline play, and earning RetroAchievements in hardcore mode.
 
 ## Support RcadeStation
 
@@ -248,21 +261,27 @@ frontend/src/
   components/TvShell.svelte   TV mode (crossbar)
 ```
 
+## How it's made
+
+RcadeStation's code is written with AI help, with [Claude Code](https://claude.com/claude-code) as a coding partner. What goes in is decided by a person, and every release is play-tested by a person before it ships. The RcadeStation logo is not AI-generated: it was made by hand in 2019.
+
 ## Credits and licenses
 
-- **CRT – Hyllian**: a single-pass port of Hyllian's crt-hyllian (libretro, MIT) with its Sony Wega 29FA310 colour LUT. See `frontend/public/shaders/crt-hyllian/README.md`.
+- **CRT – Hyllian**: a single-pass port of Hyllian's crt-hyllian (libretro, MIT) with its Sony Wega 29FA310 color LUT. See `frontend/public/shaders/crt-hyllian/README.md`.
 - **Game Boy dot matrix shader**: a single-pass port of Harlequin's "Gameboy Classic Shader" (libretro glsl-shaders, GPL-3+), with its background texture. See `frontend/public/shaders/gameboy/README.md`.
 
 RcadeStation is released under the **GPL-3.0**.
 
 - [EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) (GPL-3.0) and the [libretro](https://github.com/libretro) cores it ships; each core keeps its own license.
-- Patched cores in `cores/` keep their own licenses: FCEUmm, Genesis Plus GX, Beetle PCE/NGP/VB, Gambatte, mGBA, PCSX ReARMed, Mupen64Plus-Next, PPSSPP, Stella 2014, ProSystem, a5200 and Gearcoleco are GPL; **FinalBurn Neo and Snes9x are free for non-commercial use only**. RcadeStation's changes to them are listed in `cores/patches/`.
+- Patched cores in `cores/` keep their own licenses: FCEUmm, Genesis Plus GX, Beetle PCE/PC-FX/NGP/WonderSwan/VB, Gambatte, mGBA, PCSX ReARMed, Mupen64Plus-Next, DeSmuME, Yabause, Virtual Jaguar, VICE, PUAE, PPSSPP, Stella 2014, ProSystem, a5200 and Gearcoleco are GPL; Handy is under a zlib-style license; **FinalBurn Neo, Snes9x, PicoDrive and Opera (3DO, from FreeDO) are free for non-commercial use only**. RcadeStation's changes to them are listed in `cores/patches/`.
 - Arcade genres, series and boards come from FinalBurn Neo's own driver list (`backend/app/fbneo_meta.json`, made by `cores/tools/fbneo_meta.py`).
 - The watch page's CRT (`frontend/src/lib/megabezel.js`) is a WebGL2 port of the generated bezel, frame and screen reflections of [HyperspaceMadness's Mega Bezel Reflection Shader](https://github.com/HyperspaceMadness/Mega_Bezel) (GPL-3.0), from libretro's [slang-shaders](https://github.com/libretro/slang-shaders/tree/master/bezel/Mega_Bezel), with its default settings; its corner mask comes from cgwg's crt-geom (GPL).
-- Artwork from [libretro-thumbnails](https://github.com/libretro-thumbnails), metadata from [libretro-database](https://github.com/libretro/libretro-database).
+- Artwork from [libretro-thumbnails](https://github.com/libretro-thumbnails), metadata from [libretro-database](https://github.com/libretro/libretro-database); genres where libretro-database has none, and the names games had in other regions, from [Wikidata](https://www.wikidata.org) (CC0).
 - System icons: [retroarch-assets](https://github.com/libretro/retroarch-assets) XMB "monochrome" set by the libretro team (CC BY 4.0).
 - Hardware photos: Wikimedia Commons, mostly by Evan Amos (public domain). Per-image credits are below and in `frontend/public/systems/credits.json`.
 - Fonts: Outfit and Orbitron (SIL Open Font License).
+- Kana reference shapes for live translation (`frontend/src/player/kana_ref.json`): from Num Kadoma's [Misaki font](https://littlelimit.net/misaki.htm) (free software: "unlimited permission is granted to use, copy, and distribute it, with or without modification, either commercially and noncommercially").
+- Reading game text from its picture for live translation (`backend/app/ocr.py`, `screenocr.py`): [RapidOCR](https://github.com/RapidAI/RapidOCR) with [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)'s PP-OCRv5 and PP-OCRv6 text detection and recognition models, both Apache-2.0, running on the server's processor.
 
 <details><summary>Hardware photo credits</summary>
 

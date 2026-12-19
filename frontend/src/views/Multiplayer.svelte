@@ -20,7 +20,7 @@
   }
   function pickGame(g) {
     dlg.game = g;
-    dlg.title = `${g.title} relay`;
+    dlg.title = `${g.title} couch session`;
   }
   async function create() {
     if (dlg.mode !== "relay") {
@@ -194,7 +194,7 @@
   h1 { margin: 0.3rem 0; font-size: clamp(1.8rem, 4vw, 2.6rem); }
   header p { max-width: 70ch; margin: 0; line-height: 1.5; }
   .note { margin-top: 1rem; }
-  .lobbies { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 0.9rem; }
+  .lobbies { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 0.9rem; }
   .lb { all: unset; box-sizing: border-box; cursor: pointer; display: flex; gap: 1rem; align-items: center; padding: 0.9rem; border-radius: 18px;
     background: var(--surface); border: 1px solid var(--line); transition: transform 0.15s, border-color 0.15s; position: relative; }
   .lb:hover, .lb:focus-visible, :global(.pad-mode) .lb:focus { transform: translateY(-2px); border-color: var(--accent); outline: none; }

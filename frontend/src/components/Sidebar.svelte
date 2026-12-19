@@ -2,12 +2,13 @@
   // The systems, grouped by maker (the main menu is in TopNav).
   import { app, route, navigate } from "../lib/state.svelte.js";
   import Icon from "./Icon.svelte";
+  import { artId } from "../lib/japanese.js";
 
   let groups = $derived.by(() => {
     const g = new Map();
     for (const s of [...app.systems.filter((x) => !x.experimental), ...app.shelved]) {   // experimental ones: search or a direct link
       if (!g.has(s.maker)) g.set(s.maker, []);
-      g.get(s.maker).push(s);
+      g.get(s.maker).push(s);     // (Japan's own machines come right after their western ones: the server's order)
     }
     return [...g.entries()];
   });
@@ -29,7 +30,7 @@
       <div class="maker">{maker}</div>
       {#each systems as s}
         <a href={`/system/${s.id}`} class:on={route.path === `/system/${s.id}`} class:shelved={s.shelved} class:nogames={!s.shelved && !s.games} title={s.shelved ? `In the works: ${s.note}` : !s.games ? "No games yet: see what's missing" : undefined} onclick={(e) => go(e, `/system/${s.id}`)}>
-          <span class="ico" style:--icon={`url(/sys-icons/${s.id}.png)`}></span>
+          <span class="ico" style:--icon={`url(/sys-icons/${artId(s.id)}.png)`}></span>
           <span class="name">{s.name}</span>
           {#if s.certified}<span class="cert" title="RcadeStation Certified: lag-free multiplayer, watch mode, RetroAchievements-ready"><svg viewBox="0 0 24 24" aria-label="Certified"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" /></svg></span>{/if}
           {#if s.shelved}<span class="wip" aria-label="In the works"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L3.5 17.2a1.8 1.8 0 0 0 2.5 2.5l5.8-5.8a4 4 0 0 0 5.1-5.4l-2.6 2.6-2.3-.6-.6-2.3z" /></svg></span>{:else if s.games}<span class="n">{s.games}</span>{/if}
@@ -70,7 +71,7 @@
   .none { padding: 1rem 0.75rem; font-size: 0.9rem; }
   .drawer-head { display: none; }
   /* phones: a drawer from the left, opened from the menu button */
-  @media (max-width: 860px) {
+  @media (max-width: 860px), (max-height: 500px) and (pointer: coarse) {
     aside {
       position: fixed; top: 0; left: 0; bottom: 0; z-index: 60; width: min(86vw, 330px); height: auto;
       padding: max(0.6rem, env(safe-area-inset-top)) 0.9rem max(1rem, env(safe-area-inset-bottom));

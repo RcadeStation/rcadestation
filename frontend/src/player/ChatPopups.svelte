@@ -9,7 +9,7 @@
   // the site page also plays a soft chime)
   let { myId = null, big = false } = $props();
   let items = $state([]);
-  // a steady bright colour per person, like stream chat names
+  // a steady bright color per person, like stream chat names
   const NAME_COLORS = ["#ff6b6b", "#ffb347", "#ffe066", "#7ee081", "#4dd4ff", "#7aa2ff", "#c792ff", "#ff7ad9", "#5ff0c4", "#ff9f80"];
   const nameColor = (id) => NAME_COLORS[Math.abs(Number(id) || 0) % NAME_COLORS.length];
 

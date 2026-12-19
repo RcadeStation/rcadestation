@@ -44,7 +44,7 @@
   @media (prefers-reduced-motion: reduce) { .shuffle .cell { animation-duration: 0.01s; animation-delay: 0s; } }
   .grid {
     display: grid; gap: 1.6rem 1.2rem;
-    grid-template-columns: repeat(auto-fill, minmax(calc(var(--card-w, 170px) * var(--col, 1)), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(calc(var(--card-w, 170px) * var(--col, 1)), 30vw), 1fr));
   }
   .mixed { align-items: end; }
 </style>

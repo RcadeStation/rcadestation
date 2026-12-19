@@ -12,6 +12,7 @@
   import { lobby, send, watchUser } from "../lib/lobby.svelte.js";
   import { setPadOverride } from "../lib/gamepad.js";
   import { THEMES } from "../lib/prefs.js";
+  import { artId } from "../lib/japanese.js";
   import { STYLES, menuKeys } from "../lib/padstyle.js";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
@@ -120,7 +121,7 @@
   let countNow = $derived(inSystem ? (openSys?.games ?? cat?.count) : null);
 
   $effect(() => { loadList(listId); });
-  // keep the neighbours warm so moving across is instant
+  // keep the neighbors warm so moving across is instant
   $effect(() => { const n = cats[ci + 1]; if (n && !n.systems) loadList(n.id); });
   // and the highlighted system's games, so opening it is instant
   $effect(() => { if (sysItem) loadList("sys:" + sysItem.id); });
@@ -345,7 +346,7 @@
     <div class="track" style:transform={`translateX(calc(var(--barX) - ${ci} * var(--step)))`}>
       {#each cats as c, i (c.id)}
         <button class="cat" class:on={i === ci} onclick={() => (ci = i)} aria-current={i === ci ? "true" : undefined} tabindex="-1">
-          {#if c.sys}<span class="sysico" style:--icon={`url(/sys-icons/${c.sys}.png)`}></span>{:else}<Icon name={c.icon} size={44} />{/if}
+          {#if c.sys}<span class="sysico" style:--icon={`url(/sys-icons/${artId(c.sys)}.png)`}></span>{:else}<Icon name={c.icon} size={44} />{/if}
           <span class="cat-name">{c.name}{#if i === ci && openSys}<span class="crumb">{" › "}{openSys.short || openSys.name}</span>{/if}</span>
         </button>
       {/each}
@@ -357,7 +358,7 @@
     <div class="above">
       {#each before as it (it.key)}
         <div class="row dim">
-          {#if it.kind === "game" && it.game.cover}<img src={media(it.game.cover)} alt="" />{:else if it.kind === "system"}<span class="ph sys"><span class="sysico" style:--icon={`url(/sys-icons/${it.sys.id}.png)`}></span></span>{:else}<span class="ph"><Icon name={it.icon || "pad"} size={22} /></span>{/if}
+          {#if it.kind === "game" && it.game.cover}<img src={media(it.game.cover)} alt="" />{:else if it.kind === "system"}<span class="ph sys"><span class="sysico" style:--icon={`url(/sys-icons/${artId(it.sys.id)}.png)`}></span></span>{:else}<span class="ph"><Icon name={it.icon || "pad"} size={22} /></span>{/if}
           <span class="r-title">{it.kind === "game" ? it.game.title : it.kind === "system" ? it.sys.name : it.title}</span>
         </div>
       {/each}
@@ -371,7 +372,7 @@
         {#key item.key}
           <button class="row cur" onclick={activate} tabindex="-1">
             {#if item.kind === "game" && item.game.cover}<img src={media(item.game.cover)} alt="" />
-            {:else if item.kind === "system"}<span class="ph sys"><span class="sysico" style:--icon={`url(/sys-icons/${item.sys.id}.png)`}></span></span>
+            {:else if item.kind === "system"}<span class="ph sys"><span class="sysico" style:--icon={`url(/sys-icons/${artId(item.sys.id)}.png)`}></span></span>
             {:else if item.cover}<img src={media(item.cover)} alt="" />
             {:else}<span class="ph"><Icon name={item.icon || "pad"} size={30} /></span>{/if}
             <span class="r-text">
@@ -383,7 +384,7 @@
         {#each after as it, k (it.key)}
           <button class="row" style:--k={k} onclick={() => moveItem(k + 1)} tabindex="-1">
             {#if it.kind === "game" && it.game.cover}<img src={media(it.game.cover)} alt="" />
-            {:else if it.kind === "system"}<span class="ph sys"><span class="sysico" style:--icon={`url(/sys-icons/${it.sys.id}.png)`}></span></span>
+            {:else if it.kind === "system"}<span class="ph sys"><span class="sysico" style:--icon={`url(/sys-icons/${artId(it.sys.id)}.png)`}></span></span>
             {:else if it.cover}<img src={media(it.cover)} alt="" />
             {:else}<span class="ph"><Icon name={it.icon || "pad"} size={22} /></span>{/if}
             <span class="r-title">{it.kind === "game" ? it.game.title : it.kind === "system" ? it.sys.name : it.title}</span>
@@ -397,7 +398,7 @@
   {#if sysItem}
     {#key sysItem.id}
       <aside class="detail">
-        <img class="d-hw" src={`/systems/${sysItem.id}.webp`} alt="" onerror={(e) => (e.currentTarget.style.display = "none")} />
+        <img class="d-hw" src={`/systems/${artId(sysItem.id)}.webp`} alt="" onerror={(e) => (e.currentTarget.style.display = "none")} />
         <div class="d-sys">{sysItem.maker} · {sysItem.year}</div>
         <h1>{sysItem.name}</h1>
         <div class="d-meta">{sysItem.games.toLocaleString()} games</div>
@@ -517,7 +518,7 @@
   /* detail */
   .detail { position: absolute; right: 5vw; top: calc(var(--barY) + 140px); width: min(32vw, 560px); z-index: 2; display: grid; justify-items: start; gap: 0.5rem;
     animation: fade 0.25s ease-out; }
-  .d-cover { width: min(18vw, 280px); max-height: 34vh; object-fit: contain; border-radius: 12px; box-shadow: 0 30px 60px -16px rgba(0,0,0,.8); margin-bottom: 1rem; }
+  .d-cover { width: min(18vw, 280px); max-height: min(34vh, calc(100vh - var(--barY) - 140px - 3vh - 13rem));  /* text below stays clear of the hints */ object-fit: contain; border-radius: 12px; box-shadow: 0 30px 60px -16px rgba(0,0,0,.8); margin-bottom: 1rem; }
   .d-sys { color: var(--accent-2); font-weight: 700; font-size: 1rem; letter-spacing: 0.04em; }
   .detail h1 { margin: 0; font-size: clamp(1.8rem, 2.6vw, 2.8rem); line-height: 1.05; }
   .d-meta { color: var(--muted); font-size: 1.1rem; }

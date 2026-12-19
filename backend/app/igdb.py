@@ -40,6 +40,12 @@ PLATFORMS = {
 }
 
 
+def platforms(system_id: str) -> list[int]:
+    """IGDB platforms of a system (Japan's own machines: their western system's, which list both)."""
+    from .systems import by_system
+    return by_system(PLATFORMS, system_id, [])
+
+
 class NotConfigured(Exception):
     pass
 
@@ -151,7 +157,7 @@ def lookup(system_id: str, title: str) -> dict | None:
     """IGDB game + its time to beat, or None when IGDB has no match."""
     q = _search_title(title)
     fields = "fields id,name,slug,version_parent,first_release_date,alternative_names.name;"
-    plats = PLATFORMS.get(system_id)
+    plats = platforms(system_id)
     rows = []
     if plats:
         rows = _query("games", f'search "{q}"; {fields} where platforms = ({",".join(map(str, plats))}); limit 25;')

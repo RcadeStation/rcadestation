@@ -28,7 +28,7 @@
 <h2>{C.plural}</h2>
 <p class="muted">
   <b style:color={C.color || null}>{C.plural}</b> can add games from a system's <i>Missing games</i> list by uploading their own dump; only an unmodified dump
-  that matches No-Intro's records is accepted. <b style:color={CU.color || null}>{CU.plural}</b> can also make people {C.plural.toLowerCase()}.{#if isAdmin} Only admins make {CU.plural.toLowerCase()}. Rename ranks or change their colours in Settings › Site.{/if}
+  that matches No-Intro's records is accepted. <b style:color={CU.color || null}>{CU.plural}</b> can also make people {C.plural.toLowerCase()}.{#if isAdmin} Only admins make {CU.plural.toLowerCase()}. Rename ranks or change their colors in Settings › Site.{/if}
 </p>
 <input class="input narrow" placeholder="Find a person…" bind:value={q} style="margin: 0.6rem 0 1rem" />
 <div class="list">

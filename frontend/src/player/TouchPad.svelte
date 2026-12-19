@@ -46,12 +46,13 @@
       if (!before && after) pressedNew = true;
       down[s] = v > 0;
     }
-    if (pressedNew) try { navigator.vibrate?.(8); } catch {}
+    // a short tick per press; 8 ms was below what many phone motors can make felt
+    if (pressedNew) try { navigator.vibrate?.(15); } catch {}
   }
   const full = (s) => (ANALOG(s) ? 0x7fff : 1);
 
   // ---- d-pads: 8-way, with diagonals in 45-degree sectors. The arcade lever
-  // (joy8) gives diagonals 55 degrees and a smaller centre, so fighting-game
+  // (joy8) gives diagonals 55 degrees and a smaller center, so fighting-game
   // motions (down, down-forward, forward) don't skip the diagonal or drop to neutral.
   function dirs(el, x, y, slots, thr = 0.38, dead = 0.12, c = null) {
     const r = el.getBoundingClientRect();
@@ -66,18 +67,18 @@
     return m;
   }
 
-  // ---- sticks: the centre starts in the middle and is dragged along once the
-  // thumb goes past the rim. With a fixed centre, a thumb that had wandered off
+  // ---- sticks: the center starts in the middle and is dragged along once the
+  // thumb goes past the rim. With a fixed center, a thumb that had wandered off
   // to the right kept reading "right" until it came all the way back.
-  let centre = null;
+  let center = null;
   function drag(el, x, y, reach) {
-    if (!centre) {
+    if (!center) {
       const r = el.getBoundingClientRect();
-      centre = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      center = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     }
-    const dx = x - centre.x, dy = y - centre.y, len = Math.hypot(dx, dy), max = el.offsetWidth * reach;
-    if (len > max) { centre.x += dx * (1 - max / len); centre.y += dy * (1 - max / len); }
-    return centre;
+    const dx = x - center.x, dy = y - center.y, len = Math.hypot(dx, dy), max = el.offsetWidth * reach;
+    if (len > max) { center.x += dx * (1 - max / len); center.y += dy * (1 - max / len); }
+    return center;
   }
 
   // ---- analog stick: right 16, left 17, down 18, up 19
@@ -135,7 +136,7 @@
       if (stickBy !== null && e.type !== "pointerdown") return;
       if (stickBy !== null) setHeld(stickBy, new Map());
       stickBy = e.pointerId;
-      centre = null;
+      center = null;
     }
     let m;
     if (kind === "dpad") m = dirs(el, e.clientX, e.clientY, slots);
@@ -148,7 +149,7 @@
   function end(kind, e) {
     if (!active.has(e.pointerId)) return;
     active.delete(e.pointerId);
-    if (stickBy === e.pointerId) { stickBy = null; centre = null; knob = { x: 0, y: 0 }; }
+    if (stickBy === e.pointerId) { stickBy = null; center = null; knob = { x: 0, y: 0 }; }
     setHeld(e.pointerId, new Map());
   }
 
@@ -158,7 +159,7 @@
   function releaseAll() {
     for (const id of [...held.keys()]) setHeld(id, new Map());
     active.clear();
-    stickBy = null; centre = null; knob = { x: 0, y: 0 };
+    stickBy = null; center = null; knob = { x: 0, y: 0 };
   }
   onDestroy(releaseAll);
   const lifted = (e) => { if (!e.touches.length) releaseAll(); };
@@ -181,7 +182,11 @@
     {#each L.right || [] as [s, label]}<div class="sh" class:on={down[s]} {...area("btn", s)}>{label}</div>{/each}
   </div>
 
+  <!-- landscape: the d-pad and face buttons are centered on the screen's middle
+       line, with Start/Select (Coin, Mode…) as a pair above the face buttons, so
+       the picture can run the full height of the screen -->
   <div class="padl">
+    <div class="pads">
     {#if usesDpad && usesStick}
       <div class="dpad small" {...area("dpad", [4, 5, 6, 7])}>
         <span class="arm u" class:on={down[4]}></span><span class="arm d" class:on={down[5]}></span>
@@ -203,13 +208,15 @@
         <span class="arm l" class:on={down[6]}></span><span class="arm r" class:on={down[7]}></span><span class="hub"></span>
       </div>
     {/if}
+    </div>
   </div>
 
   <div class="mid">
-    {#each L.center || [] as [s, label]}<div class="pill" class:on={down[s]} {...area("btn", s)}>{label}</div>{/each}
+    {#each portrait ? L.center || [] : [] as [s, label]}<div class="pill" class:on={down[s]} {...area("btn", s)}>{label}</div>{/each}
   </div>
 
   <div class="padr">
+    {#if !portrait && L.center?.length}<div class="pills">{#each L.center as [s, label]}<div class="pill" class:on={down[s]} {...area("btn", s)}>{label}</div>{/each}</div>{/if}
     {#if L.pad2}
       <div class="dpad small two" {...area("dpad", L.pad2)}>
         <span class="arm u" class:on={down[L.pad2[0]]}></span><span class="arm d" class:on={down[L.pad2[1]]}></span>
@@ -234,15 +241,27 @@
     display: grid; gap: calc(var(--u) * 0.2);
     /* landscape: shoulders up top, the pads in the bottom corners, Start/Select between */
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    grid-template-areas: "shl bar shr" ". . ." "padl mid padr";
+    /* the pads sit about halfway down, where thumbs rest, and a little in from the edges */
+    grid-template-rows: auto auto;
+    grid-template-areas: "shl . shr" "bar . .";
+    align-content: start;
   }
+  /* landscape: each pad centered on the screen's middle line, a little in from the edge */
+  .tp:not(.portrait) .padl, .tp:not(.portrait) .padr { position: absolute; top: 50%; transform: translateY(-50%); }
+  .tp:not(.portrait) .padl { left: calc(max(14px, env(safe-area-inset-left)) + var(--u) * 0.45); }
+  .tp:not(.portrait) .padr { right: calc(max(14px, env(safe-area-inset-right)) + var(--u) * 0.45); }
+  .tp:not(.portrait) .padr > .pills { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: calc(var(--u) * 0.3); }
+  .tp:not(.portrait) .mid { display: none; }
+  .pills { display: flex; gap: calc(var(--u) * 0.2); justify-content: center; pointer-events: none; }
   .tp > * { pointer-events: none; display: flex; gap: calc(var(--u) * 0.22); }
-  .bar { grid-area: bar; justify-content: center; align-items: flex-start; }
+  /* landscape: the menu sits in the free side strip, not over the picture */
+  .bar { grid-area: bar; justify-content: flex-start; align-items: flex-start; }
+  .portrait .bar { justify-content: center; }
   .shl { grid-area: shl; align-items: flex-start; }
   .shr { grid-area: shr; align-items: flex-start; flex-direction: row-reverse; }
-  .padl { grid-area: padl; align-items: flex-end; }
+  .padl { grid-area: padl; flex-direction: column; align-items: center; justify-content: flex-end; }
   .padr { grid-area: padr; flex-direction: column; align-items: flex-end; justify-content: flex-end; }
+  .pads { display: flex; gap: calc(var(--u) * 0.22); align-items: flex-end; pointer-events: none; }
   .mid { grid-area: mid; justify-content: center; align-items: flex-end; padding-bottom: calc(var(--u) * 0.1); }
 
   /* portrait: the game on top, every control in the space below it */
@@ -305,7 +324,8 @@
   .fb { width: var(--u); height: var(--u); border-radius: 50%; display: grid; place-items: center; }
   .fb.c { width: calc(var(--u) * 0.74); height: calc(var(--u) * 0.74); font-size: calc(var(--u) * 0.24); }
   .face.one .fb { width: calc(var(--u) * 1.4); height: calc(var(--u) * 1.4); }
-  .face.pair { grid-template-columns: repeat(2, var(--u)); grid-template-rows: repeat(2, calc(var(--u) * 0.55)); }
+  /* two buttons: spread well apart, so one thumb doesn't press both by accident (aim between them to press both) */
+  .face.pair { grid-template-columns: repeat(2, var(--u)); grid-template-rows: repeat(2, calc(var(--u) * 0.6)); column-gap: calc(var(--u) * 0.5); }
   .face.pair .p0 { grid-area: 2 / 1 / 3 / 2; margin-top: calc(var(--u) * -0.45); }
   .face.pair .p1 { grid-area: 1 / 2 / 2 / 3; }
   .face.row3 { grid-template-columns: repeat(3, calc(var(--u) * 0.92)); }

@@ -94,7 +94,7 @@
         <div><b>{new Date(prof.created_at * 1000).toLocaleDateString(undefined, { month: "short", year: "numeric" })}</b><span>member since</span></div>
       </div>
       {#if prof.top_systems.length}
-        <div class="systems">Favourite systems: {#each prof.top_systems as s, i}<span class="chip">{s.short} · {fmtTime(s.seconds)}</span>{/each}</div>
+        <div class="systems">Favorite systems: {#each prof.top_systems as s, i}<span class="chip">{s.short} · {fmtTime(s.seconds)}</span>{/each}</div>
       {/if}
 
       {#if prof.top.length}

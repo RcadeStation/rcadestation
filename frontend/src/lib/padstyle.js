@@ -125,14 +125,9 @@ export function ffKeyName(id, style = "xbox", busy = null, combo = []) {
     return `${here} (${id.toUpperCase()} on other controllers)`;
   }
   if (combo.includes(id)) return `${s.select} + ${s[id]} (${s[id]} on other systems)`;
-  return {
-    none: "No button",
-    "select+rb": `${s.select} + ${s.rb}`,
-    "select+rt": `${s.select} + ${s.rt}`,
-    "select+lb": `${s.select} + ${s.lb}`,
-    "select+lt": `${s.select} + ${s.lt}`,
-    rt: s.rt, lt: s.lt, rb: s.rb, lb: s.lb,
-    r3: `Right stick click (${s.r3})`,
-    l3: `Left stick click (${s.l3})`,
-  }[id] || id;
+  if (!id || id === "none") return "No button";
+  if (id === "r3") return `Right stick click (${s.r3})`;
+  if (id === "l3") return `Left stick click (${s.l3})`;
+  return id.split("+").map((t) => s.face[t] || s[t] || DIRS[t] || t).join(" + ");
 }
+const DIRS = { up: "D-Pad ↑", down: "D-Pad ↓", left: "D-Pad ←", right: "D-Pad →" };

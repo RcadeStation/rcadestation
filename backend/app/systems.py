@@ -8,6 +8,12 @@ holds. Users never have to rename folders; this is only a suggestion.
 `bios` lists files the core looks for. `name` is the filename the core expects,
 `alts` are other common names for the same dump. Files are only ever taken from
 the user's own BIOS folder.
+
+`variant_of`: Japan's own version of a western system (the Super Famicom of the
+Super Nintendo), with its own name and ROM folders but the same core, files and
+libretro database. Anything keyed by system id (RetroAchievements consoles,
+button layouts, netplay certification...) falls back to the western system's
+entry (base_id) unless the variant has one of its own.
 """
 from __future__ import annotations
 
@@ -36,11 +42,13 @@ class System:
     aliases: list[str]
     bios: list[Bios] = field(default_factory=list)
     threads: bool = False          # core needs SharedArrayBuffer (HTTPS + COOP/COEP)
+    simd: bool = False             # core's WebAssembly uses SIMD: Safari 16.4+, Chrome 91+, Firefox 89+
     disc: bool = False             # disc-based, supports cue/m3u bundling
     available: bool = True
     note: str = ""
     experimental: bool = False     # playable, but too slow in browsers for most games: kept off menus and home shelves
-    shelved: bool = False          # being worked on: listed greyed out with the note (even with no games), never playable
+    shelved: bool = False          # being worked on: listed grayed out with the note (even with no games), never playable
+    variant_of: str = ""           # Japan's own version of this western system (see above)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -51,18 +59,29 @@ DISC = ["cue", "chd", "iso", "pbp", "m3u", "ccd", "img", "bin", "toc"]
 
 SYSTEMS: list[System] = [
     # ---- Nintendo
+    # Japan's own machines (Famicom, Super Famicom, Mark III, Mega Drive, Mega-CD) are
+    # systems of their own, like the PC Engine and the TurboGrafx-16: their own names
+    # and ROM folders, the western system's core underneath (variant_of). A folder
+    # named for both (libretro's "Sega - Mega Drive - Genesis") is the western one.
     System("nes", "Nintendo Entertainment System", "NES", "Nintendo", 1983, "fceumm",
            ["nes", "unf", "unif", "zip", "7z"], "Nintendo - Nintendo Entertainment System",
-           ["nintendo entertainment system", "nes", "famicom"]),
+           ["nintendo entertainment system", "nes"]),
+    System("famicom", "Famicom", "Famicom", "Nintendo", 1983, "fceumm",
+           ["nes", "unf", "unif", "zip", "7z"], "Nintendo - Nintendo Entertainment System",
+           ["famicom", "family computer"], variant_of="nes"),
     System("fds", "Famicom Disk System", "FDS", "Nintendo", 1986, "fceumm",
            ["fds", "zip"], "Nintendo - Family Computer Disk System",
-           ["disk system", "fds"], [Bios("disksys.rom", required=True)]),
+           ["disk system", "famicom disk system", "family computer disk system", "fds"],
+           [Bios("disksys.rom", required=True)]),
     System("snes", "Super Nintendo", "SNES", "Nintendo", 1990, "snes9x",
            ["sfc", "smc", "fig", "swc", "bs", "zip", "7z"], "Nintendo - Super Nintendo Entertainment System",
-           ["super nintendo entertainment system", "super nintendo", "snes", "super famicom", "sfc"]),
+           ["super nintendo entertainment system", "super nintendo", "snes"]),
+    System("sfc", "Super Famicom", "Super Famicom", "Nintendo", 1990, "snes9x",
+           ["sfc", "smc", "fig", "swc", "bs", "zip", "7z"], "Nintendo - Super Nintendo Entertainment System",
+           ["super famicom", "sfc"], variant_of="snes"),
     System("n64", "Nintendo 64", "N64", "Nintendo", 1996, "mupen64plus_next",
            ["n64", "z64", "v64", "zip", "7z"], "Nintendo - Nintendo 64",
-           ["nintendo 64", "n64"]),
+           ["nintendo 64", "n64"], simd=True),
     System("gb", "Game Boy", "GB", "Nintendo", 1989, "gambatte",
            ["gb", "zip", "7z"], "Nintendo - Game Boy",
            ["game boy", "gameboy", "gb"]),
@@ -88,24 +107,37 @@ SYSTEMS: list[System] = [
            ["sg", "zip"], "Sega - SG-1000", ["sg-1000", "sg1000"]),
     System("sms", "Master System", "SMS", "Sega", 1985, "genesis_plus_gx",
            ["sms", "zip", "7z"], "Sega - Master System - Mark III",
-           ["master system", "mark iii", "sms"],
+           ["master system", "sms"],
            [Bios("bios_U.sms"), Bios("bios_E.sms"), Bios("bios_J.sms")]),
-    System("md", "Genesis / Mega Drive", "Genesis", "Sega", 1988, "genesis_plus_gx",
+    # (its games run as a Japanese console, so the FM sound unit plays: frontend lib/prefs.js)
+    System("mark3", "Sega Mark III", "Mark III", "Sega", 1985, "genesis_plus_gx",
+           ["sms", "zip", "7z"], "Sega - Master System - Mark III",
+           ["mark iii", "mark 3", "mark3"],
+           [Bios("bios_J.sms")], variant_of="sms"),
+    System("md", "Genesis", "Genesis", "Sega", 1988, "genesis_plus_gx",
            ["md", "gen", "smd", "bin", "zip", "7z"], "Sega - Mega Drive - Genesis",
-           ["genesis", "mega drive", "megadrive"]),
+           ["genesis", "mega drive genesis", "genesis mega drive"]),
+    System("megadrive", "Mega Drive", "Mega Drive", "Sega", 1988, "genesis_plus_gx",
+           ["md", "gen", "smd", "bin", "zip", "7z"], "Sega - Mega Drive - Genesis",
+           ["mega drive", "megadrive"], variant_of="md"),
     System("gg", "Game Gear", "GG", "Sega", 1990, "genesis_plus_gx",
            ["gg", "zip", "7z"], "Sega - Game Gear", ["game gear", "gamegear"]),
-    System("segacd", "Sega CD / Mega-CD", "Sega CD", "Sega", 1991, "genesis_plus_gx",
+    System("segacd", "Sega CD", "Sega CD", "Sega", 1991, "genesis_plus_gx",
            ["cue", "chd", "iso", "m3u"], "Sega - Mega-CD - Sega CD",
-           ["sega cd", "mega cd", "mega-cd", "segacd"],
+           ["sega cd", "segacd", "mega cd sega cd", "sega cd mega cd"],
            [Bios("bios_CD_U.bin", required=True), Bios("bios_CD_E.bin"), Bios("bios_CD_J.bin")],
            disc=True),
+    System("megacd", "Mega-CD", "Mega-CD", "Sega", 1991, "genesis_plus_gx",
+           ["cue", "chd", "iso", "m3u"], "Sega - Mega-CD - Sega CD",
+           ["mega cd", "mega-cd", "megacd"],
+           [Bios("bios_CD_J.bin", required=True), Bios("bios_CD_U.bin"), Bios("bios_CD_E.bin")],
+           disc=True, variant_of="segacd"),
     System("32x", "32X", "32X", "Sega", 1994, "picodrive",
            ["32x", "zip", "7z"], "Sega - 32X", ["32x"]),
     System("saturn", "Saturn", "Saturn", "Sega", 1994, "yabause",
            ["cue", "chd", "iso", "m3u"], "Sega - Saturn", ["saturn"],
            [Bios("saturn_bios.bin", ["sega_101.bin", "mpr-17933.bin"], required=True)],
-           disc=True, note="Demanding in a browser; a fast CPU is recommended."),
+           disc=True, simd=True, note="Demanding in a browser; a fast CPU is recommended."),
     # ---- Sony
     System("psx", "PlayStation", "PS1", "Sony", 1994, "pcsx_rearmed",
            ["cue", "chd", "pbp", "m3u", "iso", "ccd"], "Sony - PlayStation",
@@ -115,7 +147,7 @@ SYSTEMS: list[System] = [
            disc=True),
     System("psp", "PlayStation Portable", "PSP", "Sony", 2004, "ppsspp",
            ["iso", "cso", "pbp", "chd"], "Sony - PlayStation Portable",
-           ["playstation portable", "psp"], threads=True,
+           ["playstation portable", "psp"], threads=True, simd=True,
            note="Needs HTTPS (e.g. a Cloudflare tunnel) for multithreading."),
     System("ps2", "PlayStation 2", "PS2", "Sony", 2000, "",
            ["iso", "chd", "cso"], "Sony - PlayStation 2", ["playstation 2", "ps2"],
@@ -143,7 +175,7 @@ SYSTEMS: list[System] = [
            ["sgx", "pce", "zip"], "NEC - PC Engine SuperGrafx", ["supergrafx", "super grafx"]),
     System("pcfx", "PC-FX", "PC-FX", "NEC", 1994, "mednafen_pcfx",
            ["cue", "chd", "m3u"], "NEC - PC-FX", ["pc-fx", "pcfx"],
-           [Bios("pcfx.rom", required=True)], disc=True),
+           [Bios("pcfx.rom", required=True)], disc=True, simd=True),
     # ---- SNK / Bandai
     System("ngp", "Neo Geo Pocket", "NGP", "SNK", 1998, "mednafen_ngp",
            ["ngp", "zip"], "SNK - Neo Geo Pocket", ["neo geo pocket"]),
@@ -177,7 +209,7 @@ SYSTEMS: list[System] = [
     System("arcade", "Arcade (FinalBurn Neo)", "Arcade", "Arcade", 1978, "fbneo",
            ["zip", "7z"], "FBNeo - Arcade Games", ["arcade", "fbneo", "finalburn", "mame", "neo geo", "neogeo"],
            [Bios("neogeo.zip", note="Needed for Neo Geo games; also found in the arcade folder")]),
-    System("c64", "Commodore 64", "C64", "Commodore", 1982, "vice_x64sc",
+    System("c64", "Commodore 64", "C64", "Commodore", 1982, "vice_x64",
            ["d64", "t64", "prg", "crt", "tap", "zip"], "Commodore - 64", ["commodore 64", "c64"]),
     System("vic20", "Commodore VIC-20", "VIC-20", "Commodore", 1980, "vice_xvic",
            ["prg", "crt", "d64", "tap", "zip", "20", "40", "60", "70", "a0", "b0"], "Commodore - VIC-20", ["vic-20", "vic20"]),
@@ -211,6 +243,25 @@ SYSTEMS: list[System] = [
 ]
 
 BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}
+
+
+def base_id(sid: str) -> str:
+    """The western system a Japanese one is a version of (sfc -> snes); any other id as it is."""
+    s = BY_ID.get(sid)
+    return s.variant_of if s and s.variant_of else sid
+
+
+def by_system(table: dict, sid: str, default=None):
+    """table's entry for a system, else its western system's (variant_of)."""
+    if sid in table:
+        return table[sid]
+    return table.get(base_id(sid), default)
+
+
+def family(sid: str) -> set[str]:
+    """A system and its other versions: {"sms", "mark3"} for either."""
+    b = base_id(sid)
+    return {b} | {s.id for s in SYSTEMS if s.variant_of == b}
 
 # Arcade BIOS sets that must never show up as games.
 ARCADE_BIOS_SETS = {

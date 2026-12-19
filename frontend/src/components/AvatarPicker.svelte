@@ -46,7 +46,7 @@
   {#if tab === "pads"}
     <div class="colors">
       {#each COLORS as c, i}
-        <button class="sw" class:on={padColor === i} style:background={c} aria-label={`Colour ${i + 1}`} onclick={() => (padColor = i)}></button>
+        <button class="sw" class:on={padColor === i} style:background={c} aria-label={`Color ${i + 1}`} onclick={() => (padColor = i)}></button>
       {/each}
     </div>
   {/if}

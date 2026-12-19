@@ -136,6 +136,25 @@ def check_throttle(*keys: str):
                     raise HTTPException(429, f"Too many sign-in attempts. Try again in {int(wait - (now - recent[-1])) + 1} seconds.")
 
 
+# new accounts from one address (open sign-up on a public server: a script can't make thousands)
+SIGNUPS_PER_HOUR = 5
+_signups: dict[str, list[float]] = {}
+
+
+def signup_allowed(ip: str):
+    now = time.time()
+    with _fails_lock:
+        recent = [t for t in _signups.get(ip, []) if now - t < 3600]
+        _signups[ip] = recent
+        if len(recent) >= SIGNUPS_PER_HOUR:
+            raise HTTPException(429, "Too many new accounts from this network. Try again in an hour.")
+
+
+def note_signup(ip: str):
+    with _fails_lock:
+        _signups.setdefault(ip, []).append(time.time())
+
+
 def note_failure(*keys: str):
     with _fails_lock:
         for k in keys:

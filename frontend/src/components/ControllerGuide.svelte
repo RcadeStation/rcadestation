@@ -7,6 +7,7 @@
   // Systems without a drawing show the console's buttons as a list.
   import { onMount } from "svelte";
   import { ART, SYSTEM_ART } from "../lib/controllerArt.js";
+  import { bySystem } from "../lib/japanese.js";
   import { PADS, KEYS } from "../lib/padArt.js";
   import { buttonsFor, playerMapping, labelsOf, KEYBOARD, BUTTON_INDEX_LABEL } from "../lib/prefs.js";
   import { glyph, labelButton, padLabel, STYLES } from "../lib/padstyle.js";
@@ -14,7 +15,7 @@
   /** style: a controller style from padstyle.js, or "keyboard"; fill: take the height of the box it is in */
   let { systemId, systemName = "", input, sysControls, style = "xbox", live = true, compact = false, fill = false } = $props();
 
-  let art = $derived(ART[SYSTEM_ART[systemId]] || null);
+  let art = $derived(ART[bySystem(SYSTEM_ART, systemId)] || null);
   let list = $derived(buttonsFor(systemId));
   let names = $derived(Object.fromEntries(list.map((b) => [b.i, b.name])));
   let map = $derived(playerMapping(input || {}, sysControls, 0, style, systemId));
@@ -335,7 +336,7 @@
   svg { width: 100%; height: auto; max-height: 60vh; overflow: visible; display: block; align-self: center; }
   .compact svg { max-height: 34vh; }
 
-  /* one neon colour, outlines only */
+  /* one neon color, outlines only */
   .shell, .face, .inset, .shoulder, .bezel, .screen, .deco { fill: none; stroke: var(--neon); stroke-width: 2.5; filter: drop-shadow(0 0 4px var(--neon)); }
   .face, .inset, .bezel, .deco { stroke-width: 1.5; opacity: 0.55; }
   .screen { stroke-width: 1.5; opacity: 0.4; }

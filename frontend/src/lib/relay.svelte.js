@@ -18,7 +18,7 @@ export const TURN_MINUTES = [5, 10, 15, 20, 30, 45, 60];
 export const GAME_MODES = [
   { id: "multiplayer", icon: "users", title: "Multiplayer", text: "Play together at the same time, up to 4 players." },
   { id: "link", icon: "link", title: "Link cable", text: "Two Game Boys, Game Boy Advances, Game Gears or Neo Geo Pockets joined by a cable: each player picks their own game, then battle or trade.", link: true },
-  { id: "relay", icon: "pad", title: "Pass the controller", text: "Beat a game together in turns, live or over days. Stays open with its chat until you finish." },
+  { id: "relay", icon: "pad", title: "Pass the controller", text: "Couch gaming like you did as a kid: play your turn, then pass the controller to the next friend, live or over days. Stays open with its chat until you finish." },
   { id: "ghost", icon: "bolt", title: "Ghost race", text: "Race a friend's recorded run side by side.", soon: true },
 ];
 export const WINDOWS = [

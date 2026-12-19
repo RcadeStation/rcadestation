@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.4.0-beta"
+VERSION = "0.5.0-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
@@ -39,6 +39,8 @@ def resume_scraping():
     from . import scanner
     from . import updates
     updates.start_background()  # "Update available" for admins
+    from .watch import start_background as watch_library
+    watch_library()             # new games in the library folders show up by themselves
     from .gameinfo import start_filler
     start_filler()              # platforms and origins for the discovery shelves (IGDB, when set up)
     from .boottest import token as boottest_token
@@ -48,7 +50,8 @@ def resume_scraping():
     if copied:
         logging.getLogger("rcade").info("installed bundled cores: %s", ", ".join(copied))
     if db.q1("SELECT 1 FROM games LIMIT 1"):
-        scanner.dedupe()
+        if not scanner.mark_japanese_titles():   # (it ends with dedupe itself)
+            scanner.dedupe()
     # arcade genres/hardware/series from FBNeo's driver list (fills games that predate it)
     from .arcade_meta import backfill
     backfill()
@@ -56,6 +59,11 @@ def resume_scraping():
     import threading
     from .api_library import _cover_aspects
     threading.Thread(target=_cover_aspects, daemon=True).start()
+    # the Japanese screen reader's models, when translation is on (a first screen waits ~1.3 s otherwise)
+    from .translate import config as translate_config
+    if translate_config()["provider"] != "off":
+        from .screenocr import warm
+        threading.Thread(target=warm, daemon=True, name="ocr-warm").start()
     if db.q1("SELECT 1 FROM games WHERE scraped_at IS NULL LIMIT 1"):
         scanner.run_scrape_only()
 
@@ -67,12 +75,17 @@ async def start_relays():
     relay.start_background()
 
 
+TEXT_PATHS = re.compile(r"/api/games/\d+/(ocr-screen|ocr|translate|text-report)")
+
 @app.middleware("http")
 async def read_only_guard(request: Request, call_next):
     """The boot test browser (a "bt." session, see boottest.py) only looks: it may
     load pages, games and BIOS files, and every change it tries is refused."""
     if request.method not in ("GET", "HEAD", "OPTIONS") and (request.cookies.get(auth.COOKIE) or "").startswith("bt."):
-        return JSONResponse({"detail": "The boot test browser can't change anything"}, status_code=403)
+        # (the translator's nightly trials: reading the screen, translating, reporting what it missed;
+        # only while a run is open, and the translations it may ask for are counted, see translate.py)
+        if not (TEXT_PATHS.fullmatch(request.url.path) and db.q1("SELECT 1 FROM boot_runs WHERE finished_at IS NULL")):
+            return JSONResponse({"detail": "The boot test browser can't change anything"}, status_code=403)
     return await call_next(request)
 
 
@@ -95,8 +108,11 @@ def status(request: Request):
     has_users = db.q1("SELECT 1 FROM users LIMIT 1") is not None
     return {
         "version": VERSION,
+        # A testbed (RCADE_TESTBED=1) also lists features that aren't released yet.
+        "testbed": os.environ.get("RCADE_TESTBED", "") not in ("", "0", "false"),
+        "translation": translate.config()["provider"] != "off",
         "site_name": db.get_setting("site_name", "RcadeStation"),
-        "ranks": get_ranks(),   # names and colours of the ranks
+        "ranks": get_ranks(),   # names and colors of the ranks
         "support_link": db.get_setting("support_link", True) is not False,
         "needs_admin": not has_users,
         "setup_complete": db.get_setting("setup_complete", False),
@@ -143,7 +159,10 @@ def login(body: Creds, request: Request):
 def register(body: Creds, request: Request):
     if registration_mode() == "closed":
         raise HTTPException(403, "Sign-ups are closed. Ask the admin for an account.")
+    ip = auth.client_ip(request)
+    auth.signup_allowed(ip)
     uid = auth.create_user(body.username.strip(), body.password, email=auth.clean_email(body.email, required=True))
+    auth.note_signup(ip)                    # (a name already taken doesn't count)
     resp = JSONResponse({"ok": True})
     auth.start_session(resp, request, uid)
     return resp
@@ -272,6 +291,18 @@ app.include_router(coreupdate.builder)
 app.include_router(coreupdate.admin)
 from . import borders  # noqa: E402
 app.include_router(borders.admin)
+from . import translate  # noqa: E402
+app.include_router(translate.router)
+from . import textlog  # noqa: E402
+app.include_router(textlog.router)
+from . import soundtest  # noqa: E402
+app.include_router(soundtest.router)
+from . import soundrip  # noqa: E402
+app.include_router(soundrip.router)
+from . import ocr  # noqa: E402
+app.include_router(ocr.router)
+from . import screenocr  # noqa: E402
+app.include_router(screenocr.router)
 
 # Site-local extensions: modules in app/local/ (kept out of releases) get setup(app).
 import importlib
@@ -354,12 +385,28 @@ if (STATIC_DIR / "assets").exists():
     app.mount("/assets", CachedStatic(directory=STATIC_DIR / "assets", max_age=365 * 86400), name="assets")
 
 
+@app.get("/soundtest/v/{ver}/{name}", include_in_schema=False)
+def soundtest_file(ver: str, name: str):
+    """Sound Test's player files under a build-versioned path (frontend/vite.config.js): the
+    version changes whenever any of them does, so they can be cached for good."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name.startswith("."):
+        raise HTTPException(404)
+    f = STATIC_DIR / "soundtest" / name
+    if not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
 @app.get("/{path:path}", include_in_schema=False)
 def spa(path: str):
     if path.startswith("api/"):
         raise HTTPException(404)
     f = (STATIC_DIR / path).resolve()
     if path and f.is_file() and STATIC_DIR.resolve() in f.parents:
+        if path.startswith("soundtest/"):
+            # Sound Test's player is several files that must match (st.wasm + its JS):
+            # revalidate every time (cheap, ETag) so a browser never mixes two versions
+            return FileResponse(f, headers={"Cache-Control": "no-cache"})
         return FileResponse(f)
     if path.startswith("player"):
         return FileResponse(STATIC_DIR / "player.html", headers={"Cache-Control": "no-cache"})

@@ -29,9 +29,9 @@ from pydantic import BaseModel
 from . import db
 from .auth import require_user
 from .completeness import is_missing, release_files
-from .names import display_title, region_of, sort_key
+from .names import display_title, game_title, region_of, sort_key
 from .storage import get_source
-from .systems import BY_ID
+from .systems import BY_ID, base_id, by_system
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger("rcade.contrib")
@@ -173,7 +173,7 @@ def _match(data: bytes, filename: str, files: list[tuple[str, int, str]], sid: s
     known good dump of the release; None if nothing matches."""
     by_sha = {h: n for n, _, h in files}
     sizes = {sz for _, sz, _ in files}
-    hdr = HEADERS.get(sid)
+    hdr = by_system(HEADERS, sid)       # (a Famicom dump carries the NES header)
     runnable = lambda n: "." + n.rsplit(".", 1)[-1].lower() in exts
 
     def check(b: bytes):
@@ -184,7 +184,7 @@ def _match(data: bytes, filename: str, files: list[tuple[str, int, str]], sid: s
             n = by_sha.get(hashlib.sha1(b[hdr[0]:]).hexdigest())
             if n:   # the game data is exact; keep the uploader's header, under the official name
                 stem = n.rsplit(".", 1)[0]
-                ext = next((m.rsplit(".", 1)[-1] for m in by_sha.values() if m.rsplit(".", 1)[0] == stem and runnable(m)), sid)
+                ext = next((m.rsplit(".", 1)[-1] for m in by_sha.values() if m.rsplit(".", 1)[0] == stem and runnable(m)), base_id(sid))
                 return f"{stem}.{ext}", b
         if n:
             return "headerless", n
@@ -276,7 +276,7 @@ def add_cartridge(sid: str, title: str, filename: str, data: bytes, me: dict) ->
                 raise HTTPException(500, "Couldn't save the file to the library.")
             raise HTTPException(409, f"{rom_name} is already in the library folder (a rescan will list it).")
         stem = rom_name.rsplit(".", 1)[0]
-        name = display_title(stem)
+        name = game_title(stem)
         scan = db.q1("SELECT MAX(seen_scan) m FROM games WHERE folder_id=?", (folder["id"],))
         now = int(time.time())
         gid = db.run("INSERT INTO games(folder_id, system_id, rel_path, extra_files, file_name, size, mtime, title,"

@@ -25,7 +25,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PWError, sync_playwright
 
-VERSION = "5"
+VERSION = "6"
 BASE = os.environ.get("RCADE_URL", "http://rcadestation:8080").rstrip("/")
 TOKEN_FILE = Path(os.environ.get("RCADE_DATA", "/data")) / ".boottest-token"
 MAX_RUN = int(os.environ.get("RCADE_MAX_RUN", "7200"))      # random games stop after this long
@@ -124,7 +124,9 @@ SPEED_JS = """async ([from, count]) => {
 PRESS_JS = """(every) => {
   const gm = window.EJS_emulator?.gameManager;
   let next = every, down = false;
-  setInterval(() => {
+  // kept so the rollback check can stop it: a press landing in only one of its two
+  // replays would make an exact core look inexact
+  window.__rcadePress = setInterval(() => {
     const f = gm.getFrameNum();
     if (!down && f >= next) { gm.simulateInput(0, 3, 1); down = true; }
     else if (down && f >= next + 8) { gm.simulateInput(0, 3, 0); down = false; next += every; }
@@ -174,6 +176,9 @@ EXACT_JS = """async (n) => {
     }
     return hash();
   };
+  // no more Start presses (PRESS_JS), and the button let go, before the two replays
+  if (window.__rcadePress) { clearInterval(window.__rcadePress); window.__rcadePress = null; }
+  window.EJS_emulator.gameManager.simulateInput(0, 3, 0);
   M._rcade_step_mode(1);
   await sleep(200);
   const size = M._rcade_serialize_size(), a = M._malloc(size);
@@ -301,6 +306,91 @@ def boot(browser, g: dict, installed: bool = False, speed_only: bool = False) ->
             pass
 
 
+# The translator's nightly trial: a Japanese game played with Translate on, pressing through
+# its menus and text the way a player would (Start past titles, A to read on, now and then
+# Down and B), for the plan's seconds. What it read and translated is counted from the
+# requests the player makes; the text it left untranslated, the player reports itself
+# (textlog.py), with its picture.
+TEXT_KEYS = [3, 8, 8, 8, 3, 8, 8, 5, 8, 8, 8, 0, 8]      # RetroPad: 3 Start, 8 A, 0 B, 5 Down
+TEXT_PATH = __import__("re").compile(r"/api/games/\d+/(ocr-screen|ocr|translate|text-report)$")
+
+
+def text_trial(browser, g: dict) -> dict:
+    res = {"game_id": g["game_id"], "secs": 0, "reads": 0, "lines": 0, "asked": 0, "translated": 0, "missed": 0, "error": ""}
+    ms: list[float] = []
+    sent: dict = {}
+    ctx = browser.new_context(viewport={"width": 960, "height": 720})
+    ctx.add_cookies([{"name": "rcade_session", "value": "bt." + token(), "url": BASE}])
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)[:200]))
+
+    def on_request(r):
+        m = TEXT_PATH.search(r.url.split("?")[0])
+        if m and r.method == "POST":
+            sent[r] = time.time()
+            if m.group(1) == "translate":
+                res["asked"] += 1
+            elif m.group(1) == "text-report":
+                res["missed"] += 1
+
+    def on_response(r):
+        m = TEXT_PATH.search(r.url.split("?")[0])
+        if not m or r.request.method != "POST" or r.status != 200:
+            return
+        t0 = sent.pop(r.request, None)
+        try:
+            if m.group(1) in ("ocr-screen", "ocr"):
+                res["reads"] += 1
+                if t0:
+                    ms.append((time.time() - t0) * 1000)
+                body = r.json()
+                if m.group(1) == "ocr-screen":
+                    res["lines"] += sum(1 for l in body.get("lines", []) if any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff" for ch in l.get("text", "")))
+            elif m.group(1) == "translate" and r.json().get("text"):
+                res["translated"] += 1
+        except (PWError, ValueError):
+            pass
+    page.on("request", on_request)
+    page.on("response", on_response)
+    try:
+        page.goto(f"{BASE}/player/{g['game_id']}?boottest=1&translate=1", wait_until="domcontentloaded", timeout=60_000)
+        deadline = time.time() + g.get("timeout", 60)
+        st = {"state": "loading"}
+        while time.time() < deadline and st["state"] == "loading":
+            time.sleep(1)
+            st = page.evaluate(STATE_JS)
+        if st["state"] != "started":
+            return {**res, "error": st.get("error") or "Didn't start", **_text_shot(page)}
+        time.sleep(1)
+        page.keyboard.press("F6")
+        t0, i = time.time(), 0
+        while time.time() - t0 < g.get("secs", 180):
+            k = TEXT_KEYS[i % len(TEXT_KEYS)]
+            i += 1
+            page.evaluate(f"(k) => {{ const gm = EJS_emulator.gameManager; gm.simulateInput(0, k, 1); setTimeout(() => gm.simulateInput(0, k, 0), 100); }}", k)
+            time.sleep(4)                          # a player reads for a few seconds
+        res["secs"] = round(time.time() - t0)
+        time.sleep(2)
+        if errors:
+            res["error"] = errors[-1]
+        return {**res, **_text_shot(page)}
+    except PWError as e:
+        return {**res, "error": ("; ".join(errors[-1:]) or str(e).splitlines()[0])[:300]}
+    finally:
+        if ms:
+            res["read_ms"] = round(sorted(ms)[len(ms) // 2])
+        try:
+            ctx.close()
+        except PWError:
+            pass
+
+
+def _text_shot(page) -> dict:
+    s = _shot(page)
+    return {"shot": s["shot"]} if s.get("shot") else {}
+
+
 def slower(c: dict, b: dict) -> bool:
     ms, bms = c.get("ms_frame"), b.get("ms_frame")
     if ms is not None and bms is not None and ms > bms * SLOWER_RATIO and ms - bms > SLOWER_MS:
@@ -378,6 +468,19 @@ def run(plan: dict) -> None:
                     report(f"/api/boottest/runs/{plan['run_id']}/results", r)
                 except urllib.error.HTTPError as e:
                     if e.code == 409:       # an admin started over, or the run was closed
+                        return
+                    raise
+            for g in plan.get("translate") or []:
+                t = time.time()
+                r = text_trial(browser, g)
+                if r.get("read_ms") is None:
+                    r.pop("read_ms", None)
+                log.info("  text %-8s %4.0fs read %d, %d lines, translated %d/%d, missed %d %s [%s]", g["system_id"], time.time() - t,
+                         r["reads"], r["lines"], r["translated"], r["asked"], r["missed"], r.get("error") or "", g.get("title"))
+                try:
+                    report(f"/api/boottest/runs/{plan['run_id']}/text", r)
+                except urllib.error.HTTPError as e:
+                    if e.code == 409:
                         return
                     raise
         finally:

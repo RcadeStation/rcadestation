@@ -20,9 +20,22 @@
 import * as romCache from "./romCache.js";
 
 const CHUNK = 1 << 20;          // pieces of 1 MB
+// A read the game waits on fetches only the 64 KB around it (a CD-ROM block is 2 to 20 KB):
+// over Wi-Fi or the internet a whole 1 MB piece kept the game frozen for a few hundred ms.
+// A game that keeps reading straight on (a level loading) gets twice as much each time, up
+// to 256 KB, so it isn't held up by a trip to the server every 64 KB. Larger competes with
+// the background download, which brings whole pieces. Tested on throttled links: on
+// 100 Mbit Wi-Fi a 4 MB level load still takes 0.8 s and no wait is over 80 ms (1 MB
+// pieces: 290 ms); on 20 Mbit with 30 ms of latency none is over 350 ms (1 MB: 1.4 s).
+const SUB = 64 << 10;
+const PER = CHUNK / SUB;
+const MAX_WIN = 4;
 const BATCH = 2;                // background requests fetch 2 pieces at a time
 const PARALLEL = 2;             // in flight: little queued ahead of a read the game is waiting on
 const MIN_STREAM = 24 << 20;    // smaller files simply download
+// The device benchmark (bench.js) keeps nothing and only plays a minute: it reads
+// ahead this far, then fetches only what the game asks for.
+const benchAhead = () => (window.__rcadeNoKeep ? 48 : Infinity);
 
 const EXT = /\.(chd|iso|cso)$/i;
 
@@ -62,32 +75,49 @@ export class DiscStream {
     this.cursor = 0;            // where the game last read: the background fills from here
     this.waits = 0;             // reads that had to wait for the network (for testing)
     this.inflight = new Set();
+    this.subs = new Map();      // 64 KB blocks fetched while the game waited, until their piece arrives
+    this.next = -1;             // the block after the last one the game waited for
+    this.win = 1;               // blocks to fetch next time it waits there
     this.stopped = false;
     this.onprogress = null;
   }
 
   /** Copy `n` bytes at `pos` into `dest` (a Uint8Array) at `off`. Synchronous. */
   readInto(dest, off, pos, n) {
-    if (!this.started) this.start();    // a disc nobody reads (disc 3 of 4) never downloads
     let done = 0;
     while (done < n) {
       const at = pos + done;
       const i = Math.floor(at / CHUNK);
-      const c = this.chunks[i] || this.fetchNow(i);
-      const from = at - i * CHUNK;
+      let c = this.chunks[i], base = i * CHUNK;
+      if (!c) {
+        const k = Math.floor(at / SUB);
+        c = this.subs.get(k) || this.fetchNow(k);
+        base = k * SUB;
+      }
+      const from = at - base;
       const len = Math.min(n - done, c.length - from);
       if (len <= 0) break;
       dest.set(c.subarray(from, from + len), off + done);
       done += len;
     }
     this.cursor = Math.floor((pos + n) / CHUNK);
+    // a disc nobody reads (disc 3 of 4) never downloads; one that is read downloads the rest
+    // from here on, once its first read is done (started together, the two asked the server
+    // for the same piece at once, and the game's first screen waited behind both)
+    if (!this.started) this.start();
     return done;
   }
 
-  /** A piece the game needs right now: a synchronous request (the game waits for it). */
-  fetchNow(i) {
+  /** The 64 KB block the game needs right now, and more if it is reading straight on:
+   *  a synchronous request (the game waits for it). */
+  fetchNow(k) {
     this.waits++;
-    const start = i * CHUNK, end = Math.min(this.size, start + CHUNK) - 1;
+    this.win = k === this.next ? Math.min(this.win * 2, MAX_WIN) : 1;
+    const i = Math.floor(k / PER);
+    let n = 1;      // up to the window, the piece's end, and the first block already here
+    while (n < this.win && (k + n) % PER && (k + n) * SUB < this.size && !this.subs.has(k + n)) n++;
+    this.next = k + n;
+    const start = k * SUB, end = Math.min(this.size, start + n * SUB) - 1;
     const x = new XMLHttpRequest();
     x.open("GET", this.url, false);
     // synchronous requests can't ask for binary; read it as 8-bit text
@@ -99,14 +129,23 @@ export class DiscStream {
     const skip = x.status === 200 ? start : 0;   // a server without ranges sent the whole file
     const len = end - start + 1;
     const u = new Uint8Array(len);
-    for (let k = 0; k < len; k++) u[k] = s.charCodeAt(skip + k) & 0xff;
-    this.store(i, u);
-    return u;
+    for (let b = 0; b < len; b++) u[b] = s.charCodeAt(skip + b) & 0xff;
+    for (let j = 0; j < n; j++) this.subs.set(k + j, u.subarray(j * SUB, (j + 1) * SUB));
+    // every block of the piece is here: it's a whole piece (counts toward the disc being kept)
+    let all = true;
+    for (let j = i * PER; j < (i + 1) * PER && j * SUB < this.size; j++) if (!this.subs.has(j)) { all = false; break; }
+    if (all) {
+      const c = new Uint8Array(Math.min(CHUNK, this.size - i * CHUNK));
+      for (let j = 0; j * SUB < c.length; j++) c.set(this.subs.get(i * PER + j), j * SUB);
+      this.store(i, c);
+    }
+    return this.subs.get(k) || this.chunks[i].subarray(k * SUB - i * CHUNK);
   }
 
   store(i, data) {
     if (this.chunks[i]) return;
     this.chunks[i] = data;
+    for (let k = i * PER, e = k + PER; k < e; k++) this.subs.delete(k);
     this.have++;
     this.onprogress?.(this.have / this.count);
     if (this.have === this.count) this.finish();
@@ -127,9 +166,10 @@ export class DiscStream {
   /** Download the rest of the disc in the background. */
   start() {
     this.started = true;
+    let ahead = 0;
     const worker = async () => {
       let fails = 0;
-      while (!this.stopped) {
+      while (!this.stopped && ahead < benchAhead()) {
         const run = this.nextRun();
         if (!run) return;
         const [a, b] = run;
@@ -143,6 +183,7 @@ export class DiscStream {
             const off = (i - a) * CHUNK;
             this.store(i, buf.subarray(off, Math.min(buf.length, off + CHUNK)));
           }
+          ahead += b - a + 1;
           fails = 0;
         } catch (e) {
           if (++fails > 5) { console.warn("disc stream: background download stopped", e); return; }
@@ -269,7 +310,7 @@ export class CoreFeed {
 
   async worker() {
     let fails = 0;
-    while (!this.stopped) {
+    while (!this.stopped && this.fetched < benchAhead()) {
       const run = this.nextRun();
       if (!run) return;
       const [a, b] = run;

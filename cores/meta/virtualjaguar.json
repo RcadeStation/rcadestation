@@ -1,0 +1,1 @@
+{"name":"virtualjaguar","extensions":["j64","jag","rom","abs","cof","bin","prg","zip"],"makeoptions":{"arguments":[],"buildpath":"./","makescript":"Makefile"},"options":{},"save":"srm","license":"LICENSE","repo":"https://github.com/libretro/virtualjaguar-libretro"}

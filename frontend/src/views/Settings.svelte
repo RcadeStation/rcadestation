@@ -123,6 +123,8 @@
     return saveSite({ ice: { ...(admin.settings.ice || {}), ...patch } });
   }
   $effect(() => { if (tab === "site" && app.user?.is_admin) loadUpdate(); });
+  // phones: keep the chosen tab in view in the sideways tab strip
+  $effect(() => { tab; queueMicrotask(() => document.querySelector(".settings .tabs button.on")?.scrollIntoView({ block: "nearest", inline: "center" })); });
   let rankEdit = $state(structuredClone(DEFAULT_RANKS));
   $effect(() => { if (admin.settings?.ranks) rankEdit = structuredClone($state.snapshot(admin.settings.ranks)); });
   async function saveRanks() {
@@ -187,7 +189,7 @@
   <section class="panel" class:wide={tab === "corehealth"}>
     {#if tab === "display"}
       <h2>Look & feel</h2>
-      {#each ["Colour", "Neutral", "Monochrome"] as grp}
+      {#each ["Color", "Neutral", "Monochrome"] as grp}
         <div class="tgroup">{grp}</div>
         <div class="themes">
           {#each THEMES.filter((t) => t.group === grp) as t}
@@ -302,7 +304,7 @@
         </div>
       {/if}
       <div class="opt">
-        <div><b>Hardcore mode</b><div class="muted">No save states, rewind or slow motion while achievements are active. This takes effect once achievements can unlock in RcadeStation.</div></div>
+        <div><b>Hardcore mode</b><div class="muted">No save states, rewind, slow motion or 3D view while achievements are active. This takes effect once achievements can unlock in RcadeStation.</div></div>
         <label class="toggle"><input type="checkbox" bind:checked={p.ra.hardcore} onchange={savePrefs} /><span></span></label>
       </div>
       <div class="opt">
@@ -344,6 +346,13 @@
     {:else if tab === "library"}
       <h2>Library</h2>
       <ScanPanel ondone={loadAdmin} />
+      <div class="opt">
+        <div><b>Watch folders for new games</b><div class="muted">Like Plex: every few minutes each folder's file list is checked (nothing is opened), and a folder that changed is scanned on its own, so games copied to your shares appear by themselves. A share that's offline is left alone.</div></div>
+        <select class="input" aria-label="Watch folders" value={admin.settings.library_watch?.enabled === false ? "0" : String(admin.settings.library_watch?.minutes || 5)}
+          onchange={(e) => { const m = +e.currentTarget.value; saveSite({ library_watch: m ? { enabled: true, minutes: m } : { enabled: false } }); }}>
+          <option value="1">Every minute</option><option value="5">Every 5 minutes</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="0">Off</option>
+        </select>
+      </div>
       <div class="opt">
         <div><b>One version of each game</b><div class="muted">Hide extra regions and revisions of the same game (keeps USA, then World, Europe, Japan; newest revision; never betas or hacks).
           Files on your shares are never touched. {admin.settings.duplicates_hidden ? `${admin.settings.duplicates_hidden.toLocaleString()} versions hidden.` : ""} Arcade sets are left alone.</div></div>
@@ -516,6 +525,31 @@
             value={admin.settings.ra_site?.key || ""} onchange={(e) => saveSite({ ra_site: { ...(admin.settings.ra_site || {}), key: e.currentTarget.value } })} placeholder="Web API key" />
         </div>
       </div>
+      <div class="opt">
+        <div><b>Translation (beta)</b><div class="muted">Japanese games on every system can show English in their own text boxes (Translate in the game menu, or F6).
+          Each line is translated once and kept for everyone, so a free plan goes a long way. <b>DeepL</b> is recommended: its free API plan covers 500,000 characters a month; sign up at
+          <a href="https://www.deepl.com/pro-api" target="_blank" rel="noopener">deepl.com/pro-api</a> and copy the key from your account's API Keys tab.
+          An <b>LLM</b> can use any OpenAI-compatible address, such as Ollama (<span class="mono">http://your-pc:11434/v1</span>) or a paid API.</div></div>
+        <div class="stack-sm">
+          <select class="input" aria-label="Translation service" value={admin.settings.translate?.provider || "off"}
+            onchange={(e) => saveSite({ translate: { ...(admin.settings.translate || {}), provider: e.currentTarget.value } })}>
+            <option value="off">Off (only lines already translated)</option>
+            <option value="deepl">DeepL (recommended)</option>
+            <option value="openai">LLM (OpenAI-compatible)</option>
+          </select>
+          {#if admin.settings.translate?.provider === "deepl"}
+            <input class="input mono" type="password" name="rcade-deepl-key" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-label="DeepL API key"
+              value={admin.settings.translate?.deepl_key || ""} onchange={(e) => saveSite({ translate: { ...(admin.settings.translate || {}), deepl_key: e.currentTarget.value } })} placeholder="DeepL API key (free keys end in :fx)" />
+          {:else if admin.settings.translate?.provider === "openai"}
+            <input class="input mono" type="text" name="rcade-llm-url" autocomplete="off" spellcheck="false" aria-label="LLM address"
+              value={admin.settings.translate?.openai_url || ""} onchange={(e) => saveSite({ translate: { ...(admin.settings.translate || {}), openai_url: e.currentTarget.value } })} placeholder="http://your-pc:11434/v1" />
+            <input class="input mono" type="text" name="rcade-llm-model" autocomplete="off" spellcheck="false" aria-label="LLM model"
+              value={admin.settings.translate?.openai_model || ""} onchange={(e) => saveSite({ translate: { ...(admin.settings.translate || {}), openai_model: e.currentTarget.value } })} placeholder="Model, e.g. qwen3:30b-instruct" />
+            <input class="input mono" type="password" name="rcade-llm-key" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-label="LLM API key"
+              value={admin.settings.translate?.openai_key || ""} onchange={(e) => saveSite({ translate: { ...(admin.settings.translate || {}), openai_key: e.currentTarget.value } })} placeholder="API key (if it needs one)" />
+          {/if}
+        </div>
+      </div>
       {#each localPanels as Panel}<Panel />{/each}
       <div class="opt">
         <div><b>Re-run setup wizard</b></div>
@@ -548,7 +582,7 @@
       <p class="muted small">{upd.status?.updater ? "One-click updates are on (the updater helper is running)." : "One-click updates need the updater helper from the standard docker-compose.yml; without it, update with: docker compose pull && docker compose up -d"}</p>
 
       <h3 style="margin-top:2rem">Ranks</h3>
-      <p class="muted">What each rank is called and its colour in the player list. What a rank can do stays the same:
+      <p class="muted">What each rank is called and its color in the player list. What a rank can do stays the same:
         {rank("contributor").plural.toLowerCase()} upload missing games, {rank("curator").plural.toLowerCase()} also hand out the {rank("contributor").name} rank, admins run the site.</p>
       <div class="ranks">
         {#each Object.keys(DEFAULT_RANKS) as k (k)}
@@ -557,7 +591,7 @@
             <span class="rank-what">{k === "member" ? "Everyone else" : DEFAULT_RANKS[k].name}</span>
             <input class="input" maxlength="24" placeholder={DEFAULT_RANKS[k].name} bind:value={r.name} aria-label={`${k} name`} />
             <input class="input" maxlength="24" placeholder={DEFAULT_RANKS[k].plural} bind:value={r.plural} aria-label={`${k} plural`} />
-            <input type="color" value={r.color || "#c8c8d8"} oninput={(e) => (r.color = e.currentTarget.value)} aria-label={`${k} colour`} />
+            <input type="color" value={r.color || "#c8c8d8"} oninput={(e) => (r.color = e.currentTarget.value)} aria-label={`${k} color`} />
             <span class="rank-prev" style:color={r.color || null}>{r.plural || DEFAULT_RANKS[k].plural}</span>
           </div>
         {/each}
@@ -598,6 +632,10 @@
   .opt { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .opt .input { max-width: 300px; }
   .opt .muted { font-size: 0.85rem; margin-top: 0.15rem; }
+  /* the text takes the room, the switch stays in one column at the right edge (a long
+     description used to push it down under the text, on the left) */
+  .opt > div:first-child { flex: 1 1 18rem; min-width: 0; max-width: 46rem; }
+  .opt > .toggle { flex: none; margin-left: auto; }
   input[type="range"] { width: 260px; accent-color: var(--accent-2); }
   .tgroup { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 1.2rem 0 0.6rem; }
   .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0.8rem; margin-bottom: 1rem; }
@@ -626,5 +664,16 @@
   .sysc .m { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; }
   .small { font-size: 0.82rem; }
   .avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--grad); color: #fff; font-weight: 700; }
-  @media (max-width: 860px) { .settings { grid-template-columns: 1fr; } .tabs { position: static; display: flex; flex-wrap: wrap; } .tabs .group { display: none; } }
+  @media (max-width: 860px), (max-height: 500px) and (pointer: coarse) {
+    .settings { grid-template-columns: 1fr; gap: 1rem; }
+    /* phones: the tabs become one strip that scrolls sideways, not three rows */
+    .tabs { position: static; display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -1rem; padding: 0 1rem;
+      mask-image: linear-gradient(90deg, transparent, #000 1rem, #000 calc(100% - 1.5rem), transparent); }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tabs button { flex: none; white-space: nowrap; }
+    .tabs .group { display: none; }
+    .rank-row { grid-template-columns: 1fr 1fr 44px; }
+    .rank-what { grid-column: 1 / -1; margin-top: 0.4rem; }
+    .rank-prev { display: none; }
+  }
 </style>

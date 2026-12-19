@@ -98,6 +98,17 @@ void main() {
 
 export const GB_SHADER_ID = "gameboy-lcd.glslp";
 
+/** "Game Boy greens": the same four-green mapping with no pixel grid, in the
+ *  greens the link cable's second screen uses (LinkScreen.svelte), so both
+ *  screens match. Clean flat pixels at any size. */
+export const GB_GREENS_ID = "gameboy-greens.glslp";
+const GREENS_GLSL = GLSL
+  .replace("const vec3 P0 = vec3(0.059, 0.188, 0.059);", "const vec3 P0 = vec3(0.118, 0.235, 0.031);")
+  .replace("const vec3 P1 = vec3(0.188, 0.384, 0.188);", "const vec3 P1 = vec3(0.224, 0.329, 0.051);")
+  .replace("const vec3 P2 = vec3(0.545, 0.675, 0.059);", "const vec3 P2 = vec3(0.447, 0.537, 0.055);")
+  .replace("const vec3 P3 = vec3(0.608, 0.737, 0.059);", "const vec3 P3 = vec3(0.580, 0.627, 0.024);")
+  .replace("float strength = clamp((scale - 2.0) / 3.0, 0.0, 1.0);", "float strength = 0.0;");
+
 /** "Game Boy dot matrix": a one-pass port of Harlequin's Game Boy Classic
  *  shader (GPL-3+), served from /shaders/gameboy/ with its paper texture. */
 export const HARLEQUIN_ID = "gameboy.glslp";
@@ -134,7 +145,31 @@ export async function registerGbShader() {
       shader: { type: "text", value: 'shaders = 1\nshader0 = "gameboy-lcd.glsl"\nfilter_linear0 = false\n' },
       resources: [{ name: "gameboy-lcd.glsl", type: "text", value: GLSL }],
     },
+    [GB_GREENS_ID]: {
+      shader: { type: "text", value: 'shaders = 1\nshader0 = "gameboy-greens.glsl"\nfilter_linear0 = false\n' },
+      resources: [{ name: "gameboy-greens.glsl", type: "text", value: GREENS_GLSL }],
+    },
   };
   try { extra[HARLEQUIN_ID] = await harlequin(); } catch (e) { console.warn("[shaders] Game Boy dot matrix unavailable:", e); }
   window.EJS_shaders = { ...(window.EJS_shaders || {}), ...extra };
+}
+
+/**
+ * The color a Game Boy shader turns a picture color into, for drawing over the picture what
+ * the shader can't see (live translation's English): null when shaderId isn't a Game Boy one.
+ * Approximate (no grid, no paper), the colors are what matter.
+ */
+export function gbTint(shaderId) {
+  const lum = (c) => (c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114) / 255;
+  const ramp = (P) => (c) => {
+    const l = lum(c), i = Math.min(2, Math.floor(l * 3)), t = l * 3 - i;
+    return [0, 1, 2].map((k) => Math.round((P[i][k] + (P[i + 1][k] - P[i][k]) * t) * 255));
+  };
+  if (shaderId === GB_SHADER_ID) return ramp([[0.059, 0.188, 0.059], [0.188, 0.384, 0.188], [0.545, 0.675, 0.059], [0.608, 0.737, 0.059]]);
+  if (shaderId === GB_GREENS_ID) return ramp([[0.118, 0.235, 0.031], [0.224, 0.329, 0.051], [0.447, 0.537, 0.055], [0.580, 0.627, 0.024]]);
+  if (shaderId === HARLEQUIN_ID) {
+    const bg = [160, 170, 5], ink = [29 * 160 / 255, 106 * 170 / 255, 107 * 5 / 255];   // its ink is FG x BG
+    return (c) => { const l = lum(c); return [0, 1, 2].map((k) => Math.round(ink[k] + (bg[k] - ink[k]) * l)); };
+  }
+  return null;
 }

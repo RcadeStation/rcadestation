@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
   import GameGrid from "../components/GameGrid.svelte";
+  import GameTable from "../components/GameTable.svelte";
+  import { screen } from "../lib/phone.svelte.js";
   let q = $state("");
   let results = $state([]);
   let busy = $state(false);
@@ -25,7 +27,7 @@
   </div>
   {#if results.length}
     <div class="section-title">Results <span class="count">{results.length}</span></div>
-    <GameGrid games={results} showSystem />
+    {#if screen.phone}<GameTable games={results} showSystem />{:else}<GameGrid games={results} showSystem />{/if}
   {:else if q.trim().length >= 2 && !busy}
     <div class="empty">Nothing found for “{q}”.</div>
   {/if}

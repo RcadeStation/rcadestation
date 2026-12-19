@@ -53,10 +53,27 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     RCADE_DATA=/data RCADE_STATIC=/app/static RCADE_EJS=/app/emulatorjs RCADE_BROWSE_ROOT=/roms
 WORKDIR /app
-# chdman: verifies uploaded disc images and converts them to CHD
-RUN apt-get update && apt-get install -y --no-install-recommends mame-tools && rm -rf /var/lib/apt/lists/*
+# chdman: verifies uploaded disc images and converts them to CHD. mame: Sound Test's ripper runs games
+# headless to log their sound chips (backend/app/soundrip.py); its artwork, shaders, hash and plugin
+# files aren't used, so they're dropped.
+RUN apt-get update && apt-get install -y --no-install-recommends mame-tools mame && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /usr/share/games/mame/artwork /usr/share/games/mame/bgfx /usr/share/games/mame/shader /usr/share/games/mame/hash \
+      /usr/share/games/mame/plugins /usr/share/games/mame/language /usr/share/games/mame/ctrlr
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# OCR (backend/app/ocr.py): fetch its models (PP-OCRv5 for Famicom lines, PP-OCRv6 for screens) now, so the
+# server never downloads at run time, and set their denormal weights to zero: on Intel processors they made each
+# reading 20x slower. The fixed copies go to /app/ocr-models; the three downloaded originals are never read, so
+# they're removed in the same step (178 MB less image). (The wheel's own models stay: RapidOCR checks those.)
+COPY tools/ocr_denormals.py /tmp/
+RUN python -c "\
+import numpy as np; from rapidocr import RapidOCR, LangRec, OCRVersion, ModelType; \
+[print(RapidOCR(params={'Rec.lang_type': LangRec.CH, 'Rec.ocr_version': v, 'Rec.model_type': m})(np.full((64, 256, 3), 255, np.uint8), use_det=False, use_cls=False).txts) for v, m in ((OCRVersion.PPOCRV5, ModelType.MOBILE), (OCRVersion.PPOCRV5, ModelType.SERVER), (OCRVersion.PPOCRV6, ModelType.MEDIUM))]" && \
+    pip install --no-cache-dir --target /tmp/onnx onnx && \
+    M="$(python -c 'import rapidocr, os; print(os.path.dirname(rapidocr.__file__))')/models" && \
+    PYTHONPATH=/tmp/onnx python /tmp/ocr_denormals.py "$M" /app/ocr-models && \
+    rm -f "$M/PP-OCRv6_rec_medium.onnx" "$M/ch_PP-OCRv5_rec_server.onnx" "$M/ch_PP-OCRv5_rec_mobile.onnx" && \
+    rm -rf /tmp/onnx /tmp/ocr_denormals.py
 COPY backend/app ./app
 COPY --from=web /web/dist ./static
 COPY --from=ejs /ejs ./emulatorjs

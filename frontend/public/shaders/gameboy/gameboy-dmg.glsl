@@ -126,12 +126,12 @@ void main() {
               + dots(sp + vec2(0.0, gap), gap) + dots(sp - vec2(0.0, gap), gap)) / 6.0;
     sa = clamp(sa, 0.0, 1.0);
 
-    // paper background, smoothed under the dots, centred on the palette colour
+    // paper background, smoothed under the dots, centered on the palette color
     vec3 paper = COMPAT_TEXTURE(BACKGROUND, fract(gl_FragCoord.xy / 1024.0)).rgb;
     if (fa > 0.0) paper -= (paper - 0.5) * BG_SMOOTHING;
     vec3 background = clamp(BG_COLOR + mix(vec3(-1.0), vec3(1.0), paper), 0.0, 1.0);
 
-    // shadows take the ink colour as it appears on screen (as in the shader's
+    // shadows take the ink color as it appears on screen (as in the shader's
     // newer v1.2), which keeps the greens free of the raw palette's blue
     vec3 ink = FG_COLOR * BG_COLOR;
     float shadow = sa * CONTRAST * SHADOW_OPACITY;

@@ -1,4 +1,4 @@
-/* Extra colour themes. Each sets the same variables as the default theme in app.css. */
+/* Extra color themes. Each sets the same variables as the default theme in app.css. */
 
 /* ---------- neutrals & monochrome ---------- */
 :root[data-theme="graphite"] {
@@ -68,7 +68,7 @@
   --backdrop: radial-gradient(1000px 600px at 85% -10%, rgba(255,31,31,0.07), transparent 60%), #0a0000;
 }
 
-/* ---------- colour ---------- */
+/* ---------- color ---------- */
 :root[data-theme="vaporwave"] {
   --bg: #120b24; --bg-2: #1a1030; --surface-solid: #22163d; --neon: #ff71ce;
   --accent: #01cdfe; --accent-2: #b967ff; --glow: #fffb96; --sky: #05ffa1;

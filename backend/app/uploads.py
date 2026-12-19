@@ -397,7 +397,10 @@ def _store(j: dict, s, me: dict, out: Path, final: str, stem: str, name: str) ->
         # list it the way a scan would: discs of one game are grouped into one entry
         from .scanner import scan_folder
         scan = db.q1("SELECT MAX(seen_scan) m FROM games WHERE folder_id=?", (folder["id"],))
-        scan_folder(folder, (scan and scan["m"]) or 0)
+        try:
+            scan_folder(folder, (scan and scan["m"]) or 0)
+        except Exception as e:      # (the file is saved: the next scan lists it)
+            log.warning("listing %s after an upload failed: %s", folder["path"] or "/", e)
         g = db.q1("SELECT id, title FROM games WHERE folder_id=? AND (rel_path=? OR extra_files LIKE ?) ORDER BY id DESC LIMIT 1",
                   (folder["id"], final if not folder["path"] else final, f'%{final.replace("%", "")}%'))
         gid = g["id"] if g else None

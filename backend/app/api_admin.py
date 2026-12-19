@@ -8,8 +8,10 @@ from pydantic import BaseModel
 
 from . import bios, db, scanner, scraper
 from .auth import require_admin
+from .translate import public_config as translate_config
+from .watch import settings as watch_settings
 from .storage import LocalSource, SMBSource, get_source
-from .systems import BY_ID, SYSTEMS, suggest_system
+from .systems import BY_ID, SYSTEMS, family, suggest_system
 from .config import BROWSE_ROOT
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
@@ -159,10 +161,13 @@ def set_folders(body: FoldersIn):
                       " ON CONFLICT(source_id,path) DO UPDATE SET system_id=excluded.system_id",
                       (f.source_id, f.path, f.system_id))
             keep.add((f.source_id, f.path))
-            # games keep their system in sync with the folder mapping
-            c.execute("UPDATE games SET system_id=?, scraped_at=CASE WHEN system_id<>? THEN NULL ELSE scraped_at END"
+            # games keep their system in sync with the folder mapping (and get their artwork and
+            # details again, unless it's the same system under its other name: Master System, Mark III)
+            fam = sorted(family(f.system_id))
+            c.execute("UPDATE games SET system_id=?, scraped_at=CASE WHEN system_id NOT IN"
+                      f" ({','.join('?' * len(fam))}) THEN NULL ELSE scraped_at END"
                       " WHERE folder_id=(SELECT id FROM folders WHERE source_id=? AND path=?)",
-                      (f.system_id, f.system_id, f.source_id, f.path))
+                      (f.system_id, *fam, f.source_id, f.path))
         if body.replace_source is not None:
             for r in c.execute("SELECT id, source_id, path FROM folders WHERE source_id=?", (body.replace_source,)).fetchall():
                 if (r["source_id"], r["path"]) not in keep:
@@ -290,6 +295,8 @@ class SettingsIn(BaseModel):
     show_all_systems: bool | None = None   # list every playable system, even with no games yet
     igdb: dict | None = None               # {client_id, client_secret}: time to beat (igdb.py)
     ra_site: dict | None = None            # {username, key}: RetroAchievements times for viewers without their own key (beat.py)
+    translate: dict | None = None          # live translation service and keys (translate.py)
+    library_watch: dict | None = None      # {enabled, minutes}: new games show up by themselves (watch.py)
 
 
 def registration_mode() -> str:
@@ -313,6 +320,8 @@ def get_settings():
                      "client_secret": "••••••" if (db.get_setting("igdb", {}) or {}).get("client_secret") else ""},
             "ra_site": {"username": (db.get_setting("ra_site", {}) or {}).get("username", ""),
                         "key": "••••••" if (db.get_setting("ra_site", {}) or {}).get("key") else ""},
+            "translate": translate_config(),
+            "library_watch": watch_settings(),
             "setup_complete": db.get_setting("setup_complete", False),
             "ranks": get_ranks(),
             "support_link": db.get_setting("support_link", True) is not False,
@@ -352,6 +361,12 @@ def put_settings(body: SettingsIn):
             v = {"username": str(v.get("username", old.get("username", ""))).strip()[:100], "key": key[:200]}
             if v != old:   # games with no times yet: try again with the new key
                 db.run("DELETE FROM ra_progress WHERE ra_id IS NULL")
+        if k == "library_watch":
+            from .watch import clean as clean_watch
+            v = clean_watch(v)
+        if k == "translate":
+            from .translate import clean_config
+            v = clean_config(v)
         if k == "ranks":
             from .ranks import clean
             try:

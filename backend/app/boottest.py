@@ -16,7 +16,7 @@ the server refuses anything it tries to change (see read_only_guard in main.py).
 
 Results:
   pass     the game started, frames advance and the picture isn't blank
-  blank    the game runs, but the picture stayed one colour the whole time
+  blank    the game runs, but the picture stayed one color the whole time
   stalled  the game started, but its frame counter stopped
   nostart  the emulator runs, but still shows the console's own "nothing loaded"
            screen (insert disk, BASIC's READY) at the end: the game never came up
@@ -47,7 +47,7 @@ from pydantic import BaseModel
 from . import bios, db
 from .auth import require_admin
 from .config import DATA_DIR
-from .systems import BY_ID
+from .systems import BY_ID, base_id, by_system
 
 TOKEN_FILE = DATA_DIR / ".boottest-token"
 SHOT_DIR = DATA_DIR / "boottest"
@@ -55,14 +55,32 @@ COOKIE_PREFIX = "bt."
 KEEP_SHOTS = 30             # runs whose pictures are kept
 KEEP_DAYS = 366             # how long the numbers are kept (the core health charts)
 STATUSES = ("pass", "blank", "nostart", "stalled", "fail", "skipped")
-DEFAULTS = {"enabled": True, "hour": 4, "games": {}, "extra": 2}
+DEFAULTS = {"enabled": True, "hour": 4, "games": {}, "extra": 2, "translate": 6, "translate_secs": 180,
+            "test_llm_url": "", "test_llm_model": ""}
+# games a night with the translator: DeepL's free allowance is shared with the players, so few;
+# with a local model of the admin's own (Ollama...) translating the trials, as many as a night holds
+MAX_TEXT_DEEPL, MAX_TEXT_LOCAL = 15, 40
+
+
+def max_text(s: dict) -> int:
+    return MAX_TEXT_LOCAL if s.get("test_llm_url") and s.get("test_llm_model") else MAX_TEXT_DEEPL
+
+
+def test_llm() -> dict | None:
+    """The local model the nightly trials translate with, if one is set (translate.py)."""
+    s = settings()
+    if not (s["test_llm_url"] and s["test_llm_model"]):
+        return None
+    return {"openai_url": s["test_llm_url"], "openai_model": s["test_llm_model"], "openai_key": ""}
+TEXT_RUNNER = 6             # runners from 6 on also try the translator (text trials, below)
+TEXT_GENRES = r"(?i)rpg|role|adventure|simulation|novel|strategy|text"
 MAX_EXTRA = 10
 METRIC_RUNNER = 4           # ms_frame is measured differently since runner 4: older numbers don't compare
 COMPUTERS = ("c64", "c128", "vic20", "plus4", "pet", "amiga", "zxs", "zx81", "cpc")
 STALE_RUN = 3 * 3600        # a run the runner never finished (it restarted) is closed after this
 
 NOSTART = "Still on the console's own start screen: the game didn't load"
-# Fingerprints (the runner's fp: 40x30 grey levels as hex) of "nothing loaded" screens
+# Fingerprints (the runner's fp: 40x30 gray levels as hex) of "nothing loaded" screens
 BUILTIN_IDLE: dict[str, list[str]] = json.loads((Path(__file__).parent / "boot_idle.json").read_text())
 
 _runner_seen = {"at": 0, "version": ""}
@@ -91,6 +109,13 @@ def init_tables(c) -> None:
     # "nothing loaded" screens an admin pointed out, as fingerprints (see the runner's fp)
     c.execute("CREATE TABLE IF NOT EXISTS boot_screens (id INTEGER PRIMARY KEY, system_id TEXT NOT NULL, fp TEXT NOT NULL,"
               " at INTEGER NOT NULL, UNIQUE(system_id, fp))")
+    # text trials: a Japanese game played with the translator on, nightly (text_games below)
+    c.execute("CREATE TABLE IF NOT EXISTS text_trials (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, game_id INTEGER NOT NULL,"
+              " system_id TEXT NOT NULL, title TEXT, at INTEGER NOT NULL, secs INTEGER, reads INTEGER, read_ms INTEGER,"
+              " lines INTEGER, asked INTEGER, translated INTEGER, missed INTEGER, error TEXT, shot INTEGER NOT NULL DEFAULT 0)")
+    # device benchmarks: an admin's own device playing each system's test game (bench_* below)
+    c.execute("CREATE TABLE IF NOT EXISTS device_bench (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, label TEXT NOT NULL,"
+              " device TEXT NOT NULL, results TEXT NOT NULL)")
 
 
 # ---------------------------------------------------------------- the shared secret
@@ -134,6 +159,10 @@ def settings() -> dict:
     s["hour"] = max(0, min(23, int(s.get("hour", 4))))
     s["extra"] = max(0, min(MAX_EXTRA, int(s.get("extra") or 0)))
     s["games"] = {k: int(v) for k, v in (s.get("games") or {}).items() if k in BY_ID}
+    s["test_llm_url"] = str(s.get("test_llm_url") or "").strip()[:300]
+    s["test_llm_model"] = str(s.get("test_llm_model") or "").strip()[:100]
+    s["translate"] = max(0, min(max_text(s), int(s.get("translate") or 0)))
+    s["translate_secs"] = max(60, min(600, int(s.get("translate_secs") or 180)))
     return s
 
 
@@ -146,7 +175,7 @@ def _systems() -> list[str]:
 
 def pick(system_id: str, pinned: dict | None = None) -> dict | None:
     """The game a system is tested with: the one an admin pinned, otherwise its
-    most played game (people's favourite is the one that matters most), otherwise
+    most played game (people's favorite is the one that matters most), otherwise
     the first by title. Preferred versions (not duplicates) come first."""
     gid = (pinned if pinned is not None else settings()["games"]).get(system_id)
     if gid:
@@ -175,8 +204,10 @@ def watch(system_id: str) -> int:
 
 
 def idle_screens(system_id: str) -> list[str]:
-    """Fingerprints of the system's "nothing loaded" screens."""
-    return BUILTIN_IDLE.get(system_id, []) + [r["fp"] for r in db.q("SELECT fp FROM boot_screens WHERE system_id=?", (system_id,))]
+    """Fingerprints of the system's "nothing loaded" screens (Japan's own machines: also their
+    western system's, the same core with nothing in it)."""
+    return by_system(BUILTIN_IDLE, system_id, []) + [r["fp"] for r in db.q(
+        "SELECT fp FROM boot_screens WHERE system_id IN (?, ?)", (system_id, base_id(system_id)))]
 
 
 def _job(sid: str, g: dict) -> dict:
@@ -196,6 +227,35 @@ def random_games(system_id: str, n: int, skip: int | None = None) -> list[dict]:
         got += db.q(f"SELECT g.id, g.title {base} AND b.game_id IS NOT NULL ORDER BY b.at LIMIT ?",
                     (system_id, skip or 0, n - len(got)))
     return got
+
+
+def text_games(n: int, secs: int) -> list[dict]:
+    """Japanese games to play with the translator on tonight: RPGs and adventures first (they're
+    the games people want translated, and the ones full of text), every system once before any twice,
+    never tried before first, then the ones tried longest ago. Not the home computers or arcade."""
+    ok = [i for i in _systems() if i not in COMPUTERS and i not in ("arcade", "dos", "ps2") and not bios.missing_required(i)]
+    if not ok or n <= 0:
+        return []
+    marks = ",".join("?" * len(ok))
+    rows = db.q(f"SELECT g.id, g.title, g.system_id, g.genre, MAX(t.at) last FROM games g LEFT JOIN text_trials t ON t.game_id=g.id"
+                f" WHERE g.system_id IN ({marks}) AND g.dup_of IS NULL AND g.region LIKE '%Japan%' GROUP BY g.id", ok)
+    import random
+    import re
+    random.shuffle(rows)
+    rows.sort(key=lambda r: (r["last"] or 0, not re.search(TEXT_GENRES, r["genre"] or "")))
+    # every system once first; more games than systems: a second (third...) round in the same order
+    out, picked = [], set()
+    while len(out) < n and len(picked) < len(rows):
+        systems = set()
+        for r in rows:
+            if r["id"] in picked or r["system_id"] in systems:
+                continue
+            systems.add(r["system_id"])
+            picked.add(r["id"])
+            out.append({**_job(r["system_id"], r), "secs": secs})
+            if len(out) >= n:
+                break
+    return out
 
 
 # ---------------------------------------------------------------- scheduling
@@ -279,8 +339,11 @@ def start_run(trigger: str, only: list[str] | None = None, browser: str = "", ga
     else:
         db.set_setting("boottest_request", None)
     _prune(now)
+    # the translator tried on a few Japanese games, nightly, after the boots
+    text = (text_games(s["translate"] or 6, s["translate_secs"]) if trigger == "text" else
+            text_games(s["translate"], s["translate_secs"]) if trigger == "nightly" and _runner_version(browser) >= TEXT_RUNNER else [])
     # the regular games first: if the night runs short, only random ones are missed
-    return {"run_id": rid, "games": games + extra}
+    return {"run_id": rid, "games": games + extra, "translate": text}
 
 
 def _prune(now: int | None = None) -> None:
@@ -316,6 +379,8 @@ def plan(body: PlanIn):
         return {"due": False}
     req = db.get_setting("boottest_request") or {}
     req = req if isinstance(req, dict) and why == "manual" else {}
+    if req.get("text"):
+        return {"due": True, "trigger": "text", **start_run("text", [], body.version)}
     return {"due": True, "trigger": why, **start_run(why, req.get("systems"), body.version, req.get("games"))}
 
 
@@ -382,6 +447,42 @@ def add_result(rid: int, body: ResultIn):
     return {"ok": True}
 
 
+class TextIn(BaseModel):
+    game_id: int
+    secs: int = 0
+    reads: int = 0           # pictures (or Famicom lines) read
+    read_ms: int | None = None
+    lines: int = 0           # Japanese lines found in them
+    asked: int = 0           # texts sent for translation
+    translated: int = 0      # English that came back
+    missed: int = 0          # untranslated-text reports the player sent (textlog.py)
+    error: str = ""
+    shot: str | None = None  # base64 PNG, the game at the end
+
+
+@runner.post("/runs/{rid}/text")
+def add_text(rid: int, body: TextIn):
+    _open_run(rid)
+    g = db.q1("SELECT id, title, system_id FROM games WHERE id=?", (body.game_id,))
+    if not g:
+        raise HTTPException(404, "No such game")
+    now = int(time.time())
+    tid = db.run("INSERT INTO text_trials(run_id, game_id, system_id, title, at, secs, reads, read_ms, lines, asked, translated, missed, error)"
+                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (rid, g["id"], g["system_id"], g["title"], now, body.secs, body.reads, body.read_ms,
+                                                        body.lines, body.asked, body.translated, body.missed, body.error[:300])).lastrowid
+    if body.shot:
+        try:
+            png = base64.b64decode(body.shot, validate=True)
+            if png.startswith(b"\x89PNG") and len(png) < 2_000_000:
+                d = SHOT_DIR / str(rid)
+                d.mkdir(parents=True, exist_ok=True)
+                (d / f"text-{g['id']}.png").write_bytes(png)
+                db.run("UPDATE text_trials SET shot=1 WHERE id=?", (tid,))
+        except ValueError:
+            pass
+    return {"ok": True}
+
+
 @runner.post("/runs/{rid}/finish")
 def finish(rid: int):
     r = _open_run(rid)
@@ -441,12 +542,14 @@ def overview():
 class RunIn(BaseModel):
     systems: list[str] | None = None     # None: every system
     games: list[int] | None = None       # test these games again instead
+    text: bool = False                   # only the translator's trials (Japanese games, Translate on)
 
 
 @admin.post("/run")
 def request_run(body: RunIn):
     only = [i for i in body.systems or [] if i in BY_ID] or None
-    db.set_setting("boottest_request", {"at": int(time.time()), "systems": only, "games": (body.games or [])[:200] or None})
+    db.set_setting("boottest_request", {"at": int(time.time()), "systems": only, "games": (body.games or [])[:200] or None,
+                                        "text": body.text})
     return {"ok": True}
 
 
@@ -454,6 +557,10 @@ class SettingsIn(BaseModel):
     enabled: bool | None = None
     hour: int | None = None
     extra: int | None = None     # random games per system each night
+    translate: int | None = None         # Japanese games tried with the translator each night
+    translate_secs: int | None = None
+    test_llm_url: str | None = None      # a local model (OpenAI-style address) for the trials' English
+    test_llm_model: str | None = None
     pin: dict[str, int | None] | None = None     # {system: game id, or None to go back to the automatic pick}
 
 
@@ -466,6 +573,15 @@ def put_settings(body: SettingsIn):
         s["hour"] = max(0, min(23, body.hour))
     if body.extra is not None:
         s["extra"] = max(0, min(MAX_EXTRA, body.extra))
+    if body.test_llm_url is not None:
+        s["test_llm_url"] = body.test_llm_url.strip()[:300]
+    if body.test_llm_model is not None:
+        s["test_llm_model"] = body.test_llm_model.strip()[:100]
+    if body.translate is not None:
+        s["translate"] = body.translate
+    s["translate"] = max(0, min(max_text(s), s["translate"]))
+    if body.translate_secs is not None:
+        s["translate_secs"] = max(60, min(600, body.translate_secs))
     for sid, gid in (body.pin or {}).items():
         if sid not in BY_ID:
             continue
@@ -566,6 +682,24 @@ def health(days: int = 90):
     return {"days": days, "systems": out}
 
 
+@admin.get("/text")
+def text_overview(days: int = 30):
+    """The translator's nightly trials, newest first, with the reports players' games sent."""
+    cut = int(time.time()) - max(1, min(days, 366)) * 86400
+    rows = db.q("SELECT * FROM text_trials WHERE at>=? ORDER BY at DESC LIMIT 300", (cut,))
+    s = settings()
+    return {"settings": {**{k: s[k] for k in ("translate", "translate_secs", "test_llm_url", "test_llm_model")},
+                         "max_translate": max_text(s)}, "trials": rows}
+
+
+@admin.get("/textshot/{rid}/{gid}.png")
+def text_shot(rid: int, gid: int):
+    p = SHOT_DIR / str(rid) / f"text-{gid}.png"
+    if not p.is_file():
+        raise HTTPException(404, "No picture")
+    return FileResponse(p, media_type="image/png")
+
+
 @admin.get("/gameshot/{gid}.png")
 def game_shot(gid: int):
     p = SHOT_DIR / "games" / f"{gid}.png"
@@ -582,3 +716,82 @@ def shot(rid: int, sid: str):
     if not p.is_file():
         raise HTTPException(404)
     return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+# ---------------------------------------------------------------- device benchmark
+# Admin › Core health › This device: the admin's own browser plays each system's
+# test game (the same pick as the boot tests) for a short while and measures it
+# (frontend/src/player/bench.js). The nightly numbers come from this server's own
+# test browser; these come from the phones, tablets and computers people play
+# on. Each run is kept, so devices can be compared side by side.
+BENCH_KEEP = 40
+
+
+@admin.get("/bench")
+def bench_overview():
+    from . import cores
+    last = {r["system_id"]: r["ms_frame"] for r in db.q(
+        "SELECT system_id, ms_frame FROM boot_results r WHERE ms_frame IS NOT NULL AND run_id ="
+        " (SELECT MAX(run_id) FROM boot_results WHERE system_id=r.system_id AND ms_frame IS NOT NULL)")}
+    systems = []
+    for sid in _systems():
+        g = pick(sid)
+        if not g:
+            continue
+        s = BY_ID[sid]
+        systems.append({"system_id": sid, "name": s.name, "short": s.short, "game_id": g["id"], "title": g["title"],
+                        "press": bool(s.disc), "server_ms": last.get(sid), "missing_bios": bios.missing_required(sid),
+                        "rollback": cores.certified(s.core, sid)})
+    # heaviest first: the quick run plays the ones most likely to struggle
+    systems.sort(key=lambda x: (x["server_ms"] is None, -(x["server_ms"] or 0)))
+    runs = [{**r, "device": json.loads(r["device"]), "results": json.loads(r["results"])}
+            for r in db.q("SELECT id, at, label, device, results FROM device_bench ORDER BY at DESC LIMIT ?", (BENCH_KEEP,))]
+    return {"systems": systems, "runs": runs}
+
+
+class BenchResult(BaseModel):
+    system_id: str
+    game_id: int | None = None
+    title: str | None = None
+    ms: float | None = None
+    fps: float | None = None
+    sound: float | None = None
+    worst: float | None = None
+    hitches: int | None = None
+    secs: float | None = None
+    startMs: int | None = None
+    error: str | None = None
+
+
+class BenchIn(BaseModel):
+    id: int | None = None     # a run being saved as it goes: replace its results
+    label: str = ""
+    device: dict = {}
+    results: list[BenchResult]
+
+
+@admin.post("/bench")
+def bench_save(body: BenchIn):
+    res = [r.model_dump(exclude_none=True) for r in body.results if r.system_id in BY_ID][:100]
+    if not res:
+        raise HTTPException(400, "No results to keep")
+    for r in res:
+        if r.get("error"):
+            r["error"] = r["error"][:200]
+        if r.get("title"):
+            r["title"] = r["title"][:120]
+    dev = {k: str(v)[:120] for k, v in list((body.device or {}).items())[:12]}
+    if body.id and db.q1("SELECT id FROM device_bench WHERE id=?", (body.id,)):
+        db.run("UPDATE device_bench SET label=?, device=?, results=? WHERE id=?",
+               (body.label.strip()[:60], json.dumps(dev), json.dumps(res), body.id))
+        return {"ok": True, "id": body.id}
+    rid = db.run("INSERT INTO device_bench(at, label, device, results) VALUES (?,?,?,?)",
+                 (int(time.time()), body.label.strip()[:60], json.dumps(dev), json.dumps(res))).lastrowid
+    db.run("DELETE FROM device_bench WHERE id NOT IN (SELECT id FROM device_bench ORDER BY at DESC LIMIT ?)", (BENCH_KEEP,))
+    return {"ok": True, "id": rid}
+
+
+@admin.delete("/bench/{rid}")
+def bench_delete(rid: int):
+    db.run("DELETE FROM device_bench WHERE id=?", (rid,))
+    return {"ok": True}

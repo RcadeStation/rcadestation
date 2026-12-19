@@ -1,11 +1,11 @@
 // Multiplayer transport. The host's player runs the emulator and streams the
 // canvas + game audio to each guest over WebRTC; guests send their controller
-// state back over a data channel. The site server only relays signalling.
+// state back over a data channel. The site server only relays signaling.
 
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
 
-// ------------------------------------------------------------------ signalling
-export function signalling(lobbyId, onSignal) {
+// ------------------------------------------------------------------ signaling
+export function signaling(lobbyId, onSignal) {
   let ws, closed = false, queue = [];
   let handler = onSignal;
   const open = () => {
@@ -76,7 +76,7 @@ export function host({ lobbyId, canvas, onInput, onGuests, ice }) {
   const peers = new Map(); // userId -> {pc, dc, slot}
   const video = canvas.captureStream(60);
 
-  const sig = signalling(lobbyId, async (from, data) => {
+  const sig = signaling(lobbyId, async (from, data) => {
     const peer = peers.get(from);
     if (data.hello) {
       const slot = Math.max(1, Math.min(3, Number(data.slot) || 1));
@@ -204,7 +204,7 @@ export function guest({ lobbyId, hostId, slot, name, onStream, onState, ice }) {
   const iceServers = ice?.length ? ice : ICE;
   let pc = null, dc = null, hello, sid = null;
 
-  const sig = signalling(lobbyId, async (from, data) => {
+  const sig = signaling(lobbyId, async (from, data) => {
     if (from !== hostId) return;
     if (data.offer) {
       pc?.close();

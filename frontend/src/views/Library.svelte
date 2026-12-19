@@ -7,14 +7,16 @@
   import GameRow from "../components/GameRow.svelte";
   import GameIcons from "../components/GameIcons.svelte";
   import GameTable from "../components/GameTable.svelte";
+  import { screen } from "../lib/phone.svelte.js";
   import { savePrefs, applyTheme } from "../lib/state.svelte.js";
   import SystemBanner from "../components/SystemBanner.svelte";
   import SystemContributors from "../components/SystemContributors.svelte";
   import CategoryRows from "../components/CategoryRows.svelte";
   import { CATEGORIES, categoryOf } from "../lib/genres.js";
   import { matchesCategory, categoryLabel } from "../components/CategoryRows.svelte";
+  import { VARIANTS, artId, jpName } from "../lib/japanese.js";
 
-  let { systemId = null, favorites = false } = $props();
+  let { systemId = null, favorites = false, japanese = false } = $props();
   let games = $state(null);
   let filter = $state("");
   let sort = $state("az");
@@ -22,9 +24,10 @@
   let genre = $state("");
   let deal = $state(0);     // bumps on each category pick to replay the shuffle
   // how games are shown: boxes (box art), icons (small squares) or details (one per line with stats)
-  let view = $derived(app.prefs.ui.libView || "boxes");
+  // phones keep their own choice, a list by default: box art a screen wide shows one game at a time
+  let view = $derived(screen.phone ? app.prefs.ui.libViewPhone || "details" : app.prefs.ui.libView || "boxes");
   const VIEWS = [{ id: "boxes", label: "Boxes", icon: "grid" }, { id: "icons", label: "Icons", icon: "palette" }, { id: "details", label: "Details", icon: "folder" }];
-  function setView(v) { app.prefs.ui.libView = v; savePrefs(); }
+  function setView(v) { app.prefs.ui[screen.phone ? "libViewPhone" : "libView"] = v; savePrefs(); }
   function setSize(v) { app.prefs.ui.cardSize = v; applyTheme(); savePrefs(); }
 
   let system = $derived(app.systems.find((s) => s.id === systemId) || app.shelved.find((s) => s.id === systemId));
@@ -54,6 +57,7 @@
     const qs = new URLSearchParams();
     if (systemId) qs.set("system", systemId);
     if (favorites) qs.set("favorites", "true");
+    if (japanese) qs.set("region", "Japan");
     games = await api.get(`/api/games?${qs}`);
     if (!keepFocus) setTimeout(() => autoFocus(document.querySelector("main .grid") || document.querySelector("main")), 60);
   }
@@ -64,7 +68,7 @@
     if (!games) return [];
     let list = games;
     const f = filter.trim().toLowerCase();
-    if (f) list = list.filter((g) => g.title.toLowerCase().includes(f));
+    if (f) list = list.filter((g) => g.title.toLowerCase().includes(f) || (g.aka || "").toLowerCase().includes(f));   // (aka: its names elsewhere)
     if (favOnly) list = list.filter((g) => g.fav);
     if (genre) list = list.filter((g) => matchesCategory(g, genre));
     const t = (a, b) => a.sort_title.localeCompare(b.sort_title);
@@ -86,7 +90,7 @@
 
   // favorites: one group per system, in the sidebar's order
   let groups = $derived.by(() => {
-    if (!favorites) return [];
+    if (!favorites && !japanese) return [];
     const order = new Map(app.systems.map((sys, i) => [sys.id, i]));
     const by = new Map();
     for (const g of shown) {
@@ -95,7 +99,10 @@
     }
     return [...by.entries()]
       .sort((x, y) => (order.get(x[0]) ?? 999) - (order.get(y[0]) ?? 999))
-      .map(([id, list]) => ({ id, name: app.systems.find((sys) => sys.id === id)?.name || id, games: list }));
+      .map(([id, list]) => {
+        const name = app.systems.find((sys) => sys.id === id)?.name || id;
+        return { id, name: japanese && jpName(id) ? `${jpName(id)} (${name})` : name, games: list };
+      });
   });
 </script>
 
@@ -108,12 +115,13 @@
     <SystemBanner {system} count={system.games || null} shelved />
   {:else}
   {#if system}<SystemBanner {system} count={games ? games.length : null} /><SystemContributors {system} />{/if}
+  {#if VARIANTS[systemId]}<p class="muted jpnote">Japanese games: play them in English with Translate, in the game's menu (beta).</p>{/if}
   {#if system?.experimental}
     <div class="warn" style="margin-top: 1rem">Experimental: {system.short} games may run slowly on most computers, because browsers can't run this emulator at full speed. Lighter 2D games work best.</div>
   {/if}
   {#if empty}
     <div class="card emptysys">
-      <span class="ico" style:--icon={`url(/sys-icons/${system.id}.png)`}></span>
+      <span class="ico" style:--icon={`url(/sys-icons/${artId(system.id)}.png)`}></span>
       <div class="grow">
         <h2>No {system.short} games here yet</h2>
         {#if comp}
@@ -126,21 +134,23 @@
       {#if comp}<button class="btn primary" onclick={() => window.dispatchEvent(new CustomEvent("rcade:show-missing", { detail: system.id }))}>See what's missing</button>{/if}
     </div>
   {/if}
-  {#if system && games && !empty}
-    <CategoryRows {games} selected={genre} onpick={(id) => { genre = id; deal++; }} />
-  {/if}
   {#if !empty}
-  <header class="libhead">
+  <header class="libhead" class:sys={!!system}>
     <div>
-      {#if system}<div class="maker">{genre ? (categoryLabel(genre) || genres.find((g) => g.id === genre)?.name || "Category") : "All games"} · {genre.startsWith("legend:") && sort === "az" ? "most famous first" : "A – Z"}</div>{/if}
-      {#if !system}
+      {#if japanese}
+        <div class="maker">Play in English with live translation (beta)</div>
+        <h1>Japanese games</h1>
+      {:else if !system}
         <div class="maker">Your collection</div>
         <h1>Favorites</h1>
       {/if}
-      <div class="muted">{games ? `${shown.length.toLocaleString()} of ${games.length.toLocaleString()} games` : "Loading…"}</div>
+      <!-- a system's page: its count is in the banner; here only while a filter narrows it -->
+      {#if !games}<div class="muted">Loading…</div>
+      {:else if !system || shown.length !== games.length}<div class="muted">{shown.length.toLocaleString()} of {games.length.toLocaleString()} games{#if genre} · {categoryLabel(genre) || genres.find((g) => g.id === genre)?.name}{/if}</div>{/if}
     </div>
     <div class="tools">
       <input class="input" placeholder="Filter…" bind:value={filter} />
+      {#if system && games && !empty}<CategoryRows select {games} selected={genre} onpick={(id) => { genre = id; deal++; }} />{/if}
       <select class="input" bind:value={sort} aria-label="Sort">
         <option value="az">A – Z</option>
         <option value="recent">Recently played</option>
@@ -172,7 +182,8 @@
         {/if}
       {/if}
       {#if !favorites}
-        <button class="btn" class:on={favOnly} onclick={() => (favOnly = !favOnly)}>★ {favOnly ? "Favorites" : "All"}</button>
+        <button class="btn favbtn" class:on={favOnly} onclick={() => (favOnly = !favOnly)} aria-pressed={favOnly}
+          title={favOnly ? "Showing favorites only" : "Show favorites only"} aria-label="Favorites only">★</button>
       {/if}
     </div>
   </header>
@@ -185,12 +196,12 @@
 
   {#if games === null}
     <div class="empty"><div class="spinner" style="margin:auto"></div></div>
-  {:else if shown.length && favorites}
+  {:else if shown.length && (favorites || japanese)}
     <div class="groups">
     {#each groups as grp (grp.id)}
       <section class="sysgroup">
         <h2><span>{grp.name}</span> <span class="n">{grp.games.length}</span></h2>
-        <GameRow games={grp.games} />
+        {#if screen.phone}<GameTable games={grp.games} />{:else}<GameRow games={grp.games} />{/if}
       </section>
     {/each}
     </div>
@@ -201,35 +212,43 @@
   {:else if shown.length}
     {#key deal}<GameGrid games={shown} shuffle={deal > 0} />{/key}
   {:else if !empty}
-    <div class="empty">{favorites ? "No favorites yet. Press ★ (or Y on a controller) on any game." : "No games match."}</div>
+    <div class="empty">{japanese ? "No Japanese games here yet." : favorites ? "No favorites yet. Press ★ (or Y on a controller) on any game." : "No games match."}</div>
   {/if}
   {/if}
 </div>
 
 <style>
-  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 1.5rem; flex-wrap: wrap; margin-bottom: 1.8rem; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 0.6rem 1.5rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
   .maker { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-2); font-weight: 600; }
   h1 { margin: 0.3rem 0; font-size: clamp(1.6rem, 3.5vw, 2.4rem); }
-  .tools { display: flex; gap: 0.6rem; flex-wrap: wrap; }
-  .tools .input { width: auto; min-width: 150px; }
+  .tools { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  /* a system's page: the tools first, a filter's count after them */
+  .libhead.sys { justify-content: flex-start; align-items: center; }
+  .libhead.sys > div:first-child { order: 2; }
+  .tools .input { width: auto; min-width: 0; }
+  .tools input.input { width: 130px; }
+  .tools select.input { max-width: 150px; }
   .tools { align-items: center; }
   .views { display: flex; padding: 3px; gap: 2px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
   .vbtn { all: unset; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.7rem; border-radius: 9px; font-size: 0.82rem; font-weight: 600; color: var(--muted); }
   .vbtn:hover, .vbtn:focus-visible { color: var(--text); background: var(--surface-2); }
   .vbtn.on { color: var(--text); background: var(--grad-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
   .size { display: flex; align-items: center; gap: 0.45rem; color: var(--muted); }
-  .size input { width: 110px; accent-color: var(--accent); }
-  @media (max-width: 1300px) { .vbtn span { display: none; } }
+  .size input { width: 80px; accent-color: var(--accent); }
+  .vbtn span { display: none; }      /* icons only (each has its name as a tooltip) */
   .btn.on { background: var(--grad-soft); border-color: var(--accent); }
   /* one system per line, each a horizontal row like Recently played */
   .groups { display: grid; gap: 1.4rem; }
   .sysgroup { min-width: 0; width: 100%; }
   .sysgroup h2 { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 0 0.2rem; font-size: 1.1rem; }
   .sysgroup h2 .n { font-size: 0.85rem; font-weight: 500; color: var(--muted); }
+  .jpnote { margin: 0 0 0.9rem; font-size: 0.88rem; }
+  .favbtn { padding-inline: 0.85rem; font-size: 1.05rem; line-height: 1; }
+  .favbtn:not(.on) { color: var(--muted); }
   .warn.shelf b { display: block; margin-bottom: 0.2rem; }
   .warn { margin-bottom: 1.5rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
   /* phones: the grid already fills the width, so no size slider */
-  @media (max-width: 860px) { .size { display: none; } }
+  @media (max-width: 860px), (max-height: 500px) and (pointer: coarse) { .size { display: none; } }
   .emptysys { display: flex; align-items: center; gap: 1.2rem; margin: 1.2rem 0; padding: 1.3rem 1.5rem; }
   .emptysys h2 { margin: 0 0 0.3rem; font-size: 1.15rem; }
   .emptysys p { margin: 0; }

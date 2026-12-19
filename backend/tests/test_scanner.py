@@ -28,3 +28,13 @@ def test_disc_grouping():
     assert "FF7 (USA) (Disc 2).bin" in games["FF7 (USA) (Disc 1).cue"]["extra"]
     assert games["Lone (Disc 2).chd"].get("multi") is None
     assert games["Set.m3u"]["extra"] == ["Set (Disc 1).chd", "Set (Disc 2).chd"]
+
+
+def test_lettered_and_roman_discs():
+    """PC-FX sets name discs "(Disc A)" / "(Disc II)": they group like numbers."""
+    from app.scanner import DISC_RE, _disc_no
+    for name, n in [("Voice Paradise (Japan) (Disc A)", 1), ("Voice Paradise (Japan) (Disc B)", 2),
+                    ("Zoku Hatsukoi Monogatari (Japan) (Disc II)", 2), ("Game (CD 1 of 3)", 1),
+                    ("Game - Disc 3 (USA)", 3), ("Game (Disc IV)", 4)]:
+        assert _disc_no(DISC_RE.search(name)) == n, name
+    assert DISC_RE.search("Doom (Japan) (Disc Ichi)") is None

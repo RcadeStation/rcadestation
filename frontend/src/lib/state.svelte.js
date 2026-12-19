@@ -63,7 +63,7 @@ export async function refreshStatus() {
 export async function loadSystems() {
   const all = await api.get("/api/systems");
   app.systems = all.filter((s) => !s.shelved);    // playable systems: everything that picks a game uses these
-  app.shelved = all.filter((s) => s.shelved);     // listed greyed out in the sidebar, never playable
+  app.shelved = all.filter((s) => s.shelved);     // listed grayed out in the sidebar, never playable
   return app.systems;
 }
 

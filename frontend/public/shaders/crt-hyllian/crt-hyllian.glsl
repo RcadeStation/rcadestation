@@ -24,7 +24,7 @@
     This is libretro's slang preset crt/crt-hyllian.slangp with its default
     settings, folded into one pass (multi-pass presets render black in
     EmulatorJS's WebGL build):
-      pass 0  multiLUT-linear-fast: Sony Wega 29FA310 colour LUT, input gamma 2.4
+      pass 0  multiLUT-linear-fast: Sony Wega 29FA310 color LUT, input gamma 2.4
       pass 1  crt-hyllian-base: Catmull-Rom horizontal filter with anti-ringing,
               Gaussian beam (strength 0.72 - 0.16, width 0.72..1.0), no scanlines
               above 400 lines
@@ -93,7 +93,7 @@ const mat4 invX = mat4(-0.5,  1.0, -0.5, 0.0,
                        -1.5,  2.0,  0.5, 0.0,
                         0.5, -0.5,  0.0, 0.0);
 
-// pass 0: the Sony Wega colour LUT (32x32x32, laid out as 32 tiles across)
+// pass 0: the Sony Wega color LUT (32x32x32, laid out as 32 tiles across)
 vec3 grade(vec3 c) {
     float red   = (c.r * 31.0 + 0.4999) / 1024.0;
     float green = (c.g * 31.0 + 0.4999) / 32.0;

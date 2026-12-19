@@ -1,7 +1,7 @@
 """Multiplayer lobbies over one WebSocket per browser tab.
 
 The server keeps lobbies in memory: who is in them, which controller port each
-player has, ready state and chat. It also relays WebRTC signalling between the
+player has, ready state and chat. It also relays WebRTC signaling between the
 host's player (which runs the emulator and streams it) and the guests' players
 (which send their controller input back). Game video, audio and input never
 pass through the server; they go peer to peer.
@@ -518,7 +518,7 @@ async def handle(conn: Conn, msg: dict):
             return await conn.send({"t": "error", "msg": "That lobby no longer exists."})
         return await hub.join(conn, target)
 
-    if t == "attach":  # a player iframe connecting for signalling
+    if t == "attach":  # a player iframe connecting for signaling
         conn.kind = "play"
         conn.lobby = msg.get("lobby")
         conn.tab = str(msg.get("tab") or conn.tab)[:40]

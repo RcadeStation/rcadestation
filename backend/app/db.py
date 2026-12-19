@@ -118,6 +118,28 @@ CREATE TABLE IF NOT EXISTS saves (
     rtc        INTEGER,                     -- cartridge clock (see saves.py)
     PRIMARY KEY (user_id, game_id)
 );
+
+CREATE TABLE IF NOT EXISTS soundtest_lists (     -- Sound Test playlists (kind 'fav' = the one Favorites list)
+    id       INTEGER PRIMARY KEY,
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name     TEXT NOT NULL,
+    kind     TEXT NOT NULL DEFAULT 'list',
+    items    TEXT NOT NULL DEFAULT '[]',        -- [{gid, file, track}]
+    created  INTEGER NOT NULL,
+    updated  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS soundtest_lists_user ON soundtest_lists(user_id);
+
+CREATE TABLE IF NOT EXISTS soundtest_plays (     -- what was listened to (Discover)
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    game_id  INTEGER NOT NULL,
+    file     TEXT NOT NULL,
+    track    INTEGER NOT NULL DEFAULT 0,
+    plays    INTEGER NOT NULL DEFAULT 0,
+    skips    INTEGER NOT NULL DEFAULT 0,
+    last     INTEGER NOT NULL,
+    PRIMARY KEY (user_id, game_id, file, track)
+);
 """
 
 _local = threading.local()
@@ -139,6 +161,7 @@ MIGRATIONS = [
     ("games", "series", "TEXT"),               # arcade: Street Fighter, Metal Slug, …
     ("saves", "rtc", "INTEGER"),               # cartridge clock (see saves.py)
     ("games", "famous", "INTEGER"),            # arcade: rank in the Arcade Legends list (1 = most famous)
+    ("games", "aka", "TEXT"),                  # its other names, one a line (Wikidata: wikidata.fill_other_names)
 ]
 
 
@@ -182,6 +205,9 @@ def _migrate(c: sqlite3.Connection) -> None:
     # safe core updates (see coreupdate.py)
     from .coreupdate import init_tables as init_coreupdate
     init_coreupdate(c)
+    # live translation: letter tables and translated lines (see translate.py)
+    from .translate import init_tables as init_translate
+    init_translate(c)
 
 
 def conn() -> sqlite3.Connection:

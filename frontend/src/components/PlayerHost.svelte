@@ -50,6 +50,9 @@
       }
       if (e.data?.type === "rcade:relay-done" && e.data.msg) toast(String(e.data.msg));
       if (e.data?.type === "rcade:fullscreen") toggleFs();
+      // the first touch after the back gesture took full screen away
+      if (e.data?.type === "rcade:fullscreen-on" && !document.fullscreenElement)
+        document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
       if (e.data?.type === "rcade:hud") { hudVol = Number(e.data.volume) || 0; if (!e.data.quiet) pokeHud(); }
       if (e.data?.type === "rcade:title") document.title = e.data.title;
       // in-game quick chat: the lobby in multiplayer, otherwise the people watching you
@@ -60,6 +63,37 @@
       }
     };
     window.addEventListener("message", onMsg);
+    // Phones: the system back gesture steps back through the game menu (submenu ->
+    // menu -> game, and from the game opens the menu) instead of leaving. Out of
+    // full screen it arrives as a history step: a same-URL entry catches it. In
+    // full screen, Android spends it on leaving full screen; that counts as the
+    // back step too, and full screen returns at the next touch in the game.
+    let unguard = () => {};
+    if (!p.watch && matchMedia("(pointer: coarse)").matches) {
+      history.pushState({ ...history.state, rcadeGame: true }, "");
+      guarded = true;
+      let lastBack = 0;
+      const back = () => {
+        const now = performance.now();
+        if (now - lastBack < 600) return;      // one gesture can bring both signals
+        lastBack = now;
+        frame?.contentWindow?.postMessage({ type: "rcade:sys-back" }, location.origin);
+      };
+      const onPop = () => {
+        if (leaving || !guarded) return;
+        history.pushState({ ...history.state, rcadeGame: true }, "");
+        back();
+      };
+      const onFs = () => {
+        if (document.fullscreenElement) { fsByUs = false; return; }
+        if (leaving || fsByUs) { fsByUs = false; return; }
+        back();
+        frame?.contentWindow?.postMessage({ type: "rcade:want-fullscreen" }, location.origin);
+      };
+      window.addEventListener("popstate", onPop);
+      document.addEventListener("fullscreenchange", onFs);
+      unguard = () => { window.removeEventListener("popstate", onPop); document.removeEventListener("fullscreenchange", onFs); };
+    }
     // lobby says the multiplayer game is over: guests leave; the host's own
     // player ends it itself
     const onEnd = () => { if (p.netplay?.role !== "host") close(); };
@@ -79,7 +113,7 @@
     };
     fit();
     window.addEventListener("resize", fit);
-    return () => { document.title = prevTitle; window.removeEventListener("message", onMsg); window.removeEventListener("rcade:netplay-end", onEnd); window.removeEventListener("rcade:chat", onChat); window.removeEventListener("rcade:relay-request", onRequest); window.removeEventListener("rcade:request-exit", onReqExit); window.removeEventListener("resize", fit); };
+    return () => { unguard(); document.title = prevTitle; window.removeEventListener("message", onMsg); window.removeEventListener("rcade:netplay-end", onEnd); window.removeEventListener("rcade:chat", onChat); window.removeEventListener("rcade:relay-request", onRequest); window.removeEventListener("rcade:request-exit", onReqExit); window.removeEventListener("resize", fit); };
   });
 
   let box = $state(null);       // the middle column, for the watch TV
@@ -101,9 +135,12 @@
     frame?.contentWindow?.postMessage({ type: "rcade:set-volume", volume: v }, location.origin);
   }
 
+  let guarded = false;    // our same-URL history entry is on top (phones, see onMount)
+  let leaving = false;
+  let fsByUs = false;     // a full-screen exit we asked for, not the back gesture
   function toggleFs() {
     if (p.watch) big = !big;
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement) { fsByUs = true; document.exitFullscreen().catch(() => {}); }
     else if (!p.watch || big) document.documentElement.requestFullscreen?.().catch(() => {});
   }
   // chat with the player you're watching
@@ -123,6 +160,21 @@
   }
 
   function close() {
+    leaving = true;
+    // take our history entry back off first, or the back gesture would need a
+    // second swipe later; navigating has to wait until that step has happened
+    if (guarded && history.state?.rcadeGame) {
+      guarded = false;
+      let done = false;
+      const go = () => { if (!done) { done = true; window.removeEventListener("popstate", go); finishClose(); } };
+      window.addEventListener("popstate", go);
+      setTimeout(go, 400);
+      history.back();
+      return;
+    }
+    finishClose();
+  }
+  function finishClose() {
     // Take focus back from the game frame before it goes away: removing a
     // focused iframe leaves the page itself unfocused, and the controller
     // stays ignored until the user clicks somewhere.

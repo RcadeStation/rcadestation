@@ -1,7 +1,11 @@
 <script>
   // Home: what RcadeStation does, what just landed, and what's coming.
   import Icon from "./Icon.svelte";
-  import { FEATURES } from "../lib/features.js";
+  import { featuresFor } from "../lib/features.js";
+  import { app } from "../lib/state.svelte.js";
+  // Only what this server has: its released version (a testbed also shows what's in testing),
+  // its systems with games, and translation if a service is set.
+  let F = $derived(featuresFor(app.status, app.systems));
   const STATUS = { now: "In progress", next: "Up next", later: "Planned" };
   const fmt = (d) => new Date(d + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
 </script>
@@ -9,19 +13,19 @@
 <section class="glance" aria-label="RcadeStation at a glance">
   <div class="col">
     <h3>Highlights</h3>
-    {#each FEATURES.highlights as f}
+    {#each F.highlights as f}
       <div class="item"><span class="ic"><Icon name={f.icon} size={18} /></span><div><b>{f.title}</b><p>{f.text}</p></div></div>
     {/each}
   </div>
   <div class="col">
     <h3>Just added</h3>
-    {#each FEATURES.recent as f}
-      <div class="item"><span class="date">{fmt(f.date)}</span><div><b>{f.title}</b><p>{f.text}</p></div></div>
+    {#each F.recent as f}
+      <div class="item">{#if f.testing}<span class="tag now">Testing</span>{:else}<span class="date">{fmt(f.date)}</span>{/if}<div><b>{f.title}</b><p>{f.text}</p></div></div>
     {/each}
   </div>
   <div class="col">
     <h3>Coming up</h3>
-    {#each FEATURES.upcoming as f}
+    {#each F.upcoming as f}
       <div class="item"><span class="tag {f.status}">{STATUS[f.status]}</span><div><b>{f.title}</b><p>{f.text}</p></div></div>
     {/each}
   </div>

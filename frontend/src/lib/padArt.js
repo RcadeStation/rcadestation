@@ -1,5 +1,5 @@
 // "Your controller" drawings for the controller guide: a modern pad in the
-// families and models the site recognises (see styleOf in padstyle.js), and a keyboard. Plain outlines, no logos.
+// families and models the site recognizes (see styleOf in padstyle.js), and a keyboard. Plain outlines, no logos.
 //
 // Each part names the browser labels it stands for (see BUTTON_INDEX_LABEL in
 // prefs.js): face / shoulder / trigger / select / start buttons, the D-pad's
@@ -11,7 +11,7 @@ const RS = ["RIGHT_STICK_Y:-1", "RIGHT_STICK_Y:+1", "RIGHT_STICK_X:-1", "RIGHT_S
 const DP = ["DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"];
 
 /** face buttons around (cx, cy), by browser index: 0 bottom, 1 right, 2 left, 3 top
- *  (d: distance from the centre, or [across, down] when they differ) */
+ *  (d: distance from the center, or [across, down] when they differ) */
 const face = (cx, cy, d = 40, r = 19) => {
   const [dx, dy] = Array.isArray(d) ? d : [d, d];
   return [

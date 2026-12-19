@@ -18,6 +18,7 @@
 //   center:  small buttons between the two sides (Select, Start, Mode…)
 //   reset:   a console Reset switch (not a controller button: resets the game)
 //   alt:     a variant the player can switch to in the menu (Genesis 6-button)
+import { bySystem } from "../lib/japanese.js";
 
 const B = 0, Y = 1, SEL = 2, START = 3, A = 8, X = 9, L = 10, R = 11, L2 = 12, R2 = 13, L3 = 14, R3 = 15;
 
@@ -67,7 +68,7 @@ export const TOUCH_LAYOUTS = {
  *  6-button). Fighting games get the arcade stick instead of the d-pad on every
  *  console (N64 keeps its analog stick, which its games read). */
 export function touchLayout(systemId, variant = false, fighting = false) {
-  let t = TOUCH_LAYOUTS[systemId] || SNES;
+  let t = bySystem(TOUCH_LAYOUTS, systemId) || SNES;     // (Japan's own machines: their western system's)
   if (variant && t.alt) t = { ...t, ...t.alt };
   if (t.pad !== "stick" && fighting) t = { ...t, pad: "joy8" };
   return t;

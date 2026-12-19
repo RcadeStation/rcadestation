@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#07061a" />
+  <title>RcadeStation · Can't reach the server</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #07061a; color: #eef0ff; font: 16px/1.5 system-ui, sans-serif; }
+    body { display: grid; place-items: center; padding: 24px; box-sizing: border-box; text-align: center; }
+    img { width: 96px; height: 96px; border-radius: 22px; }
+    h1 { font-size: 1.4rem; margin: 1.2rem 0 0.4rem; }
+    p { color: #a9abc9; max-width: 32ch; margin: 0 auto 1.4rem; }
+    button { font: inherit; font-weight: 600; color: #fff; border: 0; border-radius: 12px; padding: 0.75rem 1.6rem; cursor: pointer;
+      background: linear-gradient(120deg, #3b6bff, #a44bff); }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/icon-192.png" alt="" />
+    <h1>Can't reach RcadeStation</h1>
+    <p>Check your connection, or the server may be restarting. Your games and saves are safe on the server.</p>
+    <button onclick="location.reload()">Try again</button>
+  </main>
+  <script>window.addEventListener("online", function () { location.reload(); });</script>
+</body>
+</html>

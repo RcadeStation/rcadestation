@@ -14,7 +14,7 @@
 
 <div class="relay-cards" data-nav-scope={shown.length && app.playing === null ? true : undefined}>
   {#each shown as o (o.turn)}
-    <div class="card rc" class:grab={o.grab} role="alertdialog" aria-label={o.grab ? "Take the controller" : "Your turn in a relay"}>
+    <div class="card rc" class:grab={o.grab} role="alertdialog" aria-label={o.grab ? "Take the controller" : "Your turn to play"}>
       {#if o.relay.game?.cover}<img src={media(o.relay.game.cover)} alt="" />{/if}
       <div class="body">
         <div class="eyebrow">{o.grab ? "Pass the controller · up for grabs!" : "Pass the controller · your turn!"}</div>

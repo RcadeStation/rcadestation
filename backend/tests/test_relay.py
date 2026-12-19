@@ -204,5 +204,5 @@ def test_chat_is_kept_with_system_lines_and_requests():
     assert client.post(f"/api/relays/{rid}/request").status_code == 409   # not in the queue
     chat = client.get(f"/api/relays/{rid}/chat").json()
     texts = [m["text"] for m in chat]
-    assert texts[0] == "ann started the relay." and "hi all" in texts and "bob would like a turn." in texts
+    assert texts[0] == "ann started the session." and "hi all" in texts and "bob would like a turn." in texts
     assert next(m for m in chat if m["text"] == "hi all")["user"]["name"] == "bob"

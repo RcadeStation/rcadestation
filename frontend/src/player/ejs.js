@@ -3,6 +3,7 @@ import { PACK_EXT, unpackSaves } from "./memstick.js";
 import * as romCache from "./romCache.js";
 import * as discStream from "./discStream.js";
 import { readLabel } from "../lib/padfix.js";
+import { baseId } from "../lib/japanese.js";
 // Bridge between RcadeStation and EmulatorJS.
 //
 // EmulatorJS is configured through window.EJS_* globals and then driven
@@ -58,7 +59,7 @@ export function pacingFor(hz) {
 
 // A bigger audio buffer for heavy systems: a slow frame (a busy scene, a disc
 // read) no longer runs the sound dry. Sound only: the emulation is unchanged.
-const AUDIO_LATENCY = { psx: 128, psp: 128, nds: 128 };
+const AUDIO_LATENCY = { psx: 128, psp: 128, nds: 128, saturn: 128 };
 // Sync games (multiplayer, link cable, pass the controller) write sound without
 // waiting, and a late refresh on a busy page runs a small buffer dry: room for
 // the 80 ms cushion sync.js keeps (audioCushion), and the same again.
@@ -301,7 +302,7 @@ export async function fetchRom(url) {
 }
 
 export function loadEmulator({ cfg, element, controls, options, volume, color, threads, saveBytes, saveName, saveRtc = 0, hooks = {}, pacing, netplay = false, link = null }) {
-  patchGameManager(retroarchExtra(cfg.prefs_video, pacing, cfg.system?.id, netplay));
+  patchGameManager(retroarchExtra(cfg.prefs_video, pacing, baseId(cfg.system?.id), netplay));
   patchMultiDisc();
   romCache.dropOldEjsCache();
 
@@ -313,13 +314,17 @@ export function loadEmulator({ cfg, element, controls, options, volume, color, t
   Object.assign(window, {
     EJS_player: element,
     EJS_core: cfg.core,
-    EJS_controlScheme: CONTROL_SCHEME[cfg.system?.id] || "",
+    EJS_controlScheme: CONTROL_SCHEME[baseId(cfg.system?.id)] || "",     // (the Mega Drive: the Genesis pad)
     EJS_gameUrl: cfg.rom_url,
     EJS_gameName: cfg.rom_name.replace(/\.[^.]+$/, ""),
     EJS_gameID: cfg.game.id,
     EJS_biosUrl: cfg.bios_url || "",
     // bins of a cue sheet / discs of a playlist, placed next to the main file
     EJS_externalFiles: cfg.external_files || {},
+    // EmulatorJS writes a CD cue sheet for an unzipped game whenever the core lists .cue or
+    // .m3u, and boots that instead of the game. Only disc systems want it: the Amstrad CPC
+    // (cap32 takes .m3u disk lists) got a cue it can't read and sat at BASIC's "Ready".
+    EJS_disableCue: cfg.system?.disc ? undefined : true,
     EJS_pathtodata: cfg.ejs_path || EJS_DATA,
     EJS_startOnLoaded: true,
     EJS_threads: !!threads,
@@ -421,6 +426,13 @@ export function parseCoreOptions(text) {
 // Also thread counts for cores built without threads: DeSmuME's "CPU cores"
 // above 1 froze the page for good (it waits on worker threads that can't exist).
 export const BLOCKED_OPTION = /(^desmume_num_cores$|game_?genie|_genie$|cheat|show_adv|advanced_options|show_.*options|^snes9x_layer_|^snes9x_gfx_(clip|transp)$|^snes9x_region$|^fceumm_region$|^genesis_plus_gx(_wide)?_(lock_on|region_detect)$|^fbneo-neogeo-mode$|^fbneo-allow-patched-romsets$)/i;
+
+/** Options fixed while a game is played in sync (rollback multiplayer): settings whose effects
+ *  aren't all in the save state, so a rollback can't replay them exactly and the players' states
+ *  drift apart (each drift check then re-sends the whole state). FCEUmm's High/Very High sound
+ *  keeps a 160 KB sample buffer out of its states: in a native rollback test, Contra's states
+ *  differed in 2,738 of 3,000 frames with it, none on Low. Hidden from the game menu meanwhile. */
+export const SYNC_OPTIONS = { fceumm_sndquality: "Low" };
 
 /** Drop blocked keys from a set of core options (saved prefs, or a host's). */
 export const allowedOptions = (opts) => Object.fromEntries(Object.entries(opts || {}).filter(([k]) => !BLOCKED_OPTION.test(k)));

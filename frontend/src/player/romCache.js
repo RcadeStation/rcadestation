@@ -72,6 +72,7 @@ export async function get(url) {
 
 /** Store a downloaded file (in the background; failures only cost a re-download). */
 export async function put(url, data) {
+  if (window.__rcadeNoKeep) return;     // the device benchmark keeps nothing
   try {
     const size = data instanceof Blob ? data.size : data.byteLength;
     if (size < MIN_SIZE) return;

@@ -1,4 +1,4 @@
-// Rank names and colours, as the site's admins set them (Settings > Site).
+// Rank names and colors, as the site's admins set them (Settings > Site).
 import { app } from "./state.svelte.js";
 
 export const DEFAULT_RANKS = {

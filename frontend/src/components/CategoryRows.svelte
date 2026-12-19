@@ -25,7 +25,8 @@
   // Category bubbles under a system's banner. "All Games" first, then each
   // genre present in this library, A-Z. Arcade also gets Popular (Arcade
   // Legends, by decade), Series and Decade rows. Picking one filters the library below.
-  let { games, selected = "", onpick } = $props();
+  // select: one dropdown (the library's toolbar) instead of rows of bubbles
+  let { games, selected = "", onpick, select = false } = $props();
 
   let chips = $derived.by(() => {
     const n = new Map();
@@ -56,14 +57,30 @@
     return [...n.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([sname, c]) => ({ id: `series:${sname}`, name: sname, total: c }));
   });
-  let labelled = $derived(legends.length > 0 || series.length > 0);
+  let labeled = $derived(legends.length > 0 || series.length > 0);
 </script>
 
-{#if chips.length || legends.length}
-  <div class="rows" class:labelled>
+{#if select && (chips.length || legends.length)}
+  <select class="input genre" aria-label="Genre" value={selected} onchange={(e) => onpick?.(e.currentTarget.value)}>
+    <option value="">All genres ({games.length.toLocaleString()})</option>
+    {#if legends.length}
+      <optgroup label="Popular">{#each legends as c (c.id)}<option value={c.id}>{c.name} ({c.total})</option>{/each}</optgroup>
+    {/if}
+    {#if chips.length}
+      <optgroup label="Genre">{#each chips as c (c.id)}<option value={c.id}>{c.name} ({c.total})</option>{/each}</optgroup>
+    {/if}
+    {#if series.length}
+      <optgroup label="Series">{#each series as c (c.id)}<option value={c.id}>{c.name} ({c.total})</option>{/each}</optgroup>
+    {/if}
+    {#if decades.length > 1}
+      <optgroup label="Decade">{#each decades as c (c.id)}<option value={c.id}>{c.name} ({c.total})</option>{/each}</optgroup>
+    {/if}
+  </select>
+{:else if chips.length || legends.length}
+  <div class="rows" class:labeled>
     {#if chips.length}
       <div class="crow">
-        {#if labelled}<span class="lab">Genre</span>{/if}
+        {#if labeled}<span class="lab">Genre</span>{/if}
         <div class="chips">
           <button class="chip-btn" class:on={!selected} onclick={() => onpick?.("")}>All Games <span>{games.length}</span></button>
           {#each chips as c (c.id)}
@@ -106,6 +123,7 @@
 {/if}
 
 <style>
+  .genre { width: auto; min-width: 0; max-width: 165px; }
   .rows { display: grid; gap: 0.55rem; margin-bottom: 1.4rem; }
   .crow { display: flex; gap: 0.8rem; align-items: baseline; }
   .crow .chips { flex: 1; min-width: 0; }

@@ -40,14 +40,22 @@ class Source:
     def open(self, rel: str) -> BinaryIO: ...
     def size(self, rel: str) -> int: ...
 
-    def walk(self, rel: str) -> Iterator[Entry]:
-        """Yield every file below rel (depth-first)."""
-        stack = [_clean(rel)]
+    def walk(self, rel: str, failed: list[str] | None = None) -> Iterator[Entry]:
+        """Yield every file below rel (depth-first). If rel itself can't be listed the
+        OSError is raised: a share that's offline or a folder that was renamed isn't an
+        empty folder. A folder further down that can't be listed is skipped, and its path
+        added to `failed`, so a scan can tell its files apart from deleted ones."""
+        root = _clean(rel)
+        stack = [root]
         while stack:
             d = stack.pop()
             try:
                 entries = self.listdir(d)
             except OSError:
+                if d == root:
+                    raise
+                if failed is not None:
+                    failed.append(d)
                 continue
             for e in entries:
                 if e.name.startswith("."):

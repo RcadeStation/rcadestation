@@ -18,7 +18,7 @@ PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 32).decode()
 @pytest.fixture(autouse=True)
 def fresh():
     db.conn().execute("PRAGMA foreign_keys=OFF")
-    for t in ("boot_results", "boot_runs", "boot_games", "boot_screens", "core_update_log", "games", "play_stats"):
+    for t in ("boot_results", "boot_runs", "boot_games", "boot_screens", "core_update_log", "games", "play_stats", "device_bench"):
         db.run(f"DELETE FROM {t}")
     db.set_setting("enabled_systems", ["nes", "snes", "psx"])
     db.set_setting("boottest", None)
@@ -158,6 +158,25 @@ def test_marked_screen_counts_as_not_loaded():
     boottest.mark_screen(boottest.ScreenIn(run_id=1, system_id="nes"))
     assert {r["system_id"]: r["status"] for r in db.q("SELECT * FROM boot_results")} == {"nes": "nostart", "snes": "pass"}
     assert "0f0f" in boottest.idle_screens("nes") and "0f0f" not in boottest.idle_screens("snes")
+    assert "0f0f" in boottest.idle_screens("famicom")       # Japan's version: the same core, nothing in it
+
+
+def test_translation_trials_take_japans_own_machines():
+    """Japanese games under the Famicom, Super Famicom or Mega-CD are tried with the translator
+    at night too; the Mega-CD only once its Japanese BIOS is there."""
+    from app.config import BIOS_DIR
+    db.set_setting("enabled_systems", ["famicom", "sfc", "megacd"])
+    for gid, sid in ((11, "famicom"), (12, "sfc"), (13, "megacd")):
+        db.run("INSERT INTO games(id, folder_id, system_id, rel_path, file_name, title, sort_title, region)"
+               " VALUES(?, 1, ?, ?, 'g', 'G', 'g', 'Japan')", (gid, sid, f"{sid}.rom"))
+    bios = BIOS_DIR / "bios_CD_J.bin"
+    bios.unlink(missing_ok=True)
+    assert {g["system_id"] for g in boottest.text_games(5, 60)} == {"famicom", "sfc"}
+    bios.write_bytes(b"\0" * 16)
+    try:
+        assert {g["system_id"] for g in boottest.text_games(5, 60)} == {"famicom", "sfc", "megacd"}
+    finally:
+        bios.unlink()
     boottest.forget_screens("nes")
     assert "0f0f" not in boottest.idle_screens("nes")
 
@@ -196,3 +215,32 @@ def test_restarted_runner_ends_its_old_run():
     c = runner()
     assert c.post("/api/boottest/plan", json={"version": R4}).json() == {"due": False}
     assert c.post("/api/boottest/plan", json={"version": R4, "fresh": True}).json()["due"]
+
+
+def test_device_bench_plan_and_runs():
+    db.run("INSERT INTO boot_runs(id, started_at, finished_at, trigger) VALUES(7, 1, 2, 'nightly')")
+    db.run("INSERT INTO boot_results(run_id, system_id, status, ms_frame, at) VALUES(7, 'nes', 'pass', 0.9, 2)")
+    db.run("INSERT INTO boot_results(run_id, system_id, status, ms_frame, at) VALUES(7, 'snes', 'pass', 2.5, 2)")
+    plan = boottest.bench_overview()
+    assert [s["system_id"] for s in plan["systems"]] == ["snes", "nes"]       # heaviest first
+    assert plan["systems"][1]["game_id"] == 1 and plan["runs"] == []
+    out = boottest.bench_save(boottest.BenchIn(label="Tablet", device={"os": "Android", "cores": 8},
+                                               results=[{"system_id": "snes", "ms": 6.1, "fps": 60},
+                                                        {"system_id": "nope", "ms": 1},
+                                                        {"system_id": "nes", "error": "x" * 500}]))
+    runs = boottest.bench_overview()["runs"]
+    assert runs[0]["id"] == out["id"] and runs[0]["label"] == "Tablet" and runs[0]["device"]["cores"] == "8"
+    assert [r["system_id"] for r in runs[0]["results"]] == ["snes", "nes"]    # unknown systems dropped
+    assert len(runs[0]["results"][1]["error"]) == 200
+    # a run saved as it goes: the same id gets the longer list, no second run
+    again = boottest.bench_save(boottest.BenchIn(id=out["id"], label="Tablet", device={"os": "Android"},
+                                                 results=[{"system_id": "snes", "ms": 6.1}, {"system_id": "nes", "ms": 1.2},
+                                                          {"system_id": "gb", "ms": 0.5}]))
+    runs = boottest.bench_overview()["runs"]
+    assert again["id"] == out["id"] and len(runs) == 1 and len(runs[0]["results"]) == 3
+    # an id that's gone (deleted meanwhile) starts a new run
+    gone = boottest.bench_save(boottest.BenchIn(id=999, label="Phone", results=[{"system_id": "nes", "ms": 2}]))
+    assert gone["id"] != 999 and len(boottest.bench_overview()["runs"]) == 2
+    boottest.bench_delete(gone["id"])
+    boottest.bench_delete(out["id"])
+    assert boottest.bench_overview()["runs"] == []

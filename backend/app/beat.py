@@ -66,7 +66,7 @@ def _title_map(console: int, index: dict) -> dict[str, int]:
 
 
 def _ra_game_id(game: dict, c: tuple[str, str], hasher=None) -> int | None:
-    console = ra.CONSOLE.get(game["system_id"])
+    console = ra.console_id(game["system_id"])
     if console is None:
         return None
     index = ra.hash_index(console, *c)   # cached a week

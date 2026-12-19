@@ -7,6 +7,11 @@ export const SYSTEM_INFO = {
     cpu: "Ricoh 2A03 (6502) @ 1.79 MHz", ram: "2 KB + 2 KB video", res: "256 × 240", colors: "25 on screen of 54", media: "Cartridge",
     history: "Launched in Japan as the Famicom, the NES arrived in North America after the 1983 crash and almost single-handedly revived home gaming. Its strict licensing and its 'Seal of Quality' set the template for the console business, and it introduced Mario, Zelda and Metroid.",
   },
+  famicom: {
+    released: "1983 (JP)", generation: "3rd generation", sold: "19.35 million (Japan)",
+    cpu: "Ricoh 2A03 (6502) @ 1.79 MHz", ram: "2 KB + 2 KB video", res: "256 × 240", colors: "25 on screen of 54", media: "Cartridge",
+    history: "Nintendo's Family Computer, the red and white console that became the NES abroad. Its two controllers were wired to the console, the second with a microphone, and its cartridges could carry extra sound chips that the NES couldn't play. Super Mario Bros., Dragon Quest and Final Fantasy all started on it.",
+  },
   fds: {
     released: "1986 (JP)", generation: "3rd generation", sold: "4.4 million",
     cpu: "Ricoh 2A03 @ 1.79 MHz (via Famicom)", ram: "32 KB program RAM", res: "256 × 240", colors: "25 on screen of 54", media: "Quick Disk (112 KB)",
@@ -16,6 +21,11 @@ export const SYSTEM_INFO = {
     released: "1990 (JP) · 1991 (NA)", generation: "4th generation", sold: "49.1 million",
     cpu: "Ricoh 5A22 (65C816) @ 3.58 MHz", ram: "128 KB + 64 KB video", res: "256 × 224 (up to 512 × 448)", colors: "256 on screen of 32,768", media: "Cartridge",
     history: "Nintendo's 16-bit answer to the Genesis brought Mode 7 scaling, a Sony-designed sound chip, and enhancement chips like the Super FX. Many consider its library, from Super Metroid to Chrono Trigger, among the best ever made.",
+  },
+  sfc: {
+    released: "1990 (JP)", generation: "4th generation", sold: "17.17 million (Japan)",
+    cpu: "Ricoh 5A22 (65C816) @ 3.58 MHz", ram: "128 KB + 64 KB video", res: "256 × 224 (up to 512 × 448)", colors: "256 on screen of 32,768", media: "Cartridge",
+    history: "The SNES's Japanese original, with a rounder case and red, yellow, green and blue face buttons. It was the best-selling console of its generation in Japan, and many of its games, among them Dragon Quest V and Seiken Densetsu 3, weren't released in English at the time.",
   },
   n64: {
     released: "1996", generation: "5th generation", sold: "32.9 million",
@@ -57,10 +67,20 @@ export const SYSTEM_INFO = {
     cpu: "Zilog Z80 @ 3.58 MHz", ram: "8 KB + 16 KB video", res: "256 × 192", colors: "32 on screen of 64", media: "Cartridge / card",
     history: "Technically stronger than the NES, the Master System struggled in Japan and North America but was a huge success in Europe and Brazil, where it was sold for decades. Alex Kidd and Phantasy Star started here.",
   },
+  mark3: {
+    released: "1985 (JP)", generation: "3rd generation",
+    cpu: "Zilog Z80 @ 3.58 MHz", ram: "8 KB + 16 KB video", res: "256 × 192", colors: "32 on screen of 64", media: "Cartridge / card",
+    history: "Sega's third console, which went abroad as the Master System. Its FM Sound Unit add-on, a Yamaha YM2413, gave games that support it richer music; the Japanese Master System of 1987 had it built in, the western one never did.",
+  },
   md: {
     released: "1988 (JP) · 1989 (NA)", generation: "4th generation", sold: "30.75 million",
     cpu: "Motorola 68000 @ 7.67 MHz + Z80", ram: "64 KB + 64 KB video", res: "320 × 224", colors: "61 on screen of 512", media: "Cartridge",
-    history: "The Mega Drive/Genesis took on Nintendo with arcade ports, sports games and a 'Genesis does what Nintendon't' attitude. Sonic the Hedgehog made Sega a household name, and the console war it started still shapes gaming today.",
+    history: "The Genesis (the Mega Drive in Japan and Europe) took on Nintendo with arcade ports, sports games and a 'Genesis does what Nintendon't' attitude. Sonic the Hedgehog made Sega a household name, and the console war it started still shapes gaming today.",
+  },
+  megadrive: {
+    released: "1988 (JP)", generation: "4th generation", sold: "3.58 million (Japan)",
+    cpu: "Motorola 68000 @ 7.67 MHz + Z80", ram: "64 KB + 64 KB video", res: "320 × 224", colors: "61 on screen of 512", media: "Cartridge",
+    history: "Sega's 16-bit console reached Japan two years before the Super Famicom, yet came third there, behind it and the PC Engine. Some of its Japanese games never left: the original Puyo Puyo reached the West only reworked as Dr. Robotnik's Mean Bean Machine.",
   },
   gg: {
     released: "1990 (JP) · 1991 (NA)", generation: "4th generation", sold: "10.6 million",
@@ -71,6 +91,11 @@ export const SYSTEM_INFO = {
     released: "1991 (JP) · 1992 (NA)", generation: "4th generation", sold: "2.24 million",
     cpu: "Motorola 68000 @ 12.5 MHz (add-on)", ram: "768 KB", res: "320 × 224", colors: "64 on screen of 512", media: "CD-ROM",
     history: "A CD-ROM add-on for the Genesis with its own faster CPU and scaling hardware. Remembered for full-motion video experiments like Night Trap, it also hosts Sonic CD, Lunar and Snatcher with CD-quality soundtracks.",
+  },
+  megacd: {
+    released: "1991 (JP)", generation: "4th generation",
+    cpu: "Motorola 68000 @ 12.5 MHz (add-on)", ram: "768 KB", res: "320 × 224", colors: "64 on screen of 512", media: "CD-ROM",
+    history: "The Mega Drive's CD-ROM add-on, out in Japan a year before the Sega CD, with its own faster CPU and scaling hardware. Lunar: The Silver Star started here in 1992. Japanese discs start only on a Japanese unit, so its games need the Japanese BIOS.",
   },
   "32x": {
     released: "1994", generation: "5th generation", sold: "665,000",
@@ -105,7 +130,7 @@ export const SYSTEM_INFO = {
   tg16: {
     released: "1989 (NA)", generation: "4th generation", sold: "~2.5 million (North America)",
     cpu: "Hudson HuC6280 @ 7.16 MHz", ram: "8 KB + 64 KB video", res: "256 × 224 (up to 512)", colors: "482 on screen of 512", media: "TurboChip (HuCard)",
-    history: "NEC's American PC Engine, in a bigger black case with a single controller port. It lost the 16-bit war to Sega and Nintendo, but games like Bonk's Adventure, Blazing Lazers and Bomberman made it a cult favourite.",
+    history: "NEC's American PC Engine, in a bigger black case with a single controller port. It lost the 16-bit war to Sega and Nintendo, but games like Bonk's Adventure, Blazing Lazers and Bomberman made it a cult favorite.",
   },
   tgcd: {
     released: "1989 (NA)", generation: "4th generation", sold: "~200,000 (North America)",
@@ -129,7 +154,7 @@ export const SYSTEM_INFO = {
   },
   ngp: {
     released: "1998 (JP)", generation: "5th generation", sold: "Under 2 million (both models)",
-    cpu: "Toshiba TLCS-900H @ 6.14 MHz + Z80", ram: "12 KB + 4 KB", res: "160 × 152", colors: "8 shades of grey", media: "Cartridge",
+    cpu: "Toshiba TLCS-900H @ 6.14 MHz + Z80", ram: "12 KB + 4 KB", res: "160 × 152", colors: "8 shades of gray", media: "Cartridge",
     history: "SNK's first handheld had a superb clicky micro-switch joystick. It was quickly replaced by the color model within a year.",
   },
   ngpc: {
@@ -139,7 +164,7 @@ export const SYSTEM_INFO = {
   },
   ws: {
     released: "1999 (JP)", generation: "5th generation", sold: "3.5 million (all models)",
-    cpu: "NEC V30 MZ @ 3.07 MHz", ram: "16 KB", res: "224 × 144", colors: "8 shades of grey", media: "Cartridge",
+    cpu: "NEC V30 MZ @ 3.07 MHz", ram: "16 KB", res: "224 × 144", colors: "8 shades of gray", media: "Cartridge",
     history: "Gunpei Yokoi's final hardware design, made with Bandai after he left Nintendo. It runs 30+ hours on a single AA battery and can be played vertically or horizontally.",
   },
   wsc: {
@@ -170,7 +195,7 @@ export const SYSTEM_INFO = {
   jaguar: {
     released: "1993", generation: "5th generation", sold: "~150,000",
     cpu: "'Tom' & 'Jerry' custom chips + Motorola 68000", ram: "2 MB", res: "Up to 720 × 576", colors: "16.8 million", media: "Cartridge",
-    history: "Atari's final console was marketed as 'the first 64-bit system'. It was hard to program and had a thin library, but Tempest 2000, Alien vs Predator and Doom made it an enduring cult favourite.",
+    history: "Atari's final console was marketed as 'the first 64-bit system'. It was hard to program and had a thin library, but Tempest 2000, Alien vs Predator and Doom made it an enduring cult favorite.",
   },
   coleco: {
     released: "1982", generation: "2nd generation", sold: "~2 million",

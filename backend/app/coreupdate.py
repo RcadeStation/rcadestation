@@ -54,8 +54,11 @@ from .systems import SYSTEMS
 CANDIDATE_DIR = DATA_DIR / "cores-candidate"
 PREVIOUS_DIR = DATA_DIR / "cores-previous"
 DEFAULTS = {"enabled": True, "hour": 2}
-# cores an admin wants left alone (none at the moment)
-HELD: set[str] = set()
+# cores an admin wants left alone. C64 (vice_x64; vice_x64sc before), Amiga (puae) and DS (desmume)
+# are rebuilt only for speed, at the commits of the stock EmulatorJS builds they
+# replace (cores/build.sh REV): newer upstream commits could change their save
+# states, so they move only when someone rebuilds them on purpose.
+HELD: set[str] = {"vice_x64", "vice_x64sc", "puae", "desmume"}
 # threads-only builds: one file, built by cores/build_ppsspp.sh, no rollback netplay
 THREAD_CORES = {"ppsspp"}
 KEEP_LOG = 200

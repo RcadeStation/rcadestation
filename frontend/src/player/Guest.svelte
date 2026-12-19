@@ -3,7 +3,7 @@
   // player's controller to the host as their port (Player 2, 3 or 4).
   import { onMount, onDestroy } from "svelte";
   import { api, media } from "../lib/api.js";
-  import { mergePrefs, playerMapping, labelsOf, KEYBOARD } from "../lib/prefs.js";
+  import { mergePrefs, playerMapping, labelsOf, KEYBOARD, sysPrefsOf } from "../lib/prefs.js";
   import { readLabel } from "../lib/padfix.js";
   import { styleOf, menuKeys } from "../lib/padstyle.js";
   import { startGamepadNav, focusFirst } from "../lib/gamepad.js";
@@ -103,7 +103,7 @@
   /** this player's buttons, for the controller in their hands */
   function mapFor(style) {
     mapStyle = style;
-    return playerMapping(prefs.input, prefs.systems[cfg.system.id]?.controls, 0, style, cfg.system.id);
+    return playerMapping(prefs.input, sysPrefsOf(prefs, cfg.system.id)?.controls, 0, style, cfg.system.id);
   }
   function current() {
     const out = new Map();
@@ -166,7 +166,7 @@
 <div class="stage">
   <video bind:this={videoEl} playsinline autoplay class:on={!!stream} class:above-pad={showTouch && vh > vw}></video>
   {#if showTouch}
-    <TouchPad systemId={cfg?.system?.id} fighting={isFighting(cfg?.game)} variant={!!prefs?.systems[cfg?.system?.id]?.touchAlt} portrait={vh > vw} top={Math.round(vh * 0.55)}
+    <TouchPad systemId={cfg?.system?.id} fighting={isFighting(cfg?.game)} variant={!!sysPrefsOf(prefs, cfg?.system?.id)?.touchAlt} portrait={vh > vw} top={Math.round(vh * 0.55)}
       send={(slot, v) => { if (v) touch.set(slot, v); else touch.delete(slot); }}
       onmenu={() => { menu = true; setTimeout(() => focusFirst(document.querySelector(".gmenu")), 30); }} />
   {/if}

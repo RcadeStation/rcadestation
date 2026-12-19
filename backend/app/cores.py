@@ -9,23 +9,33 @@ from .config import CORES_DIR
 
 
 # Systems whose core is patched but which did not pass the two-player tests
-# yet (Sega CD: the CD drive's state is not fully captured in save states, so
-# the two machines drift apart while a disc loads).
-NOT_READY = {"segacd"}
+# yet. (Sega CD passed once its backup RAM rode along in rollback states.)
+# Saturn: too slow for rollback in a browser (2026-12-14, a fast desktop:
+# 10-17 ms a frame with netplay snapshots, against 16.7 ms for a frame), so
+# its lobbies stream from the host. Its patched core is still used for play
+# (CD music from CHD discs decodes correctly with it).
+# C64, Amiga, DS: rebuilt only for speed (lean asyncify, cores/build.sh LEAN) at the
+# commits of the stock EmulatorJS builds; their rollback was never tested, so
+# their lobbies keep streaming from the host as they did with the stock cores.
+# Amstrad CPC: cap32 built with the patch (2026-12-18) but not certified yet.
+NOT_READY = {"saturn", "c64", "amiga", "nds", "cpc"}
 
 
 # Systems that use rollback netplay but don't get the RcadeStation Certified
-# star yet: most of their games are exact, some still drift a little and rely
-# on the automatic repair (arcade: Neo Geo games).
-NOT_CERTIFIED = {"arcade"}
+# star. (Arcade is certified: boards verified exact, arcade_rollback.txt, run
+# in sync; other boards stream from the host instead.)
+NOT_CERTIFIED: set[str] = set()
 
 
+# (Japan's own machines, the Mark III say, go by their western system: base_id)
 def certified(core: str, system_id: str) -> bool:
-    return system_id not in NOT_CERTIFIED and rollback_core(core, system_id)
+    from .systems import base_id
+    return base_id(system_id) not in NOT_CERTIFIED and rollback_core(core, system_id)
 
 
 def rollback_core(core: str, system_id: str | None = None) -> bool:
-    if system_id in NOT_READY:
+    from .systems import base_id
+    if system_id and base_id(system_id) in NOT_READY:
         return False
     try:
         rep = json.loads((CORES_DIR / "reports" / f"{core}.json").read_text())
@@ -50,15 +60,16 @@ def link_family(system_id: str) -> str | None:
     """Which cable this system's games plug into ("gb", "gba", "gg", "ngp"), if the installed
     core can run two machines joined by one (cores/patches/gambatte.py, mgba.py,
     genesis_plus_gx.py, mednafen_ngp.py)."""
-    from .systems import BY_ID
+    from .systems import BY_ID, by_system
     s = BY_ID.get(system_id)
-    if not s or system_id not in LINK_SYSTEMS or not rollback_core(s.core, s.id):
+    cable = by_system(LINK_SYSTEMS, system_id)
+    if not s or not cable or not rollback_core(s.core, s.id):
         return None
     try:
         ok = bool(json.loads((CORES_DIR / "reports" / f"{s.core}.json").read_text()).get("link"))
     except (OSError, ValueError):
         return None
-    return LINK_SYSTEMS[system_id] if ok else None
+    return cable if ok else None
 
 
 def link_system(system_id: str) -> bool:

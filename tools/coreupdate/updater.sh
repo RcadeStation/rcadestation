@@ -41,7 +41,7 @@ checked() {   # checked <core> <upstream> <result> [note]
 build_one() {   # build_one <core> <installed> <rejected> <kind> <installed patch>
   core="$1"; inst="$2"; rej="$3"; kind="$4"; ipatch="$5"
   # RcadeStation's own changes to this core (same fingerprint as build.sh puts in the report)
-  patch=$(cat "$CORES_SRC/apply_patch.py" "$CORES_SRC/patches/$core.py" 2>/dev/null | sha1sum | cut -c1-12)
+  patch=$(sh "$CORES_SRC/fingerprint.sh" "$CORES_SRC" "$core")   # the same hash build.sh writes into the report
   # threads-only cores (PSP) have their own build script and give one file
   if [ "$kind" = thread ]; then
     set -- --entrypoint bash "$IMAGE" "/tools/build_$core.sh"

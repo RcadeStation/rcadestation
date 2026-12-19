@@ -19,7 +19,7 @@ export async function toggleFav(game) {
   }
 }
 
-// Gamepad shortcuts on a focused game card: Start = play, Y = favourite.
+// Gamepad shortcuts on a focused game card: Start = play, Y = favorite.
 export function focusedGameId() {
   const el = document.activeElement?.closest?.("[data-game-id]");
   return el ? Number(el.dataset.gameId) : null;

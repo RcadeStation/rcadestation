@@ -1,18 +1,19 @@
 import { styleOf } from "./padstyle.js";
+import { baseId, bySystem } from "./japanese.js";
 // User preferences (stored server-side per account) and the controller model.
 
 export const THEMES = [
-  // colour
-  { id: "sunset", name: "Chrome Sunset", group: "Colour", colors: ["#2b4bff", "#4a8cff", "#9a5cff"] },
-  { id: "neon", name: "Neon Night", group: "Colour", colors: ["#8a00ff", "#ff2e97"] },
-  { id: "vaporwave", name: "Vaporwave", group: "Colour", colors: ["#01cdfe", "#b967ff", "#ff71ce"] },
-  { id: "outrun", name: "Outrun", group: "Colour", colors: ["#fd1d53", "#ff6c11", "#f9c80e"] },
-  { id: "ocean", name: "Deep Ocean", group: "Colour", colors: ["#0d5bd7", "#1f8fff", "#3ee0d0"] },
-  { id: "mint", name: "Mint Circuit", group: "Colour", colors: ["#19e3b1", "#3fa9ff"] },
-  { id: "arcade", name: "Arcade Cabinet", group: "Colour", colors: ["#ff3b30", "#ff8a00", "#ffcc00"] },
-  { id: "crimson", name: "Crimson", group: "Colour", colors: ["#8f0d22", "#e01e3c"] },
-  { id: "royal", name: "Royal", group: "Colour", colors: ["#5b2bd9", "#7b4dff", "#f5c84c"] },
-  { id: "sakura", name: "Sakura", group: "Colour", colors: ["#e0577f", "#ff8fab", "#ffc2d1"] },
+  // color
+  { id: "sunset", name: "Chrome Sunset", group: "Color", colors: ["#2b4bff", "#4a8cff", "#9a5cff"] },
+  { id: "neon", name: "Neon Night", group: "Color", colors: ["#8a00ff", "#ff2e97"] },
+  { id: "vaporwave", name: "Vaporwave", group: "Color", colors: ["#01cdfe", "#b967ff", "#ff71ce"] },
+  { id: "outrun", name: "Outrun", group: "Color", colors: ["#fd1d53", "#ff6c11", "#f9c80e"] },
+  { id: "ocean", name: "Deep Ocean", group: "Color", colors: ["#0d5bd7", "#1f8fff", "#3ee0d0"] },
+  { id: "mint", name: "Mint Circuit", group: "Color", colors: ["#19e3b1", "#3fa9ff"] },
+  { id: "arcade", name: "Arcade Cabinet", group: "Color", colors: ["#ff3b30", "#ff8a00", "#ffcc00"] },
+  { id: "crimson", name: "Crimson", group: "Color", colors: ["#8f0d22", "#e01e3c"] },
+  { id: "royal", name: "Royal", group: "Color", colors: ["#5b2bd9", "#7b4dff", "#f5c84c"] },
+  { id: "sakura", name: "Sakura", group: "Color", colors: ["#e0577f", "#ff8fab", "#ffc2d1"] },
   // neutral
   { id: "graphite", name: "Graphite", group: "Neutral", colors: ["#1d1f23", "#5d626c", "#c9ccd4"] },
   { id: "slate", name: "Slate", group: "Neutral", colors: ["#18222b", "#46607a", "#a7b7c6"] },
@@ -34,6 +35,7 @@ export const SHADERS = [
   { id: "disabled", name: "None (sharp pixels)" },
   { id: "gameboy.glslp", name: "Game Boy dot matrix (Harlequin)", gb: true },
   { id: "gameboy-lcd.glslp", name: "Game Boy LCD (simple)", gb: true },
+  { id: "gameboy-greens.glslp", name: "Game Boy greens (no grid)", gb: true },
   { id: "gba-agb001.glslp", name: "GBA LCD (original model)", systems: ["gba"] },
   { id: "gbc-lcd.glslp", name: "Game Boy Color LCD", systems: ["gbc"] },
   { id: "ngpc-lcd.glslp", name: "Neo Geo Pocket LCD", systems: ["ngp", "ngpc"] },
@@ -44,22 +46,23 @@ export const SHADERS = [
   { id: "vb-led.glslp", name: "Virtual Boy LED", systems: ["vb"] },
   { id: "nds-lcd.glslp", name: "DS LCD", systems: ["nds"] },
   { id: "psp-lcd.glslp", name: "PSP LCD", systems: ["psp"] },
-  { id: "crt-hyllian.glslp", name: "CRT – Hyllian" },
   { id: "crt-easymode.glslp", name: "CRT – Easymode" },
-  { id: "crt-aperture.glslp", name: "CRT – Aperture grille" },
-  { id: "crt-geom.glslp", name: "CRT – Curved (Geom)" },
-  { id: "crt-mattias.glslp", name: "CRT – Mattias" },
-  { id: "crt-lottes", name: "CRT – Lottes" },
-  { id: "crt-zfast", name: "CRT – zFast (light)" },
-  { id: "crt-beam", name: "CRT – Beam" },
-  { id: "crt-caligari", name: "CRT – Caligari scanlines" },
-  { id: "crt-yeetron", name: "CRT – Yeetron" },
+  { id: "crt-hyllian.glslp", name: "CRT – Hyllian" },
+  { id: "crt-geom.glslp", name: "CRT – Curved screen" },
   { id: "sabr", name: "Smooth – SABR" },
   { id: "2xScaleHQ.glslp", name: "Smooth – 2xScaleHQ" },
   { id: "4xScaleHQ.glslp", name: "Smooth – 4xScaleHQ" },
   { id: "bicubic", name: "Smooth – Bicubic" },
   { id: "mix-frames", name: "Mix frames (LCD ghosting)" },
 ];
+
+/** CRT shaders that were offered before the list was trimmed (2026-12-16): a player who
+ *  picked one gets the nearest one still offered. */
+const RETIRED_SHADERS = {
+  "crt-aperture.glslp": "crt-easymode.glslp", "crt-mattias.glslp": "crt-easymode.glslp", "crt-lottes": "crt-easymode.glslp",
+  "crt-zfast": "crt-easymode.glslp", "crt-beam": "crt-hyllian.glslp", "crt-caligari": "crt-hyllian.glslp", "crt-yeetron": "crt-easymode.glslp",
+};
+export const currentShader = (id) => RETIRED_SHADERS[id] || id;
 
 export const ASPECTS = [
   { id: "core", name: "Original (core)" },
@@ -134,7 +137,9 @@ const keypad = (slots) => Object.entries(slots).map(([i, key]) => b(+i, `Keypad 
 const computer = (named) => RETRO_BUTTONS.map((x) => ({ i: x.i, name: named[x.i] || JOY.find((j) => j.i === x.i)?.name || x.name }));
 const GB = [b(0, "B"), b(8, "A"), b(2, "Select"), b(3, "Start"), ...DPAD];
 export const SYSTEM_BUTTONS = {
-  nes: GB, fds: GB, gb: GB, gbc: GB,
+  nes: GB, gb: GB, gbc: GB,
+  // the core turns the disk over with L (cores/patches/fceumm.py)
+  fds: [...GB.slice(0, 4), b(10, "Turn the disk over"), ...GB.slice(4)],
   gba: [...GB.slice(0, 2), b(10, "L"), b(11, "R"), ...GB.slice(2)],
   snes: SNES, nds: [...SNES, b(12, "L2 (mic/lid)")], vb: [b(0, "B"), b(8, "A"), b(10, "L"), b(11, "R"), b(2, "Select"), b(3, "Start"),
     b(4, "Left D-Pad Up"), b(5, "Left D-Pad Down"), b(6, "Left D-Pad Left"), b(7, "Left D-Pad Right"),
@@ -162,18 +167,30 @@ export const SYSTEM_BUTTONS = {
   ngp: [b(0, "A"), b(8, "B"), b(3, "Option"), ...DPAD], ngpc: [b(0, "A"), b(8, "B"), b(3, "Option"), ...DPAD],
   lynx: [b(0, "B"), b(8, "A"), b(10, "Option 1"), b(11, "Option 2"), b(3, "Pause"), ...DPAD],
 };
+// (Japan's own machines, the Super Famicom say, use their western system's entries in the
+// tables here unless they have their own: bySystem, lib/japanese.js)
 export function buttonsFor(systemId) {
-  return SYSTEM_BUTTONS[systemId] || RETRO_BUTTONS;
+  return bySystem(SYSTEM_BUTTONS, systemId) || RETRO_BUTTONS;
 }
 
-/** Controller buttons that can run fast forward or rewind (ids → standard-mapping
- *  button numbers, all held together). A lone button still reaches the game too:
- *  pick one the game doesn't use. */
-export const HOTKEY_BUTTONS = {
-  "select+rb": [8, 5], "select+rt": [8, 7], "select+lb": [8, 4], "select+lt": [8, 6],
-  rt: [7], lt: [6], rb: [5], lb: [4], r3: [11], l3: [10],
+/** Fast forward and rewind are bound like any button: a hotkey id is the standard-mapping
+ *  buttons held together, by name, joined with "+" ("select+rb", "rt", "l3"). A lone button
+ *  still reaches the game too: pick one the game doesn't use. */
+export const HOTKEY_INDEX = {
+  south: 0, east: 1, west: 2, north: 3, lb: 4, rb: 5, lt: 6, rt: 7, select: 8, start: 9, l3: 10, r3: 11,
+  up: 12, down: 13, left: 14, right: 15,
 };
-export const HOTKEYS = ["none", ...Object.keys(HOTKEY_BUTTONS)];
+/** The standard-mapping button numbers of a hotkey id (null: none, or not a hotkey). */
+export function hotkeyButtons(id) {
+  if (!id || id === "none") return null;
+  const out = id.split("+").map((t) => HOTKEY_INDEX[t]);
+  return out.every((i) => i !== undefined) ? out : null;
+}
+/** The hotkey id for buttons held together (standard-mapping numbers): Select first. */
+export function hotkeyId(indices) {
+  const names = Object.keys(HOTKEY_INDEX);
+  return [...new Set(indices)].sort((a, b) => (a === 8 ? -1 : b === 8 ? 1 : a - b)).map((i) => names[i]).join("+");
+}
 export const FF_SPEEDS = [
   { id: "2", name: "2×" }, { id: "3", name: "3×" }, { id: "4", name: "4×" }, { id: "6", name: "6×" }, { id: "unlimited", name: "As fast as possible" },
 ];
@@ -183,9 +200,22 @@ export const RW_SPEEDS = [
   { id: "1", name: "Slow (1×)" }, { id: "2", name: "Normal (2×)" }, { id: "4", name: "Fast (4×)" }, { id: "8", name: "Very fast (8×)" },
 ];
 /** Systems whose save states are small enough to keep a rewind history every
- *  few frames without slowing the game. Disc systems, N64 and newer are left out. */
+ *  few frames without slowing the game. Disc systems, N64 and newer are left out.
+ *  (Japan's own machines go by their western system: rewindSystem.) */
 export const REWIND_SYSTEMS = new Set(["nes", "fds", "snes", "gb", "gbc", "gba", "vb", "sg1000", "sms", "md", "gg", "32x",
   "pce", "tg16", "sgx", "ngp", "ngpc", "ws", "wsc", "a2600", "a5200", "a7800", "lynx", "coleco"]);
+export const rewindSystem = (systemId) => REWIND_SYSTEMS.has(baseId(systemId));
+/** A player's settings for a system: its own, else (Japan's own machines) its western system's. */
+export const sysPrefsOf = (prefs, systemId) => prefs?.systems?.[systemId] || prefs?.systems?.[baseId(systemId)];
+/** Settings for a Japanese machine the player hasn't set up yet: a copy of its western system's
+ *  (translation, text style, shader, controls...) but not its core options: those are the
+ *  machine's own (the Mark III's FM sound, which a player may have turned off on the Master
+ *  System), and a netplay guest gets exactly the host's (api_library _host_core_options). */
+export function inheritedPrefs(prefs, systemId) {
+  if (baseId(systemId) === systemId) return {};
+  const { coreOptions, ...rest } = prefs?.systems?.[baseId(systemId)] || {};
+  return structuredClone(rest);
+}
 /** The hotkey as it works on this kind of controller. The M30 has no triggers:
  *  LT and RT are its Z and C, which games use all the time, so a lone trigger
  *  becomes the shoulder button L or R there; held with Select on systems whose
@@ -211,7 +241,7 @@ export function comboTriggers(input, sysControls, p, style, systemId) {
 /** Is this hotkey held on any of these pads? */
 export function hotkeyHeld(id, pads, busy = false, combo = []) {
   return pads.some((p) => {
-    const want = HOTKEY_BUTTONS[hotkeyOn(id, styleOf(p), busy, combo)];
+    const want = hotkeyButtons(hotkeyOn(id, styleOf(p), busy, combo));
     return !!want && want.every((i) => p.buttons[i]?.pressed);
   });
 }
@@ -229,7 +259,7 @@ export const MENU_COMBOS = [
  *  them in data/media/overlays/handheld/. Without one, no shell.
  *  - alt:    a second picture to try when src isn't there (same geometry)
  *  Coordinates are in the picture's pixels:
- *  - screen: where the game goes (the border's 4x size, centred on its hole)
+ *  - screen: where the game goes (the border's 4x size, centered on its hole)
  *  - hole:   the opening in the picture (screen plus the LCD's blank margin)
  *  - view:   the part fitted to the window; the rest runs off the edges,
  *            so the game stays large while the bezel and plastic frame it
@@ -239,7 +269,7 @@ export const MENU_COMBOS = [
  *            (WonderSwan); same fields
  *  Borders from libretro's overlay-borders (Nosh01 1440 Plain, MIT) are
  *  2560x1440 and already framed on the screen, so their view is the whole picture.
- *  - lcd:    colour of the blank LCD margin around the picture, per shader
+ *  - lcd:    color of the blank LCD margin around the picture, per shader
  *            (the shader's lightest shade), "*" for the rest */
 export const SHELLS = {
   gb: {
@@ -248,7 +278,7 @@ export const SHELLS = {
     screen: { x: 1277, y: 516, w: 640, h: 576 },
     hole: { x: 1268, y: 504, w: 659, h: 600 },
     view: { x: 900, y: 200, w: 1400, h: 1130 },
-    lcd: { "gameboy.glslp": "#a0aa05", "gameboy-lcd.glslp": "#a0c00f", "*": "#ffffff" },
+    lcd: { "gameboy.glslp": "#a0aa05", "gameboy-lcd.glslp": "#a0c00f", "gameboy-greens.glslp": "#94a006", "*": "#ffffff" },
   },
   gba: {
     src: "/media/overlays/handheld/gba-border-square-4x.png",
@@ -276,7 +306,7 @@ export const SHELLS = {
     hole: { x: 1209, y: 506, w: 781, h: 588 },
     view: { x: 820, y: 300, w: 1560, h: 1060 },
     integer: true,   // whole-number height: the rows of the LCD grid stay even
-    lcd: { "*": "#1a1d22" },   // backlit glass around the picture: dark grey-blue
+    lcd: { "*": "#1a1d22" },   // backlit glass around the picture: dark gray-blue
   },
   ws: {
     src: "/media/overlays/handheld/Bandai-WonderSwan-Horizontal-Bezel-16x9-2560x1440.webp",
@@ -403,29 +433,69 @@ export const CRT_SYSTEMS = new Set([
   "3do", "arcade", "c64", "vic20", "plus4", "amiga",
 ]);
 
+/** A phone or tablet: a touch screen and no mouse or trackpad. Asked as "nothing can hover",
+ *  not "nothing is precise": a pen counts as a precise pointer, so Samsung's S Pen tablets and
+ *  phones (the Galaxy Tab S4 says any-pointer: fine) would otherwise pass for desktops. */
+export function touchOnly() {
+  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches && !matchMedia("(any-hover: hover)").matches;
+}
+
 /** The video settings for one system: the global settings, then the console's
  *  defaults (handheld LCD looks and borders always; the CRT look only while
  *  the global shader is "Console default"), then this system's own choices. */
 export function resolveVideo(video, systemId, sysPrefs, keys) {
-  const out = { ...video, ...(SYSTEM_VIDEO_DEFAULTS[systemId] || {}) };
-  if (out.shader === "auto") out.shader = CRT_SYSTEMS.has(systemId) ? CRT_SHADER : "disabled";
+  // Phones and tablets: no shader and no border unless the player picks them. A
+  // small screen scales the game by odd amounts, and the scanline and LCD-grid
+  // shaders then draw waves across it (Bug #5); a border shrinks the game further.
+  const touch = touchOnly();
+  const out = { ...video, ...(touch ? {} : bySystem(SYSTEM_VIDEO_DEFAULTS, systemId) || {}) };
+  if (out.shader === "auto") out.shader = !touch && CRT_SYSTEMS.has(baseId(systemId)) ? CRT_SHADER : "disabled";
   for (const k of keys) if (sysPrefs?.[k] !== undefined) out[k] = sysPrefs[k];
   return out;
 }
 /** Per-system core option defaults (same rule). */
 export const SYSTEM_CORE_DEFAULTS = {
-  ws: { wswan_mono_palette: "wonderswan" },   // the real panel's grey tint
+  ws: { wswan_mono_palette: "wonderswan" },   // the real panel's gray tint
   nds: { desmume_pointer_type: "touch", desmume_num_cores: "1" },   // touch: a click taps the stylus right there; 1 core: the build has no threads
   vb: { vb_right_analog_to_digital: "enabled" },   // the right stick is the pad's right D-pad (off by default, leaving it on L2/R2/L3/R3)
   gb: { gambatte_gb_colorization: "disabled" },
-  n64: { "mupen64plus-43screensize": "320x240" },   // native res: suits the CRT – Easymode default   // plain greys in, so the LCD shader can map them to green
-  // the real PlayStation boot (logo and sound) before every game, with the console's own licence text
-  psx: { pcsx_rearmed_show_bios_bootlogo: "enabled_no_pcsx" },
+  n64: { "mupen64plus-43screensize": "320x240" },   // native res: suits the CRT – Easymode default   // plain grays in, so the LCD shader can map them to green
+  // the real PlayStation boot (logo and sound) before every game, with the console's own license text
+  // no instruction-cache emulation: 16% less work a frame (Chrome, MediEvil II 4.07 -> 3.41 ms); the
+  // Formula One games that need it keep it regardless (cores/patches/pcsx_rearmed.py)
+  psx: { pcsx_rearmed_show_bios_bootlogo: "enabled_no_pcsx", pcsx_rearmed_icache_emulation: "disabled" },
+  // a busy scene skips drawing a frame instead of running the sound dry (Saturn
+  // needs 10-17 ms a frame in a browser, see ROADMAP "Saturn, smooth and then certified")
+  saturn: { yabause_frameskip: "enabled" },
+  // a Japanese console, as the Mark III was: its games' FM sound unit (YM2413) then plays
+  // (the core's FM option is "auto": on for a Japanese Master System). The region is kept
+  // off the game menu (ejs.js BLOCKED_OPTION); RetroAchievements hardcore forbids only PAL.
+  mark3: { genesis_plus_gx_region_detect: "ntsc-j" },
 };
+/** Lighter settings for phones and tablets (touch-only devices, the slowest ones), on top of the
+ * above; desktops keep the full ones. Only the sound or picture changes, never the game. */
+const TOUCH_CORE_DEFAULTS = {
+  // sound filter 420 taps instead of 1157 (treble to 14 instead of 17.6 kHz, unheard on a tablet's
+  // speaker): 8% less work a frame (Chrome, Farland Story FX 3.83 -> 3.53 ms). PC Engine's default.
+  pcfx: { pcfx_resamp_quality: "0" },
+  // the core's own title list draws 9 of the 3D games at 2x resolution and/or full-precision
+  // shading (Alien vs Predator, Doom, I-War, Hover Strike, Missile Command 3D, Cybermorph,
+  // Tempest 2000...); its "auto" can't take 2x back mid-game. Native picture instead: on the
+  // Galaxy Tab S4, I-War 23 -> 60 fps, Alien vs Predator 30 -> 55, Doom 15 -> 19. Save states
+  // are the same size and contents either way, so netplay with a desktop is unaffected.
+  jaguar: { virtualjaguar_enhancement_profile: "performance" },
+};
+/** A system's entries in a table of options: its western system's (Japan's own machines),
+ *  then its own on top. */
+const withBase = (table, systemId) => ({ ...(baseId(systemId) !== systemId ? table[baseId(systemId)] : null), ...table[systemId] });
+export function systemCoreDefaults(systemId) {
+  const base = withBase(SYSTEM_CORE_DEFAULTS, systemId);
+  return touchOnly() ? { ...base, ...withBase(TOUCH_CORE_DEFAULTS, systemId) } : base;
+}
 
 export const DEFAULT_PREFS = {
-  ui: { theme: "sunset", cardSize: 170, showTitles: true, sounds: true, tvMode: false, libView: "boxes" },   // libView: boxes | icons | details
-  video: { shader: "auto", aspect: "core", smooth: false, integer: false, rev: 1 },   // shader "auto": the console's default look
+  ui: { theme: "sunset", cardSize: 170, showTitles: true, sounds: true, tvMode: false, libView: "boxes" },   // libView: boxes | icons | details (libViewPhone: the same, phones; unset = details)
+  video: { shader: "auto", aspect: "core", smooth: false, integer: false, ambient: true, rev: 1 },   // ambient: a soft glow of the game fills the bars beside it   // shader "auto": the console's default look
   audio: { volume: 0.8 },
   input: {
     layout: "positional", menuCombo: ["guide", "select+start"], touchPad: "auto",
@@ -447,6 +517,8 @@ export function mergePrefs(p) {
   // before "Console default" existed, saved prefs carried the old default
   // shader ("disabled") whether or not it was chosen: move those over once
   if (!p?.video?.rev && out.video.shader === "disabled") out.video.shader = "auto";
+  out.video.shader = currentShader(out.video.shader);
+  for (const sp of Object.values(out.systems || {})) if (sp?.shader) sp.shader = currentShader(sp.shader);
   return out;
 }
 
@@ -474,7 +546,14 @@ const M30_SYSTEMS = {
 // Defaults for one console on every other pad. The N64's Z is a trigger under the
 // right hand's grip: RT ("" = nothing on that slot).
 const PAD_SYSTEMS = {
+  // R takes the disk out: not on a shoulder, where fast forward (Select + RB) would press it too
+  fds: { 11: "" },
   n64: { 12: "RIGHT_BOTTOM_SHOULDER", 13: "" },
+  // the Sega six-button layout, as Genesis plays: A B C along the bottom (X A B),
+  // X Y Z above (LB Y RB), L and R on the triggers. The core's own order put C
+  // on RB (Bug: Shinobi Legions jumped with RB)
+  saturn: { 0: "BUTTON_3", 8: "BUTTON_1", 11: "BUTTON_2", 1: "LEFT_TOP_SHOULDER", 9: "BUTTON_4",
+            10: "RIGHT_TOP_SHOULDER", 12: "LEFT_BOTTOM_SHOULDER", 13: "RIGHT_BOTTOM_SHOULDER" },
 };
 
 /** Which saved remap a player's pad uses. The M30's buttons are laid out unlike
@@ -490,9 +569,19 @@ export function remapKey(p, style) {
 export function playerMapping(input, sysControls, p, style, systemId) {
   // the SN30 Pro's letters already match the consoles' by position
   const layout = (style !== "sn30pro" && LAYOUTS[input.layout]) || LAYOUTS.positional;
-  const own = (style === "m30" ? M30_SYSTEMS : PAD_SYSTEMS)[systemId];
+  const own = bySystem(style === "m30" ? M30_SYSTEMS : PAD_SYSTEMS, systemId);
   const k = remapKey(p, style);
   return { ...layout, ...own, ...((input.custom || {})[k] || {}), ...((sysControls || {})[k] || {}) };
+}
+
+/** A system's remaps with one game's own on top (per player key), for playerMapping and
+ *  buildControls. Kept in the system's prefs: gameControls = {gameId: {player: {retroIndex: label}}}. */
+export function controlsFor(sysPrefs, gameId) {
+  const sys = sysPrefs?.controls || {}, game = sysPrefs?.gameControls?.[gameId];
+  if (!game) return sys;
+  const out = { ...sys };
+  for (const [k, v] of Object.entries(game)) out[k] = { ...(sys[k] || {}), ...v };
+  return out;
 }
 
 /** Build EmulatorJS `defaultControls` for 4 players. EmulatorJS takes one

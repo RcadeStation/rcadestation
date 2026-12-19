@@ -1,4 +1,4 @@
-"""What each rank is called and its colour. Admins can rename and recolour
+"""What each rank is called and its color. Admins can rename and recolor
 ranks (Settings > Site); what each rank may do is fixed (see api_contrib.py)."""
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def clean(v: dict) -> dict:
         plural = " ".join(str(r.get("plural", "")).split())[:24]
         color = str(r.get("color", "")).strip()
         if color and not _COLOR.match(color):
-            raise ValueError(f"{color} isn't a colour (use #rrggbb)")
+            raise ValueError(f"{color} isn't a color (use #rrggbb)")
         out[k] = {"name": name or DEFAULTS[k]["name"], "plural": plural or DEFAULTS[k]["plural"],
                   "color": color if (color or k == "member") else DEFAULTS[k]["color"]}
     return out

@@ -192,7 +192,7 @@ def _view(r: dict, detail: bool = False, uid: int | None = None) -> dict:
 def _relay(rid: int) -> dict:
     r = db.q1("SELECT * FROM relays WHERE id=?", (rid,))
     if not r:
-        raise HTTPException(404, "That relay doesn't exist.")
+        raise HTTPException(404, "That session doesn't exist.")
     return r
 
 
@@ -284,7 +284,7 @@ async def _end_turn(t: dict, reason: str, advance: bool = True) -> None:
         if files.get("save"):
             sets.append("has_save=1")
         db.run(f"UPDATE relays SET {', '.join(sets)} WHERE id=?", (*args, rid))
-        how = {"pass": "handed off the controller", "time": "ran out of time", "left": "left the relay",
+        how = {"pass": "handed off the controller", "time": "ran out of time", "left": "left the session",
                "skipped": "was skipped", "stopped": "finished the last turn"}.get(reason, "finished their turn")
         await _say(rid, f"{name} {how} after {_dur(played)}.")
     if advance:
@@ -342,15 +342,15 @@ async def list_relays(user=Depends(require_user)):
 async def create_relay(body: NewRelay, user=Depends(require_user)):
     g = _game(body.game_id)
     if not g or g["system_id"] not in (db.get_setting("enabled_systems", []) or []) or not BY_ID[g["system_id"]].available:
-        raise HTTPException(400, "Pick a game for the relay.")
+        raise HTTPException(400, "Pick a game to play together.")
     if body.turn_min not in TURN_MINUTES or body.window_min not in WINDOW_MINUTES or body.mode not in MODES or body.next_rule not in NEXT_RULES:
-        raise HTTPException(400, "Pick the relay's options from the lists.")
+        raise HTTPException(400, "Pick the session's options from the lists.")
     now = int(time.time())
-    title = body.title.strip()[:60] or f"{g['title']} relay"
+    title = body.title.strip()[:60] or f"{g['title']} couch session"
     cur = db.run("INSERT INTO relays(game_id, creator_id, title, turn_min, window_min, core, created_at, mode, next_rule) VALUES(?,?,?,?,?,?,?,?,?)",
                  (g["id"], user["id"], title, body.turn_min, body.window_min, BY_ID[g["system_id"]].core, now, body.mode, body.next_rule))
     rid = cur.lastrowid
-    await _say(rid, f"{user['username']} started the relay.")
+    await _say(rid, f"{user['username']} started the session.")
     db.run("INSERT INTO relay_members(relay_id, user_id, pos, joined_at) VALUES(?,?,?,?)", (rid, user["id"], 0, now))
     await _offer_next(rid, None)
     await _changed(rid)
@@ -366,7 +366,7 @@ async def get_relay(rid: int, user=Depends(require_user)):
 async def join_relay(rid: int, user=Depends(require_user)):
     r = _relay(rid)
     if r["status"] != "active":
-        raise HTTPException(400, "This relay has ended.")
+        raise HTTPException(400, "This session has ended.")
     if not db.q1("SELECT 1 FROM relay_members WHERE relay_id=? AND user_id=?", (rid, user["id"])):
         pos = (db.q1("SELECT COALESCE(MAX(pos), -1) p FROM relay_members WHERE relay_id=?", (rid,)) or {"p": -1})["p"] + 1
         db.run("INSERT INTO relay_members(relay_id, user_id, pos, joined_at) VALUES(?,?,?,?)", (rid, user["id"], pos, int(time.time())))
@@ -391,7 +391,7 @@ async def leave_relay(rid: int, user=Depends(require_user)):
 
 def _manage(r: dict, user: dict):
     if user["id"] != r["creator_id"] and not user["is_admin"]:
-        raise HTTPException(403, "Only the relay's creator (or an admin) can do that.")
+        raise HTTPException(403, "Only the session's creator (or an admin) can do that.")
 
 
 @router.post("/{rid}/skip")
@@ -417,7 +417,7 @@ async def end_relay(rid: int, body: EndRelay, user=Depends(require_user)):
     if t:
         await _end_turn(t, "stopped", advance=False)
     db.run("UPDATE relays SET status=?, ended_at=? WHERE id=?", ("done" if body.beaten else "stopped", int(time.time()), rid))
-    await _say(rid, "We beat it! 🏆" if body.beaten else "The relay has ended.")
+    await _say(rid, "We beat it! 🏆" if body.beaten else "The session has ended.")
     await _changed(rid)
     return _view(_relay(rid), True, user["id"])
 
@@ -451,7 +451,7 @@ async def start_turn(rid: int, user=Depends(require_user)):
         t = db.q1("SELECT * FROM relay_turns WHERE id=?", (t["id"],))
         await _say(rid, f"{user['username']} grabbed the controller!")
     if r["status"] != "active" or not t or t["user_id"] != user["id"]:
-        raise HTTPException(409, "It isn't your turn in this relay right now." if not (t and t["status"] == "offered") else f"{_user(t['user_id'])['name']} grabbed it first.")
+        raise HTTPException(409, "It isn't your turn in this session right now." if not (t and t["status"] == "offered") else f"{_user(t['user_id'])['name']} grabbed it first.")
     if t["status"] == "offered":
         length = MANUAL_DEADLINE if r["mode"] == "manual" else r["turn_min"] * 60
         db.run("UPDATE relay_turns SET status='playing', started_at=?, deadline=? WHERE id=?", (now, now + length, t["id"]))

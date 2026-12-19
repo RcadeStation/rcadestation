@@ -1,5 +1,5 @@
 // Avatars: generated retro pixel critters (no image files, no licensing) and
-// the console controller icons on a coloured badge.
+// the console controller icons on a colored badge.
 //   "inv:<seed>:<color>"   pixel critter from a seed
 //   "pad:<system>:<color>" controller icon
 // <color> indexes COLORS.

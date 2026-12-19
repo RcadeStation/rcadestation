@@ -29,6 +29,32 @@ def display_title(file_stem: str) -> str:
     return t or file_stem
 
 
+def regions_of(file_stem: str) -> set[str]:
+    out = set()
+    for tag in re.findall(r"\(([^)]*)\)", file_stem):
+        for part in re.split(r"[,\s]+", tag.lower()):
+            if part in REGION_WORDS:
+                out.add(REGION_WORDS[part])
+    return out
+
+
+def japan_only(file_stem: str) -> bool:
+    """A Japanese release (not one sold in Japan and elsewhere)."""
+    return regions_of(file_stem) == {"Japan"}
+
+
+def game_title(file_stem: str) -> str:
+    """The title a game gets from its file name: Japanese releases say so ("Final Fantasy (Japan)")."""
+    t = display_title(file_stem)
+    return f"{t} (Japan)" if japan_only(file_stem) and not t.endswith("(Japan)") else t
+
+
+def with_region(file_stem: str, region: str | None) -> str:
+    """The name a game goes by: its file's, plus "(Japan)" when only its cartridge's
+    header says so (romregion.py)."""
+    return f"{file_stem} (Japan)" if region == "Japan" and region_of(file_stem) is None else file_stem
+
+
 def region_of(file_stem: str) -> str | None:
     for tag in re.findall(r"\(([^)]*)\)", file_stem):
         for part in re.split(r"[,\s]+", tag.lower()):
@@ -114,5 +140,7 @@ def variant_rank(stem: str) -> tuple:
         for i, want in enumerate(("usa", "world", "europe", "japan")):
             if want in parts:
                 region = min(region, i)
+    if region == 9 and not regions_of(stem):
+        region = 1.5        # no region in the name: usually the owner's own main copy (after USA and World)
     ver = tuple(-x for x in _ver_key(stem))
     return (bad, region, ver, len(tags), len(stem))

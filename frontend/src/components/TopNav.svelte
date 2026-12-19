@@ -11,6 +11,7 @@
     { to: "/", label: "Home", icon: "home", on: (p) => p === "/" },
     { to: "/favorites", label: "Favorites", icon: "star", on: (p) => p === "/favorites" },
     { to: "/search", label: "Search", icon: "search", on: (p) => p === "/search" },
+    { to: "/soundtest", label: "Sound Test", icon: "music", on: (p) => p === "/soundtest" },
     { to: "/multiplayer", label: "Multiplayer", icon: "users", on: (p) => p.startsWith("/multiplayer") || p.startsWith("/relay") },
     { to: "/help", label: "How to play", icon: "help", on: (p) => p === "/help" },
     { to: "/settings", label: "Settings", icon: "settings", on: (p) => p.startsWith("/settings") && p !== "/settings/account" },
@@ -76,7 +77,7 @@
   .iconbtn:hover, .iconbtn[aria-expanded="true"] { background: var(--surface); }
   .cnt { font-size: 0.8rem; font-weight: 700; color: var(--ok); }
   @media (max-width: 1250px) { .users-btn { display: inline-flex; } }
-  @media (max-width: 860px) {
+  @media (max-width: 860px), (max-height: 500px) and (pointer: coarse) {
     .topnav { height: var(--top-h); padding: 0 0.6rem; padding-top: env(safe-area-inset-top); gap: 0.4rem; }
     .drawer-btn { display: inline-flex; }
     .brand { width: auto; }
@@ -85,5 +86,9 @@
     .me span { display: none; }
     .me { padding: 0 0.35rem; height: 44px; }
     .right { padding-left: 0; gap: 0.2rem; }
+  }
+  @media (max-width: 860px) and (max-height: 500px), (max-height: 500px) and (pointer: coarse) {
+    .topnav { padding-left: max(0.6rem, env(safe-area-inset-left)); padding-right: max(0.6rem, env(safe-area-inset-right)); }
+    .brand :global(img), .brand :global(svg) { height: 36px !important; }
   }
 </style>

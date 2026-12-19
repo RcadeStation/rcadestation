@@ -49,7 +49,8 @@
     </div>
     <p>From the menu you can <b>save and load states</b> (with screenshots), change the <b>shader</b> (CRT scanlines, smoothing), the <b>aspect ratio</b>,
       <b>core options</b> (for example the NES overclock that removes slowdown), <b>swap discs</b>, change the <b>volume</b>, open
-      <b>Controls</b> to remap or test your buttons and set up fast forward and rewind, reset, or <b>exit</b>. The game pauses while the menu is open.</p>
+      <b>Controls</b> to remap or test your buttons (for every game of a system, or just this one: a game with its buttons the wrong way round)
+      and set fast forward and rewind like any other button, reset, or <b>exit</b>. The game pauses while the menu is open.</p>
   </section>
 
   <section class="card">
@@ -64,7 +65,8 @@
   <section class="card">
     <h2><Icon name="bolt" /> 5. Fast forward and rewind</h2>
     <p>Fast forward is on <span class="inline"><PadButton btn="select" style={st} /> + <PadButton btn="rb" style={st} /></span> to start with,
-      and <b>Space</b> on a keyboard. Pick any button (a lone trigger works well in a long RPG), the speed, and whether it toggles or only runs
+      and <b>Space</b> on a keyboard. Bind it like any other button: select its row and press a button, or hold Select and press one
+      (a lone trigger works well in a long RPG). Pick the speed, and whether it toggles or only runs
       while held, in the in-game menu under <b>Controls</b> or in Settings → Controllers.</p>
     <p><b>Rewind</b> is off until you give it a button there; then hold it (or <b>Backspace</b>) to go back a few seconds. It works on
       cartridge and handheld systems when you play alone, and starts the next time you open a game.</p>

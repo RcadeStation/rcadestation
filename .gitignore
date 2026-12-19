@@ -11,3 +11,6 @@ cores/dist/*
 !cores/dist/bundle/
 cores/dist/bundle/*
 !cores/dist/bundle/.keep
+
+# Sound Test build tree
+soundtest/.build/

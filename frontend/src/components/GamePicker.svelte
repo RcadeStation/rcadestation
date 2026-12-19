@@ -15,14 +15,21 @@
   $effect(() => { if (system) { limit = 150; load(system); } });
   $effect(() => { q; limit = 150; });
 
+  // A slow list for the system shown first can arrive after the one picked
+  // since: only the newest request's answer is used.
+  let wanted = "";
   async function load(sid) {
+    wanted = sid;
     loading = true;
-    try { games = await api.get(`/api/games?system=${sid}`); } finally { loading = false; }
+    try {
+      const list = await api.get(`/api/games?system=${sid}`);
+      if (wanted === sid) games = list;
+    } finally { if (wanted === sid) loading = false; }
   }
 
   let matches = $derived.by(() => {
     const f = q.trim().toLowerCase();
-    return f ? games.filter((g) => g.title.toLowerCase().includes(f)) : games;
+    return f ? games.filter((g) => g.title.toLowerCase().includes(f) || (g.aka || "").toLowerCase().includes(f)) : games;
   });
   let shown = $derived(matches.slice(0, limit));
 

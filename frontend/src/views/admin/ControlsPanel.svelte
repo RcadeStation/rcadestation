@@ -1,7 +1,7 @@
 <script>
   import { app, savePrefs } from "../../lib/state.svelte.js";
-  import { RETRO_BUTTONS, MENU_COMBOS, HOTKEYS, FF_SPEEDS, RW_SPEEDS, buttonsFor, playerMapping, remapKey } from "../../lib/prefs.js";
-  import { STYLES, ffKeyName, styleForPlayer } from "../../lib/padstyle.js";
+  import { RETRO_BUTTONS, MENU_COMBOS, FF_SPEEDS, RW_SPEEDS, buttonsFor, playerMapping, remapKey } from "../../lib/prefs.js";
+  import { STYLES, styleForPlayer } from "../../lib/padstyle.js";
   import RemapGrid from "../../components/RemapGrid.svelte";
   import PadTester from "../../components/PadTester.svelte";
 
@@ -63,12 +63,9 @@
   </div>
 
   <div class="opt">
-    <div><b>Fast forward button</b><div class="muted">Space on a keyboard. Also in the in-game menu under Controls.</div></div>
+    <div><b>Fast forward</b><div class="muted">Its button is set with the others below. Space on a keyboard.</div></div>
     <div class="row">
-      <select class="input" bind:value={input.ffKey} onchange={savePrefs}>
-        {#each HOTKEYS as k}<option value={k}>{ffKeyName(k, app.padStyle)}</option>{/each}
-      </select>
-      <select class="input" bind:value={input.ffMode} onchange={savePrefs} disabled={input.ffKey === "none"}>
+      <select class="input" bind:value={input.ffMode} onchange={savePrefs}>
         <option value="toggle">Press to toggle</option>
         <option value="hold">Hold to speed up</option>
       </select>
@@ -79,13 +76,9 @@
   </div>
 
   <div class="opt">
-    <div><b>Rewind button</b><div class="muted">Hold it to go back in time (Backspace on a keyboard). Cartridge and handheld systems only, playing alone.
-      A lone button also reaches the game, so pick one it doesn't use.</div></div>
+    <div><b>Rewind speed</b><div class="muted">Hold the rewind button (set below, or Backspace) to go back in time. Cartridge and handheld systems only, playing alone.</div></div>
     <div class="row">
-      <select class="input" bind:value={input.rwKey} onchange={savePrefs}>
-        {#each HOTKEYS as k}<option value={k}>{k === "none" ? "Off" : ffKeyName(k, app.padStyle)}</option>{/each}
-      </select>
-      <select class="input" bind:value={input.rwSpeed} onchange={savePrefs} disabled={input.rwKey === "none"}>
+      <select class="input" bind:value={input.rwSpeed} onchange={savePrefs}>
         {#each RW_SPEEDS as sp}<option value={sp.id}>{sp.name}</option>{/each}
       </select>
     </div>
@@ -112,7 +105,10 @@
     {#if scope}<br />Changes here apply only to {app.systems.find((s) => s.id === scope)?.name} and override the all-systems layout.{/if}
   </div>
 
-  <RemapGrid {buttons} {mapping} {style} onassign={assign} />
+  <RemapGrid {buttons} {mapping} {style} onassign={assign} shortcuts={[
+    { id: "ff", name: "Fast forward", icon: "ff", value: input.ffKey, onassign: (v) => { input.ffKey = v; savePrefs(); } },
+    { id: "rw", name: "Rewind", note: "hold", icon: "rewind", value: input.rwKey || "none", onassign: (v) => { input.rwKey = v; savePrefs(); } },
+  ]} />
 
   <div class="section-title">Controller test</div>
   <p class="muted" style="margin:0">Press buttons and move sticks to see exactly what your browser reports. Anything that lights up here can be mapped above.</p>

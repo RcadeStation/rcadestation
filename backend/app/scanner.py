@@ -18,19 +18,24 @@ import time
 from collections import defaultdict
 
 from . import db
-from .names import display_title, region_of, sort_key
+from .names import display_title, game_title, region_of, sort_key, with_region
+from . import romregion
 from .storage import Entry, get_source
-from .systems import ARCADE_BIOS_SETS, BY_ID
+from .systems import ARCADE_BIOS_SETS, BY_ID, family
 
 log = logging.getLogger("rcade.scan")
 
-# "(Disc 2)", "(CD 2 of 3)", and the dashed "Game - Disc 2" (before any tags)
-DISC_RE = re.compile(r"\s*(?:\((?:disc|disk|cd)\s*(\d+)(?:\s*of\s*\d+)?\)"
-                     r"|\s-\s(?:disc|disk|cd)\s*(\d+)(?=\s*(?:[(\[.]|$)))", re.I)
+# "(Disc 2)", "(CD 2 of 3)", and the dashed "Game - Disc 2" (before any tags);
+# also lettered and Roman-numeral discs, "(Disc B)", "(Disc II)" (PC-FX sets)
+_DISC_ID = r"(\d+|[A-D]|IV|I{1,3})"
+DISC_RE = re.compile(rf"\s*(?:\((?:disc|disk|cd)\s*{_DISC_ID}(?:\s*of\s*\d+)?\)"
+                     rf"|\s-\s(?:disc|disk|cd)\s*{_DISC_ID}(?=\s*(?:[(\[.]|$)))", re.I)
+_ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4}
 
 
 def _disc_no(m: re.Match) -> int:
-    return int(m.group(1) or m.group(2))
+    d = (m.group(1) or m.group(2)).upper()
+    return int(d) if d.isdigit() else _ROMAN.get(d) or ord(d) - ord("A") + 1
 
 
 # Sets sold as one box whose discs carry their own titles, so no "(Disc N)".
@@ -94,6 +99,12 @@ STATE = ScanState()
 
 def _stem(name: str) -> str:
     return name.rsplit(".", 1)[0] if "." in name else name
+
+
+def _same_game(path: str) -> str:
+    """A game file's path without its extension, for finding it again in another form."""
+    d, name = posixpath.split(path)
+    return posixpath.join(d, _stem(name)).lower()
 
 
 def _ext(name: str) -> str:
@@ -222,48 +233,169 @@ def _cue_tracks(src, cue: Entry, by_path: dict) -> list[str]:
     return out
 
 
-def scan_folder(folder: dict, scan_id: int) -> tuple[int, int]:
+class FolderUnreadable(Exception):
+    """A library folder that couldn't be listed at all: nothing in it is removed."""
+
+
+class ScanRun:
+    """One scan of one or more folders. Games that are no longer found are removed only
+    when the run is over (finish): a game moved to another folder of the run is found
+    there first and keeps its row (and so its saves, states, favorites and play time),
+    whichever of the two folders is scanned first.
+
+    Games that can't have been seen are never removed: those of a folder that couldn't
+    be listed (it isn't in `listed`), and those inside a sub-folder that couldn't."""
+
+    def __init__(self, scan_id: int):
+        self.scan_id = scan_id
+        self.listed: dict[int, list[str]] = {}   # folder id -> its sub-folders that couldn't be listed
+        self.errors: list[str] = []
+        self.moved = 0                            # games taken over from another folder
+
+    def kept(self, folder_id: int, rel_path: str) -> bool:
+        """Is this game inside a sub-folder that couldn't be listed?"""
+        return any(rel_path.startswith(d + "/") for d in self.listed.get(folder_id, ()))
+
+    def gone(self, folder_id: int, rel_path: str) -> bool:
+        """Was this game's folder listed in this run without it?"""
+        return folder_id in self.listed and not self.kept(folder_id, rel_path)
+
+    def finish(self) -> int:
+        """Remove the games of the listed folders that weren't found. Returns how many."""
+        removed = 0
+        with db.tx() as c:
+            for fid in self.listed:
+                rows = c.execute("SELECT id, rel_path FROM games WHERE folder_id=? AND seen_scan<>?", (fid, self.scan_id)).fetchall()
+                gone = [(r["id"],) for r in rows if not self.kept(fid, r["rel_path"])]
+                c.executemany("DELETE FROM games WHERE id=?", gone)
+                removed += len(gone)
+        return removed
+
+
+def _missing_on_disk(folder_id: int, rel_path: str) -> bool:
+    """Is a game's file gone from a folder that can be read? (False when it can't be told.)"""
+    f = db.q1("SELECT * FROM folders WHERE id=?", (folder_id,))
+    if not f:
+        return False
+    try:
+        src = get_source(db.q1("SELECT * FROM sources WHERE id=?", (f["source_id"],)))
+        root = f["path"]
+        return bool(src.exists(root)) and not src.exists(posixpath.join(root, rel_path) if root else rel_path)
+    except Exception:
+        return False
+
+
+def scan_folder(folder: dict, scan_id: int, run: ScanRun | None = None) -> tuple[int, int]:
+    """List one folder's games: (added, removed). Part of a run (scan_folders), the
+    removing waits for the run's end and `removed` is 0. Raises FolderUnreadable if
+    the folder can't be listed."""
     system = BY_ID.get(folder["system_id"])
     if not system:
         return 0, 0
+    own = run is None
+    run = run or ScanRun(scan_id)
     src_row = db.q1("SELECT * FROM sources WHERE id=?", (folder["source_id"],))
     src = get_source(src_row)
     root = folder["path"]
     exts = set(system.exts)
-    files = []
-    for e in src.walk(root):
-        rel = posixpath.relpath(e.path, root) if root else e.path
-        files.append(Entry(e.name, rel, False, e.size, e.mtime))
+    files, failed = [], []
+    try:
+        for e in src.walk(root, failed):
+            rel = posixpath.relpath(e.path, root) if root else e.path
+            files.append(Entry(e.name, rel, False, e.size, e.mtime))
+    except OSError as e:
+        raise FolderUnreadable(f"couldn't read the folder ({e}); its games were kept") from e
+    failed = [posixpath.relpath(d, root) if root else d for d in failed]
+    if failed:
+        log.warning("%s: couldn't read %s; the games in there were kept", root or "/", ", ".join(failed))
+        run.errors.append(f"{root or '/'}: couldn't read {len(failed)} sub-folder{'s' if len(failed) > 1 else ''}"
+                          f" ({', '.join(failed[:3])}); the games in there were kept")
+    run.listed[folder["id"]] = failed
     games = group_files(_Rel(src, root), files, exts, system.disc, system.id)
 
-    existing = {r["rel_path"]: r for r in db.q("SELECT id, rel_path, size, title FROM games WHERE folder_id=?", (folder["id"],))}
+    existing = {r["rel_path"]: r for r in db.q("SELECT id, rel_path, size, title, region FROM games WHERE folder_id=?", (folder["id"],))}
+    # a cartridge whose name doesn't say where it's from: its header does (read once: "" after)
+    header = {}
+    if romregion.reads(system.id):
+        for g in games:
+            row = existing.get(g["main"].path)
+            if region_of(g["stem"]) is None and (row is None or row["region"] is None):
+                header[g["main"].path] = romregion.header_region(system.id, src, posixpath.join(root, g["main"].path) if root else g["main"].path)
+    # A game whose file changed form (bin/cue converted to CHD, a zip unpacked) keeps
+    # its row: same folder, same name, another extension. A new row would lose its
+    # saves, states and play history, which are deleted along with the old one.
+    found = {g["main"].path for g in games}
+    moved = {_same_game(p): r for p, r in existing.items() if p not in found and not run.kept(folder["id"], p)}
+    # So does a game moved here from another folder of the same system (or its other
+    # version: the Master System's and the Mark III's), found by file name and size: if
+    # its old folder was listed in this run without it, or its file is gone from there.
+    elsewhere = None
+
+    def from_elsewhere(main: Entry, size: int) -> dict | None:
+        nonlocal elsewhere
+        if elsewhere is None:
+            fam = sorted(family(system.id))
+            elsewhere = {}
+            for r in db.q(f"SELECT id, folder_id, rel_path, file_name, size, title, region FROM games WHERE system_id IN"
+                          f" ({','.join('?' * len(fam))}) AND folder_id<>? AND seen_scan<>?", (*fam, folder["id"], scan_id)):
+                elsewhere.setdefault((r["file_name"], r["size"]), []).append(r)
+        for r in elsewhere.get((main.name, size), []):
+            if r.get("taken") or run.kept(r["folder_id"], r["rel_path"]):    # (in a sub-folder that couldn't be read)
+                continue
+            if run.gone(r["folder_id"], r["rel_path"]) or _missing_on_disk(r["folder_id"], r["rel_path"]):
+                r["taken"] = True
+                return r
+        return None
+
+    # (decided before writing: looking at another folder's files can take a while on a share)
+    plan = []
+    for g in games:
+        main: Entry = g["main"]
+        row, how = existing.get(main.path), ""
+        if not row and (row := moved.pop(_same_game(main.path), None)):
+            how = "renamed"
+        if not row and (row := from_elsewhere(main, g["size"])):
+            how = "moved"
+        plan.append((g, row, how))
+
     added = 0
     with db.tx() as c:
-        for g in games:
+        for g, row, how in plan:
             main: Entry = g["main"]
             stem = g["stem"]
-            row = existing.get(main.path)
+            if how == "renamed":
+                c.execute("UPDATE games SET rel_path=?, file_name=? WHERE id=?", (main.path, main.name, row["id"]))
+            elif how == "moved":
+                c.execute("UPDATE games SET folder_id=?, system_id=?, rel_path=?, file_name=? WHERE id=?",
+                          (folder["id"], system.id, main.path, main.name, row["id"]))
+                run.moved += 1
+                log.info("%s moved to %s: game %d keeps its saves", main.name, root or "/", row["id"])
             extra = json.dumps({"files": g["extra"], "multi": g.get("multi")})
+            hreg = header.get(main.path) if row is None or row["region"] is None else None
             if row:
                 c.execute("UPDATE games SET extra_files=?, size=?, mtime=?, seen_scan=? WHERE id=?",
                           (extra, g["size"], main.mtime, scan_id, row["id"]))
+                if hreg is not None:          # found before its header was read: its region now
+                    c.execute("UPDATE games SET region=? WHERE id=?", (hreg, row["id"]))
+                    if hreg == "Japan" and row["title"] == game_title(stem):     # (unless renamed) its Japanese name, matched again
+                        t = game_title(with_region(stem, hreg))
+                        c.execute("UPDATE games SET title=?, sort_title=?, matched_name=NULL, scraped_at=NULL WHERE id=?",
+                                  (t, sort_key(t), row["id"]))
                 # a disc that just became a set: it takes the set's title (unless
                 # someone renamed it), and gets matched again under that name
-                title = display_title(stem)
-                if g.get("multi") and row["title"] != title and row["title"] == display_title(_stem(main.name)):
+                title = game_title(stem)
+                if g.get("multi") and row["title"] != title and row["title"] == game_title(_stem(main.name)):
                     c.execute("UPDATE games SET title=?, sort_title=?, matched_name=NULL, scraped_at=NULL WHERE id=?",
                               (title, sort_key(title), row["id"]))
             else:
-                title = display_title(stem)
+                title = game_title(with_region(stem, hreg))
                 c.execute(
                     "INSERT INTO games(folder_id, system_id, rel_path, extra_files, file_name, size, mtime, title,"
                     " sort_title, region, seen_scan, added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (folder["id"], system.id, main.path, extra, main.name, g["size"], main.mtime, title,
-                     sort_key(title), region_of(stem), scan_id, int(time.time())))
+                     sort_key(title), region_of(stem) or hreg, scan_id, int(time.time())))
                 added += 1
-        cur = c.execute("DELETE FROM games WHERE folder_id=? AND seen_scan<>?", (folder["id"], scan_id))
-        removed = cur.rowcount
-    return added, removed
+    return added, (run.finish() if own else 0)
 
 
 class _Rel:
@@ -285,6 +417,29 @@ def run_scan(folder_ids: list[int] | None = None, scrape: bool = True) -> bool:
     return True
 
 
+def scan_folders(folders: list[dict], scan_id: int, progress=None) -> ScanRun:
+    """Scan folders as one run (see ScanRun): games no longer found anywhere are removed
+    at the end. `progress` (the scan state) gets the folder, added and removed counts."""
+    run = ScanRun(scan_id)
+    for f in folders:
+        if progress is not None:
+            progress.folder = f["path"] or "/"
+        try:
+            a, _ = scan_folder(f, scan_id, run)
+            if progress is not None:
+                progress.added += a
+        except FolderUnreadable as e:   # an offline share, a renamed folder: its games stay
+            log.warning("scan of %s: %s", f["path"] or "/", e)
+            run.errors.append(f"{f['path'] or '/'}: {e}")
+        except Exception as e:  # keep going with other folders
+            log.exception("scan failed for %s", f["path"])
+            run.errors.append(f"{f['path'] or '/'}: {e}")
+    removed = run.finish()
+    if progress is not None:
+        progress.removed += removed
+    return run
+
+
 def _scan_thread(folder_ids, scrape):
     s = STATE
     s.phase, s.found, s.added, s.removed, s.error = "scanning", 0, 0, 0, ""
@@ -293,15 +448,9 @@ def _scan_thread(folder_ids, scrape):
         scan_id = int(time.time() * 1000)
         folders = db.q("SELECT * FROM folders" + (f" WHERE id IN ({','.join('?' * len(folder_ids))})" if folder_ids else ""),
                        tuple(folder_ids or ()))
-        for f in folders:
-            s.folder = f["path"] or "/"
-            try:
-                a, r = scan_folder(f, scan_id)
-                s.added += a
-                s.removed += r
-            except Exception as e:  # keep going with other folders
-                log.exception("scan failed for %s", f["path"])
-                s.error = f"{f['path']}: {e}"
+        run = scan_folders(folders, scan_id, s)
+        if run.errors:
+            s.error = "; ".join(run.errors)
         s.found = db.q1("SELECT COUNT(*) n FROM games")["n"]
         s.hidden_dups = dedupe()
         if scrape:
@@ -348,15 +497,17 @@ NO_DEDUPE = {"arcade"}   # arcade "duplicates" are parent/clone sets; clones may
 
 def dedupe(system_ids: list[str] | None = None) -> int:
     """Mark every non-preferred version of a game as a duplicate. Returns how many are hidden."""
-    from .names import norm, variant_rank
+    from .names import japan_only, norm, variant_rank
     where = "" if not system_ids else f" WHERE system_id IN ({','.join('?' * len(system_ids))})"
-    rows = db.q(f"SELECT id, system_id, file_name FROM games{where}", tuple(system_ids or ()))
+    rows = db.q(f"SELECT id, system_id, file_name, region FROM games{where}", tuple(system_ids or ()))
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         if r["system_id"] in NO_DEDUPE:
             continue
-        stem = DISC_RE.sub("", _stem(r["file_name"]))
+        stem = with_region(DISC_RE.sub("", _stem(r["file_name"])), r["region"])
         key = norm(stem)
+        if key and japan_only(stem):
+            key += "|japan"     # can be played in English (live translation, any system): kept beside the other versions
         if key:
             groups.setdefault((r["system_id"], key), []).append({**r, "stem": stem})
     updates = []
@@ -375,6 +526,26 @@ def dedupe(system_ids: list[str] | None = None) -> int:
             c.execute("UPDATE games SET dup_of=NULL")
         c.executemany("UPDATE games SET dup_of=? WHERE id=?", updates)
     return hidden
+
+
+def mark_japanese_titles() -> int:
+    """Once: games found before Japanese releases said so in their title get "(Japan)"
+    (unless someone renamed them)."""
+    if db.get_setting("titles_japan_v1"):
+        return 0
+    from .names import japan_only
+    rows = db.q("SELECT id, file_name, title FROM games WHERE system_id <> 'arcade' AND file_name LIKE '%(%'")
+    upd = []
+    for r in rows:
+        stem = _stem(r["file_name"])
+        if japan_only(stem) and r["title"] == display_title(stem):
+            t = game_title(stem)
+            upd.append((t, sort_key(t), r["id"]))
+    with db.tx() as c:
+        c.executemany("UPDATE games SET title=?, sort_title=? WHERE id=?", upd)
+    db.set_setting("titles_japan_v1", True)
+    dedupe()
+    return len(upd)
 
 
 def run_metadata_refresh() -> bool:

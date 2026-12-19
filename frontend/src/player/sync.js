@@ -13,7 +13,7 @@
 //  * The host's game state is the reference: it is sent at the start, and
 //    again whenever the regular state fingerprints stop matching.
 
-import { signalling } from "./netplay.js";
+import { signaling } from "./netplay.js";
 
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
 const KEYS = 24;
@@ -100,7 +100,7 @@ function stateHash(M, p, n) {
  * @param o.onSettled (frame, ptr) about once a second: a frame everyone confirmed, and its state in memory
  * @param o.solo      single-player game broadcasting to spectators: every local
  *                    pad keeps its own player slot, nobody else plays
- * @param o.sig       an existing signalling connection to reuse
+ * @param o.sig       an existing signaling connection to reuse
  * @param o.onSpectators (names) whenever the set of spectators changes
  */
 /** Sound in step mode. RetroArch writes it without waiting (a wait would
@@ -496,7 +496,7 @@ export function syncSession(o) {
       }
     }
   }
-  const sig = o.sig || signalling(lobbyId, handleSignal);
+  const sig = o.sig || signaling(lobbyId, handleSignal);
   sig.setHandler?.(handleSignal);
 
   async function connect(uid, slot, peerName, spectator = false) {
