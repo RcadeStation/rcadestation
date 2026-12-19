@@ -14,6 +14,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 
 - **Lag-free online multiplayer.** Every player runs the game on their own machine; inputs are exchanged and late ones are fixed with *rollback*, so playing together feels like playing alone. Systems marked ★ are **RcadeStation Certified**: their cores are patched and tested so both machines stay frame-for-frame identical.
 - **Live translation for Japanese games (beta).** Press F6 in a Japanese game and its text turns into English in the game's own text box, letters and colours, under your CRT shader: dialogue, menus, names, text that types out or scrolls. It reads the screen, so it works on every system, and each line is translated once and kept for everyone on your server. Bring a free DeepL key or your own model (Ollama).
+- **Sound Test.** A chip-music jukebox for your games' soundtracks: the music plays on emulation of the console's own sound chips, with a live scope for every channel, radio stations, playlists and a queue. Rip a soundtrack straight from a game you own (arcade, Mega Drive, Super Nintendo, Master System and more), and track names are suggested from MusicBrainz and Wikipedia.
 - **Pass the controller.** Couch gaming with your friends, like in the 80s and 90s: one of you plays, then hands the controller to the next. Friends queue up and take turns on the same game (timed, or hand off when you're ready), the game travels from player to player as a save, and everyone else can watch live and chat, with the chat shown in the player's game.
 - **Controller guide.** The console's original controller drawn next to the one in your hands: press a button and it lights up on both, so you always know which button is which. Doubles as a button tester, and pops up the first time you play each system.
 - **Watch anyone's game.** Spectate from the player list on a glossy black CRT that reflects the game on its bezel (a port of the Mega Bezel reflection shader), and chat with the player while they play.
@@ -33,6 +34,10 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 <tr>
 <td><img src="docs/screenshots/translation-ja.webp" alt="Dragon Quest VI (Super Famicom) as it was released in Japan: a party around a campfire, and the line お！ふたりとも もう起きてたか！ in the text box"></td>
 <td><img src="docs/screenshots/translation-en.webp" alt="The same moment with live translation on: the text box now reads &quot;Oh! You two are already awake!&quot; in the game's own font"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/sound-test.webp" alt="Sound Test playing Alisia Dragoon's Stage 1-1 (Mega Drive), with a live scope for each of the YM2612's six FM channels, its PCM channel and the PSG"></td>
+<td><img src="docs/screenshots/sound-test-discover.webp" alt="Sound Test's Discover page: soundtracks by the same composers, Hiroshi Kawaguchi and Izuho Numata, and the server's most played"></td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a glossy black CRT that reflects the game, with chat, the systems list and the player list"></td>
