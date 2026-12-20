@@ -17,6 +17,7 @@
 // URL, fetches what it's missing from its own threads, and this page feeds it
 // the rest of the disc in the background (CoreFeed below).
 
+import { isAppleMobile } from "./applemem.js";
 import * as romCache from "./romCache.js";
 
 const CHUNK = 1 << 20;          // pieces of 1 MB
@@ -35,7 +36,12 @@ const PARALLEL = 2;             // in flight: little queued ahead of a read the 
 const MIN_STREAM = 24 << 20;    // smaller files simply download
 // The device benchmark (bench.js) keeps nothing and only plays a minute: it reads
 // ahead this far, then fetches only what the game asks for.
-const benchAhead = () => (window.__rcadeNoKeep ? 48 : Infinity);
+// (iPhone/iPad: every piece handed over stays in the emulator's memory, which Safari keeps to
+// about a gigabyte there: a whole 1.6 GB disc in the background filled it and God of War never
+// started, Discord bug #8. There the background fetches APPLE_AHEAD pieces round where the game
+// reads; the core fetches any other piece itself when the game asks for it)
+const APPLE_AHEAD = 160;
+const benchAhead = () => (window.__rcadeNoKeep ? 48 : isAppleMobile() ? APPLE_AHEAD : Infinity);
 
 const EXT = /\.(chd|iso|cso)$/i;
 
@@ -61,6 +67,11 @@ export function placeholder(stream) {
 
 /** Does this core stream discs itself (our PSP core)? */
 export const coreStreams = (M) => typeof M?._rcade_stream_offer === "function";
+// Firefox sends a worker's network requests through the page's main thread. The
+// PSP core fetches from its own threads while the page waits on them, so in
+// Firefox both waited forever: a black screen and a frozen tab (bug #8). There
+// the disc downloads first instead (with progress; on-device after that).
+export const coreCanFetch = () => !/\bFirefox\//.test(navigator.userAgent);
 
 /** The stream behind a placeholder (ArrayBuffer or a view of one), if any. */
 export const streamOf = (data) => placeholders.get(data instanceof ArrayBuffer ? data : data?.buffer);

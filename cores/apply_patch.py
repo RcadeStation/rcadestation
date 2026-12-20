@@ -643,4 +643,23 @@ edit("gfx/video_driver.c", """      data                = video_st->scaler_ptr->
 edit("Makefile.emulatorjs",
      "_rcade_snapshot_ptr,_rcade_busy,_rcade_fps,_rcade_set_reload\n",
      "_rcade_snapshot_ptr,_rcade_busy,_rcade_fps,_rcade_set_reload, \\\n"
-     "                     _rcade_overlay,_rcade_overlay_enable,_rcade_frame_info\n")
+     "                     _rcade_overlay,_rcade_overlay_enable,_rcade_frame_info,_rcade_input_desc\n")
+
+# ---------------------------------------------------------------- the game's own button names
+# The controller guide names each button by what it does in the game loaded (Street Fighter II:
+# Weak Punch, not Button 1), as the core itself describes it to RetroArch (input descriptors:
+# FBNeo gives every arcade game's). rcade_input_desc(port, id): the core's name for a RetroPad
+# button (RETRO_DEVICE_ID_JOYPAD_*) of that port, or NULL.
+edit("runloop.c", """runloop_state_t *runloop_state_get_ptr(void)
+{""", """#ifdef EMULATORJS
+/* RcadeStation: the core's name for a pad button (cores/apply_patch.py) */
+const char *rcade_input_desc(unsigned port, unsigned id)
+{
+   if (port >= MAX_USERS || id >= RARCH_FIRST_META_KEY)
+      return NULL;
+   return runloop_state.system.input_desc_btn[port][id];
+}
+#endif
+
+runloop_state_t *runloop_state_get_ptr(void)
+{""")

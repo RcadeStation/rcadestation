@@ -152,7 +152,7 @@ function patchMultiDisc() {
           // a disc game not on this device yet: stream it (see discStream.js).
           // Threaded cores read from worker threads, where a read waiting on
           // the page can stall it: only our PSP core, which streams by itself.
-          const coreFed = window.EJS_threads && path === this.config.gameUrl && discStream.coreStreams(this.Module);
+          const coreFed = window.EJS_threads && path === this.config.gameUrl && discStream.coreStreams(this.Module) && discStream.coreCanFetch();
           if ((coreFed || !window.EJS_threads) && (path === this.config.gameUrl || Object.values(this.config.externalFiles || {}).includes(path))) {
             const tag = await romCache.tagOf(path).catch(() => null);
             if (tag && discStream.streamable(path, tag.size)) {

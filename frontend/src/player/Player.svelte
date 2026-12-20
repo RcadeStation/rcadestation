@@ -1,4 +1,5 @@
 <script>
+  import { capSharedMemory } from "./applemem.js";
   import { onMount, onDestroy, untrack } from "svelte";
   import { api, media, fmtAgo, setReadOnly } from "../lib/api.js";
   import { wasmSimd, NEEDS_SIMD } from "../lib/wasm.js";
@@ -368,6 +369,7 @@
       if (netLobby) tapAudio(); // send game sound to the other players
       const threads = cfg.threads && window.crossOriginIsolated;
       if (cfg.threads && !threads) throw new Error("This system needs the site to be opened over HTTPS.");
+      if (threads) capSharedMemory();          // (iPhone/iPad: a 4 GB shared memory is refused, bug #8)
       if (cfg.simd && !wasmSimd) throw new Error(NEEDS_SIMD);
       if (cfg.bios_missing.length) status = `Missing BIOS (${cfg.bios_missing.join(", ")}); trying anyway…`;
 
@@ -654,7 +656,10 @@
     refreshStates();
     if (!watchMode && !bench) showAchievementSummary();
     maybeFirstGuide();
+    pollGameButtons(gm.Module);
     if (watchMode) { startWatching(gm); post("rcade:hud", { volume: prefs.audio.volume, quiet: true }); }
+    // a system played on a TV: the page may show it on the watch page's CRT (Discord idea #3)
+    if (crtCapable) { post("rcade:crt-capable", { on: true }); post("rcade:hud", { volume: prefs.audio.volume, quiet: true }); }
     else if (cfg.rollback && !inLobby) listenForSpectators(gm);
     ensurePads();
     timers.push(setInterval(ensurePads, 2000));
@@ -1343,6 +1348,7 @@
   let hasText = $state(false);
   let screenMode = $state(false);      // not the Famicom: the screen's text is read by the server's OCR (screentext.js)
   const JAPANESE = /japan|\(j\)|\bjp\b/i;
+  let textHeld = false;               // the game paused for fast text's English (screentext.js hold)
   let canvasText = $state(null);
   let reader = null;
   let screenText = $state.raw(null);   // the screen reader (screentext.js), to tint its English for the shader
@@ -1418,12 +1424,15 @@
       read: async (png) => api.post(`/api/games/${gameId}/ocr-screen`, { png: b64(await upright(png)) }),
       translate: async (text, menu, before = "") => (await api.post(`/api/games/${gameId}/translate`, { text, menu: !!menu, options: Array.isArray(menu) ? menu.slice(0, 12) : [], ocr: true, before })).text,
       report: bootTest && !textTrial ? null : (why, png, detail) => sendTextReport("auto", why, png, detail),
-      onChange: (e) => {
+      // fast text: the game waits for a line's English (not while the menu has it paused)
+      hold: (on) => { if (menu) { textHeld = false; return; } if (on !== textHeld) { textHeld = on; pauseEmu(on); } },
+      onChange: (e, what) => {
         textCaption = r.caption;
+        if (what === "catch-up") flash("Fast text · the game waits a moment for each new line's English", 5000);
         if (e && !warned) { warned = true; flash(e.message || "The translation didn't come through", 6000); }
       },
     });
-    if (bootTest) window.__rcadeScreen = r;
+    if (bootTest || qs.has("textdebug")) window.__rcadeScreen = r;   // (textdebug: the reader, for looking into it)
     r.subtitles = untrack(() => sysPrefs.textStyle) === "subtitles";
     screenText = r;
     return () => { r.destroy(); textCaption = ""; screenText = null; };
@@ -1888,7 +1897,35 @@
 
   let highlights = $derived(coreOpts.filter((o) => HIGHLIGHTS[o.key]));
   let others = $derived(coreOpts.filter((o) => !HIGHLIGHTS[o.key]));
+  // the game's own names for player 1's buttons, as the core describes them (FBNeo: every arcade
+  // game's, Street Fighter II's Weak Punch ... Strong Kick), by RetroPad id = the guide's slot.
+  // Generic names (Button 1, Fire 2, Start) add nothing and are left out (Discord idea #1)
+  let gameButtons = $state(null);
+  // the remap list's rows, named the same way (Weak Punch, not Button 1)
+  let namedButtons = $derived(!cfg ? [] : buttonsFor(cfg.system.id).map((b) => (gameButtons?.[b.i] ? { ...b, name: gameButtons[b.i] } : b)));
+  // the core names its buttons while the game loads, which can be after the start event: ask
+  // again for a while (once named, the names stay)
+  function pollGameButtons(M, tries = 0) {
+    const g = readGameButtons(M);
+    if (g) gameButtons = g;
+    else if (tries < 20 && cfg?.system?.id === "arcade" && typeof M?._rcade_input_desc === "function") setTimeout(() => pollGameButtons(M, tries + 1), 1000);
+  }
+  function readGameButtons(M) {
+    if (cfg?.system?.id !== "arcade" || typeof M?._rcade_input_desc !== "function") return null;
+    const out = {};
+    for (const id of [0, 1, 8, 9, 10, 11, 12, 13]) {          // B, Y, A, X, L, R, L2, R2
+      const p = M._rcade_input_desc(0, id);
+      if (!p) continue;
+      const name = M.UTF8ToString(p).replace(/^(P1|Player 1|1P)\s+/i, "").trim();
+      if (name && !/^(button|fire|btn)\s*\d+$/i.test(name) && !/^(start|coin|select|service)\b/i.test(name)) out[id] = name;
+    }
+    return Object.keys(out).length ? out : null;
+  }
   let hasShell = $derived(!!shellSrc(bySystem(SHELLS, cfg?.system?.id)) && !watchMode);
+  // home consoles, arcade and computers were played on a CRT: those can go on the TV (handhelds
+  // have their own screens: the console border instead)
+  const HANDHELDS = new Set(["gb", "gbc", "gba", "gg", "ngp", "ngpc", "lynx", "ws", "wsc", "psp", "nds", "vb", "pokemini"]);
+  let crtCapable = $derived(!!cfg?.system?.id && !HANDHELDS.has(cfg.system.id) && !hasShell && !watchMode && !linkMode && window.top !== window);
   // phones and tablets: no console border unless asked for there (too cramped), the LCD shader stays.
   // Their choice is kept apart (borderTouch), since prefs follow the account to the PC too.
   // A green Game Boy next to a Game Boy Color, side by side: the one filter covers both
@@ -2030,7 +2067,7 @@
         </div>
         <button class="btn" onclick={goBack}><Icon name="back" /> Controls</button>
       </header>
-      <ControllerGuide systemName={cfg.system.short} systemId={cfg.system.id} input={prefs.input} sysControls={ctl} style={guideStyle} />
+      <ControllerGuide systemName={cfg.system.short} systemId={cfg.system.id} input={prefs.input} sysControls={ctl} style={guideStyle} gameNames={gameButtons} />
       <div class="hold muted">
         {#if padCount > 0}
           <span class="ring" style:--p={guideHold}><PadButton btn={menuKeys(padStyle).back} style={padStyle} /></span> Hold to go back to Controls
@@ -2133,11 +2170,8 @@
                 <div class="div">Translation <span class="dnote">beta · every {cfg.system.short} game</span></div>
                 <button class="o" class:hl={showText} onclick={toggleText}><Icon name="translate" size={18} /><span>Japanese to English <span class="key">F6</span></span><span class="v">{sysPrefs.translate ? "On" : "Off"}</span></button>
                 {#if sysPrefs.translate}
-                  <label class="o"><Icon name="subtitles" size={18} /><span>Style</span>
-                    <select class="pick" value={sysPrefs.textStyle || "replace"} onchange={(e) => setTextStyle(e.currentTarget.value)}>
-                      <option value="replace">Replace the Japanese</option>
-                      <option value="subtitles">Subtitles</option>
-                    </select></label>
+                  <!-- (a button that switches, as the other options: the menu's controller focus skips a select) -->
+                  <button class="o" onclick={() => setTextStyle((sysPrefs.textStyle || "replace") === "replace" ? "subtitles" : "replace")}><Icon name="subtitles" size={18} /><span>Style</span><span class="v">{(sysPrefs.textStyle || "replace") === "subtitles" ? "Subtitles" : "Replace the Japanese"}</span></button>
                   {#if showText}
                     <button class="o" onclick={() => { closeMenu(); reportText(); }}><Icon name="flag" size={18} /><span>Report a problem</span><span class="v muted-v">sends this screen</span></button>
                   {/if}
@@ -2218,7 +2252,7 @@
                   {/if}
                 </div>
               {/if}
-              <RemapGrid compact heading={`${cfg.system.short} button`} buttons={buttonsFor(cfg.system.id)}
+              <RemapGrid compact heading={`${cfg.system.short} button`} buttons={namedButtons}
                 mapping={playerMapping(prefs.input, ctl, remapPlayer, playerStyles[remapPlayer], cfg.system.id)}
                 marked={remapScope === "game" ? gameMarked(remapPlayer) : null}
                 style={playerStyles[remapPlayer] || padStyle} onassign={remap}
@@ -2276,7 +2310,7 @@
       {#if panel === "main" && vw >= 1280 && !watchMode}
         <aside class="guide-side" aria-label="Your controls" style:height={menuH ? `${menuH}px` : null}>
           <div class="gs-h">Your controls for {cfg.system.short}</div>
-          <ControllerGuide systemName={cfg.system.short} fill live={false} systemId={cfg.system.id} input={prefs.input} sysControls={ctl} style={guideStyle} />
+          <ControllerGuide systemName={cfg.system.short} fill live={false} systemId={cfg.system.id} input={prefs.input} sysControls={ctl} style={guideStyle} gameNames={gameButtons} />
           <div class="muted small gs-f">Open <b>Controls</b> to change or test your buttons.</div>
         </aside>
       {/if}
@@ -2286,7 +2320,7 @@
   {#if firstGuide && started && !menu}
     <div class="guide-first" role="status">
       <div class="gs-h">How to play {cfg.system.name}</div>
-      <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={ctl} style={guideStyle} />
+      <ControllerGuide systemName={cfg.system.short} compact live={false} systemId={cfg.system.id} input={prefs.input} sysControls={ctl} style={guideStyle} gameNames={gameButtons} />
       <div class="muted small">See this any time in the menu ({comboText()}) → Controls</div>
     </div>
   {/if}
@@ -2335,6 +2369,14 @@
         onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
         <button class="wide" tabindex="-1" onclick={(e) => { post("rcade:fullscreen"); e.currentTarget.blur(); }} title="Back to the TV">
           <Icon name="shrink" size={20} /><span>TV view</span>
+        </button>
+      </div>
+    {:else if crtCapable}
+      <!-- a TV-era system: on the CRT (the watch page's TV) or the plain picture, bottom right -->
+      <div class="volbar shellbar" class:shown={volShown} role="group" aria-label="Screen"
+        onpointerenter={() => { volHover = true; pokeVol(); }} onpointerleave={() => { volHover = false; pokeVol(); }}>
+        <button class="wide" tabindex="-1" onclick={(e) => { post("rcade:crt-view"); e.currentTarget.blur(); }} title="Play on a CRT TV">
+          <Icon name="crt" size={20} /><span>CRT TV</span>
         </button>
       </div>
     {:else if linkMode || hasShell}

@@ -13,11 +13,13 @@
   import { glyph, labelButton, padLabel, STYLES } from "../lib/padstyle.js";
 
   /** style: a controller style from padstyle.js, or "keyboard"; fill: take the height of the box it is in */
-  let { systemId, systemName = "", input, sysControls, style = "xbox", live = true, compact = false, fill = false } = $props();
+  // gameNames: { slot: name } the game's own names for its buttons (the core's: Street Fighter II's
+  // Weak Punch), over the console's generic ones
+  let { systemId, systemName = "", input, sysControls, style = "xbox", live = true, compact = false, fill = false, gameNames = null } = $props();
 
   let art = $derived(ART[bySystem(SYSTEM_ART, systemId)] || null);
   let list = $derived(buttonsFor(systemId));
-  let names = $derived(Object.fromEntries(list.map((b) => [b.i, b.name])));
+  let names = $derived(Object.fromEntries(list.map((b) => [b.i, gameNames?.[b.i] || b.name])));
   let map = $derived(playerMapping(input || {}, sysControls, 0, style, systemId));
   const kb = $derived(style === "keyboard");
   const st = $derived(STYLES[style] || STYLES.xbox);
@@ -27,7 +29,7 @@
   /** the console's controls, one "step" each: a drawn button, or a list row */
   let steps = $derived(art
     ? art.buttons.filter((b) => slots(b).some(has) || (b.press !== undefined && has(b.press)))
-    : list.map((b) => ({ i: b.i, name: b.name })));
+    : list.map((b) => ({ i: b.i, name: names[b.i] })));
   const stepSlots = (b) => [...slots(b), ...(b.press !== undefined ? [b.press] : [])].filter(has);
 
   // ---- bindings, both ways
@@ -144,7 +146,7 @@
     return ids.map((i) => yourText(i)).join(" ");
   }
   function stepName(b) {
-    if (b.name) return b.name;
+    if (b.name) return (!Array.isArray(b.i) && gameNames?.[b.i]) || b.name;     // (the game's name for it first)
     if (b.kind === "dpad") return "D-Pad";
     if (b.kind === "cbuttons") return "C buttons";
     if (b.kind === "stick") return art.buttons.filter((x) => x.kind === "stick").length > 1 ? (b.i[0] === 19 ? "Left stick" : "Right stick") : "Stick";
@@ -155,7 +157,7 @@
     const out = steps.filter(stepOn).map((b) => ({ you: yourFor(b), them: stepName(b) }));
     // buttons the console had elsewhere (the Master System's Pause is on the console itself)
     const drawn = new Set(steps.flatMap(stepSlots));
-    for (const b of list) if (activeSlots.has(b.i) && !drawn.has(b.i)) out.push({ you: yourText(b.i), them: b.name });
+    for (const b of list) if (activeSlots.has(b.i) && !drawn.has(b.i)) out.push({ you: yourText(b.i), them: names[b.i] });
     for (const x of held) {
       if (x === "HOME" || slotsFor(new Set([x])).length) continue;
       out.push({ you: x.startsWith("key:") ? keyText(x.slice(4)) : padLabel(x, style), them: null });
@@ -305,7 +307,7 @@
         <div class="list">
           {#each list as b}
             <div class="row" class:on={lit(b.i)} role="presentation" onmouseenter={() => hoverStep(b)} onmouseleave={unhover}>
-              <span>{b.name}</span><span class="you">{yourText(b.i)}</span>
+              <span>{names[b.i]}</span><span class="you">{yourText(b.i)}</span>
             </div>
           {/each}
         </div>

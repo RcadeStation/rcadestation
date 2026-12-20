@@ -50,6 +50,9 @@
       }
       if (e.data?.type === "rcade:relay-done" && e.data.msg) toast(String(e.data.msg));
       if (e.data?.type === "rcade:fullscreen") toggleFs();
+      // a TV-era system: on the CRT or not (the player's CRT TV button); the choice is kept
+      if (e.data?.type === "rcade:crt-capable") { crtOk = !!e.data.on; }
+      if (e.data?.type === "rcade:crt-view" && crtOk) setCrt(!crt);
       // the first touch after the back gesture took full screen away
       if (e.data?.type === "rcade:fullscreen-on" && !document.fullscreenElement)
         document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
@@ -118,7 +121,16 @@
 
   let box = $state(null);       // the middle column, for the watch TV
   let big = $state(false);      // watching: TV blown up to the whole window
-  let tvMode = $derived(!!p.watch && !big);
+  // playing a TV-era system: the same TV, the whole window, on the player's CRT TV button
+  let crtOk = $state(false);
+  let crt = $state(localStorage.getItem("rcade.crtView") === "1");
+  function setCrt(on) {
+    crt = on;
+    try { localStorage.setItem("rcade.crtView", on ? "1" : "0"); } catch {}
+    setTimeout(() => frame?.focus(), 0);       // (the keyboard stays with the game)
+  }
+  let playTv = $derived(!p.watch && crt && crtOk);
+  let tvMode = $derived((!!p.watch && !big) || playTv);
   // the watch page's TV: a glossy black CRT bezel with the game reflected on it
   const scr = BEZEL.screen;
   // the player's volume bar is under the CRT layer: the TV shows its own,
@@ -195,12 +207,12 @@
 <!-- watching: the game plays on a CRT in a room scene, filling the middle
      column like a page (the iframe never moves, so switching to full screen
      doesn't restart the game) -->
-<div class={tvMode ? "theater" : "host"}
-  style:left={tvMode ? (box ? `${box.left}px` : "250px") : null}
-  style:width={tvMode ? (box ? `${box.width}px` : "calc(100vw - 250px)") : null}
-  style:top={tvMode ? `${box?.top ?? 78}px` : null}
-  style:--top={`${box?.top ?? 78}px`}>
-  {#if tvMode}
+<div class={tvMode ? "theater" : "host"} class:play={playTv}
+  style:left={tvMode && !playTv ? (box ? `${box.left}px` : "250px") : null}
+  style:width={tvMode && !playTv ? (box ? `${box.width}px` : "calc(100vw - 250px)") : null}
+  style:top={tvMode && !playTv ? `${box?.top ?? 78}px` : null}
+  style:--top={playTv ? "0px" : `${box?.top ?? 78}px`}>
+  {#if tvMode && !playTv}
     <header class="w-head">
       <div class="w-title">Watching <b>{p.watch.name || "a player"}</b></div>
       <div class="w-actions">
@@ -227,12 +239,12 @@
         </div>
         <div class="hudbar right" class:shown={hudShown} role="group" aria-label="Screen"
           onpointerenter={() => { hudHover = true; pokeHud(); }} onpointerleave={() => { hudHover = false; pokeHud(); }}>
-          <button class="wide" tabindex="-1" onclick={(e) => { toggleFs(); e.currentTarget.blur(); }} title="Full screen"><Icon name="expand" size={20} /><span>Full screen</span></button>
+          <button class="wide" tabindex="-1" onclick={(e) => { if (playTv) setCrt(false); else toggleFs(); e.currentTarget.blur(); }} title="Full screen"><Icon name="expand" size={20} /><span>Full screen</span></button>
         </div>
       </div>
     {/if}
   </div>
-  {#if tvMode}
+  {#if tvMode && !playTv}
     <aside class="tv-chat" aria-label="Chat">
       <div class="tc-h">Chat with {p.watch.name || "the player"}</div>
       <div class="tc-list" bind:this={chatList}>
@@ -266,6 +278,9 @@
   .theater { position: fixed; bottom: 0; z-index: 40; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto minmax(0, 1fr);
     column-gap: 1.2rem; row-gap: 0.9rem; padding: 1.2rem 1.6rem 1.4rem; background: var(--backdrop); overflow: hidden; }
   .w-head { grid-column: 1; display: flex; align-items: center; gap: 1rem; }
+  /* playing on the TV: the whole window, the TV alone */
+  .theater.play { inset: 0; z-index: 500; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 1.2rem; }
+  .theater.play .scene { grid-row: 1; width: min(100%, calc((100vh - 2.4rem) * var(--bx))); }
   .w-title { font-size: 1.15rem; }
   .w-actions { margin-left: auto; display: flex; gap: 0.5rem; }
   .scene { grid-column: 1; grid-row: 2; position: relative; align-self: center; justify-self: center; aspect-ratio: var(--bx);

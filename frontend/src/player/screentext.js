@@ -38,6 +38,14 @@ const CRAWL_TALL = 0.45;                 // a crawl moves this much of the scree
 const CRAWL_HOLD = 6;                    // looks crawl mode lasts after a reading saw the lines move up
 const CONFIRM_MS = 200;                  // a box read once is read again this long after (not at the next look)
 const QUICK_MS = 250;                    // text printing in a box: looked at again this soon, read as soon as it stops
+// Catching up: text that's gone before its English comes (Bodycon Quest II) is read sooner, and
+// its English shown late, long enough to read, the next waiting its turn. On by itself once two
+// readings in a row lost their box to the game moving on; games whose text waits are unchanged.
+const LOST_TO_CATCH_UP = 2;              // readings in a row
+const HOLD_MS = [2000, 7000], HOLD_PER_CHAR = 45;   // how long late English stays: its length, within these
+const QUEUE_MAX = 3;                     // English waiting its turn (beyond it, the oldest is dropped)
+const HOLD_MAX_MS = 4000;                // the longest the game waits for one box's English
+const HOLD_GRACE_MS = 180;               // English that comes sooner than this (the server knew it) never pauses the game
 const ENDED = /[。．.！!？?」』）)…‥~〜ー♪]\s*$/;   // text that ends as a finished sentence does
 const SENTENCE_END = /[。！？!?」』]$/;
 const JP = /[぀-ヿ㐀-鿿]/;
@@ -89,13 +97,14 @@ export class ScreenText {
    * gm: EmulatorJS's gameManager; canvas: the overlay (sized by the player over the picture).
    * read(png): the server's lines {w, h, lines}; translate(text): its English.
    */
-  constructor(gm, canvas, { read, translate, onChange = () => {}, report = null }) {
+  constructor(gm, canvas, { read, translate, onChange = () => {}, report = null, hold = null }) {
     this.gm = gm;
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.read = read;
     this.translate = translate;
     this.onChange = onChange;
+    this.hold = hold;              // catching up: the game waits for new English (hold(true) / hold(false))
     this.report = report;          // report(reason, png, detail): Japanese on screen that wasn't translated (textlog.py)
     this.misses = new Map();       // untranslated Japanese -> readings in a row it stayed so
     this.reported = new Set();
@@ -109,7 +118,11 @@ export class ScreenText {
     this.moving = 0;               // looks since the screen was last read
     this.readAt = null;            // the look the last reading was of
     this.busy = false;
-    this.shown = [];               // boxes on screen: { rect (0..1), lines, en, bg, fg, at (look) }
+    this.settled = new Set();      // Japanese whose English came back (asked for before: no pause next time)
+    this.shown = [];               // boxes on screen: { rect (0..1), lines, en, bg, fg, at (look), until (catching up) }
+    this.lost = 0;                 // readings in a row whose box the game had moved on from
+    this.catchUp = globalThis.__rcadeCatchUp ?? false;   // (see LOST_TO_CATCH_UP; tests can start with it)
+    this.queue = [];               // catching up: English waiting for the box before it to have been read
     this.cache = new Map();        // Japanese -> English
     this.early = new Map();        // the same, asked for a box read only once so far (english(b, true))
     this.caption = "";
@@ -126,6 +139,7 @@ export class ScreenText {
   }
 
   destroy() {
+    if (this.holdT) this.resume();
     this.toCore(null);
     clearInterval(this.timer);
     clearInterval(this.pager);
@@ -326,9 +340,13 @@ export class ScreenText {
     if (this.quickMs && !this.crawling && last && (this.textRects || []).some((r) => ScreenText.diff(now, last, r, this.busyCells).n > 1)) this.quickSoon(now);
     // English whose box changed underneath goes
     if (this.shown.length) {
-      const keep = this.shown.filter((b) => this.unchanged(now, b));
+      const t = Date.now();
+      // (catching up, late English stays its while for reading, but only while its window does:
+      // when the game closes the window, the English goes with it)
+      const keep = this.shown.filter((b) => (this.catchUp && b.until > t && this.windowStays(now, b)) || this.unchanged(now, b));
       if (keep.length !== this.shown.length) { this.shown = keep; this.draw(); }
     }
+    if (this.queue.length) this.pump();
     if (this.busy || Date.now() < (this.restUntil || 0)) return;
     // text crawling up the screen: seen moving up in the small picture, or in the readings
     if (this.noCrawl > 0) { this.noCrawl--; if (!this.crawling) this.up = 0; }
@@ -346,7 +364,8 @@ export class ScreenText {
     // (a long box read once waits to be read the same again: as soon as the screen holds still
     // for a look, so its English comes half a second sooner)
     const confirm = this.unfinished?.size && this.same >= 1;
-    if ((fresh && (this.same >= STILL || this.moving >= RESTLESS || confirm)) || (settled && this.moving >= 2)) this.go(now, moved);
+    const need = this.catchUp ? 1 : STILL;
+    if ((fresh && (this.same >= need || this.moving >= RESTLESS || confirm)) || (settled && this.moving >= (this.catchUp ? 1 : 2))) this.go(now, moved);
   }
 
   quickSoon(now) {
@@ -368,6 +387,7 @@ export class ScreenText {
   }
 
   async go(at, moving) {
+    let held = false;
     this.busy = true;
     this.moving = 0;
     this.readAt = at;
@@ -399,7 +419,11 @@ export class ScreenText {
       const boxes = ScreenText.boxes(res);
       // the screen moved on while it was read: only boxes whose part held still
       const now = this.prev || at;
-      const still = boxes.filter((b) => this.same_(now, at, b.rect));
+      const steady = boxes.filter((b) => this.same_(now, at, b.rect));
+      // lost: the game moved on from a box while it was read
+      this.lost = boxes.length && steady.length < boxes.length ? this.lost + 1 : boxes.length ? 0 : this.lost;
+      if (!this.catchUp && this.lost >= LOST_TO_CATCH_UP) { this.catchUp = true; this.onChange?.(null, "catch-up"); }
+      const still = this.catchUp ? boxes : steady;
       for (const b of still) b.at = at;
       // watched for their next text. A reading with none (the box blank between two texts, after
       // the button) keeps the last for a while: forgetting them, the next text waited 3 s to be
@@ -416,18 +440,36 @@ export class ScreenText {
         // (the same letters read twice count, whatever spaces each reading saw: さて そろそろ)
         const flat = b.ja.replace(/\s+/g, "");
         const done = (b.ja.length <= 8 && !moving) || this.cache.has(b.ja.replace(/\d+/g, "#")) || seen.has(b.ja)
+          || (this.catchUp && !moving)     // (catching up: read once the box stopped printing, and the game then waits)
           || [...seen.keys()].some((k) => sameText(k, b.ja) || k.replace(/\s+/g, "") === flat);
-        if (done) ready.push(b); else next.set(b.ja, true);
+        if (done) ready.push(b); else next.set(b.ja, b);
       }
+      // text read once and gone before it read the same again (fast text: an intro scrolling
+      // past, a line the game replaces in a second): its fullest reading is translated anyway and
+      // shown late, and the reader catches up from then on
+      const gone = [...seen.entries()].filter(([ja, b]) => b && typeof b === "object" && !next.has(ja) && !ready.some((r) => sameText(ja, r.ja))
+        && !still.some((r) => sameText(ja, r.ja) || bare(r.ja).includes(bare(ja).slice(0, 6))));
+      if (gone.length) this.rescue(gone.map(([, b]) => b));
       this.unfinished = next;
       if (next.size) this.readAt = null;           // read again at the next still look, even if nothing moved
       // its English is asked for now, so it's here when the box reads the same again (shown only
       // then): half a second sooner. Only text that ends as finished text does (a box still
       // printing, cut off mid-word, would cost a request for nothing)
       for (const b of still) if (next.has(b.ja) && ENDED.test(b.ja)) this.english(b, true).catch(() => {});
-      await Promise.all(ready.map(async (b) => { b.en = await this.english(b); }));
+      // catching up: English not known yet, the game waits for it (a known line shows at once)
+      // (a line the server translated before comes back in a moment: the game only waits for one
+      // that's still on its way after HOLD_GRACE_MS. Pausing first froze every known line for
+      // the round trip, half a second each: Magna Braban)
+      const asking = Promise.all(ready.map(async (b) => { b.en = await this.english(b); }));
+      if (this.catchUp && this.hold && ready.some((b) => !this.settled.has(b.ja))) {
+        const quick = await Promise.race([asking.then(() => true, () => true), new Promise((r) => setTimeout(() => r(false), HOLD_GRACE_MS))]);
+        if (!quick && !this.dead) held = this.pause();
+      }
+      await asking;
+      for (const b of ready) if (b.en) this.settled.add(b.ja);
       if (this.dead) return;
       const after = this.prev || at;
+      if (this.catchUp) { this.late(ready.filter((b) => b.en), held); return; }
       const fresh = ready.filter((b) => b.en && this.same_(after, at, b.rect));
       // English already up stays while its box is unchanged, even when this reading missed it or
       // read it a little differently (it waits to be read the same twice): it goes when its text
@@ -442,6 +484,7 @@ export class ScreenText {
       this.error = e;
       this.onChange(e);
     } finally {
+      if (held || this.held) this.resume();
       this.busy = false;
       // a box waiting to be read the same again: the next look comes soon, not at the next step
       if (this.unfinished?.size && !this.dead) { clearTimeout(this.soon); this.soon = setTimeout(() => requestAnimationFrame(() => this.look()), CONFIRM_MS); }
@@ -475,7 +518,7 @@ export class ScreenText {
     if (this.reported.size > 300) this.reported = new Set([...this.reported].slice(-150));
     const why = due.some((m) => m.why === "unsure") ? "unsure" : "untranslated";
     this.report(why, png, { lines: res.lines, w: res.w, h: res.h, missed: due, boxes: boxes.map((b) => ({ ja: b.ja, en: b.en ?? null })),
-      shown: this.shown.map((b) => ({ ja: b.ja, en: b.en })), crawling: !!this.crawling });
+      shown: this.shown.map((b) => ({ ja: b.ja, en: b.en })), crawling: !!this.crawling, catchUp: this.catchUp, queued: this.queue.length });
   }
 
   /** What the reader has now, for a player's report: the last picture read and its lines, and the English shown. */
@@ -492,6 +535,97 @@ export class ScreenText {
    * good part of the box: then the box's text itself is what changes.
    */
   unchanged(now, b) { return this.same_(now, b.at, b.rect); }
+
+  /** The window round a box still there: the cells just outside its text (the window's paper and
+   *  frame) look as they did. New text in the same window changes the inside only; a window
+   *  closed changes its frame too. */
+  windowStays(now, b) {
+    const r = b.rect, at = b.at;
+    if (!at) return true;
+    const x0 = Math.max(0, Math.floor(r.x0 * FW) - 2), x1 = Math.min(FW, Math.ceil(r.x1 * FW) + 2);
+    const y0 = Math.max(0, Math.floor(r.y0 * FH) - 2), y1 = Math.min(FH, Math.ceil(r.y1 * FH) + 2);
+    const ix0 = Math.floor(r.x0 * FW), ix1 = Math.ceil(r.x1 * FW), iy0 = Math.floor(r.y0 * FH), iy1 = Math.ceil(r.y1 * FH);
+    let n = 0, all = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      if (x >= ix0 && x < ix1 && y >= iy0 && y < iy1) continue;      // (the text itself)
+      const i = y * FW + x;
+      if (this.busyCells[i] >= BUSY_MIN) continue;
+      all++; if (Math.abs(now[i] - at[i]) > 10) n++;
+    }
+    return !all || n <= all * 0.25;
+  }
+
+  /** Catching up: English for boxes the game may have moved on from. Each stays up long enough to
+   *  read; English for the same place waits its turn (pump). */
+  late(boxes, now = false) {
+    const known = (b) => [...this.shown, ...this.queue].some((o) => o.en === b.en);
+    if (now) {   // the game waited for it: in its place at once, whatever was there
+      const over = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+      for (const b of boxes) {
+        if (known(b)) continue;
+        this.queue = this.queue.filter((q) => !over(q.rect, b.rect));
+        b.until = Date.now() + Math.min(HOLD_MS[1], Math.max(HOLD_MS[0], b.en.length * HOLD_PER_CHAR));
+        this.shown = [b, ...this.shown.filter((o) => !over(o.rect, b.rect))];
+      }
+      this.error = null;
+      this.draw();
+      return;
+    }
+    for (const b of boxes) if (!known(b)) this.queue.push(b);
+    if (this.queue.length > QUEUE_MAX) this.queue.splice(0, this.queue.length - QUEUE_MAX);
+    this.error = null;
+    this.pump();
+  }
+
+  /** Fast text gone before it was read twice: the fullest of what was read, translated and shown
+   *  late (catching up from now on). One part of a longer text rescued already isn't asked again. */
+  rescue(boxes) {
+    this.rescued = this.rescued || [];
+    const take = boxes.filter((b) => JP.test(b.ja) && bare(b.ja).length >= 4
+      && !this.rescued.some((r) => r.includes(bare(b.ja).slice(0, 6)) || bare(b.ja).includes(r.slice(0, 6))));
+    if (!take.length) return;
+    for (const b of take) this.rescued.push(bare(b.ja));
+    if (this.rescued.length > 30) this.rescued.splice(0, this.rescued.length - 30);
+    if (!this.catchUp) { this.catchUp = true; this.onChange?.(null, "catch-up"); }
+    Promise.all(take.map(async (b) => { try { b.en = await this.english(b); } catch { b.en = null; } }))
+      .then(() => { if (!this.dead) this.late(take.filter((b) => b.en)); });
+  }
+
+  /** The game waits (catching up), never longer than HOLD_MAX_MS. */
+  pause() {
+    // (marked held first: EmulatorJS's pause can throw after it has paused, and the game must
+    // still be let go as soon as the English is up, not only at HOLD_MAX_MS)
+    this.held = true;
+    clearTimeout(this.holdT);
+    this.holdT = setTimeout(() => this.resume(), HOLD_MAX_MS);
+    try { this.hold(true); } catch (e) { console.warn("pause for the translation:", e); }
+    return true;
+  }
+
+  resume() {
+    clearTimeout(this.holdT);
+    if (!this.held) return;
+    this.held = false;
+    try { this.hold?.(false); } catch (e) { console.warn("resume after the translation:", e); }
+  }
+
+  pump() {
+    const t = Date.now(), over = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    let changed = false;
+    // in order, but each place by itself: English waiting for the dialogue box doesn't hold up a
+    // menu elsewhere (nor anything after it in a place already taken this time round)
+    const taken = [];
+    this.queue = this.queue.filter((b) => {
+      const blocking = this.shown.filter((o) => over(o.rect, b.rect));
+      if (taken.some((r) => over(r, b.rect)) || blocking.some((o) => o.until > t)) { taken.push(b.rect); return true; }
+      b.until = t + Math.min(HOLD_MS[1], Math.max(HOLD_MS[0], b.en.length * HOLD_PER_CHAR));
+      this.shown = [b, ...this.shown.filter((o) => !blocking.includes(o))];
+      taken.push(b.rect);
+      changed = true;
+      return false;
+    });
+    if (changed) this.draw();
+  }
 
   /** The rectangle r of two looks alike, animation that never stops aside (see unchanged). */
   same_(a, b, r) {
