@@ -58,7 +58,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 </tr>
 <tr>
 <td><img src="docs/screenshots/controller-guide.webp" alt="Controller guide: pressing A and right on an Xbox controller lights up B and right on the Super Nintendo controller it plays as"></td>
-<td><img src="docs/screenshots/link-cable.webp" alt="Link cable: a two-player Tetris match online, with the other player's Game Boy screen in the bottom-right corner"></td>
+<td><img src="docs/screenshots/lobby-modes.webp" alt="Create a lobby: Multiplayer, Link cable, LAN Play and Couch Mode, with Ghost race coming soon"></td>
 </tr>
 <tr>
 <td colspan="2"><img src="docs/screenshots/link-cable-trade.webp" alt="Link Cable Support: two Game Boys joined by a link cable, Pokémon Red and Pokémon Blue, two players online about to trade Pikachu for Charmander"></td>
