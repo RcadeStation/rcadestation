@@ -61,7 +61,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 <td><img src="docs/screenshots/lobby-modes.webp" alt="Create a lobby: Multiplayer, Link cable, LAN Play and Couch Mode, with Ghost race coming soon"></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/screenshots/link-cable-gameboys.webp" alt="Link Cable Support: two Game Boys joined by a link cable, Pokémon Red and Pokémon Blue, two players online about to trade Pikachu for Charmander"></td>
+<td colspan="2"><img src="docs/screenshots/link-cable-players.webp" alt="Link Cable Support: two Game Boys joined by a link cable, Pokémon Red and Pokémon Blue, two players online about to trade Pikachu for Charmander"></td>
 </tr>
 </table>
 
