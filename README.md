@@ -33,35 +33,35 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 
 <table>
 <tr>
+<td><img src="docs/screenshots/system-page.webp" alt="Super Nintendo page with collection progress, console facts and the player list grouped by rank"></td>
+<td><img src="docs/screenshots/arcade-legends.webp" alt="Arcade page showing Arcade Legends, the most famous cabinets first"></td>
+</tr>
+<tr>
 <td><img src="docs/screenshots/translation-ja.webp" alt="Dragon Quest VI (Super Famicom) as it was released in Japan: a party around a campfire, and the line お！ふたりとも もう起きてたか！ in the text box"></td>
 <td><img src="docs/screenshots/translation-en.webp" alt="The same moment with live translation on: the text box now reads &quot;Oh! You two are already awake!&quot; in the game's own font"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/sound-test.webp" alt="Sound Test playing Alisia Dragoon's Stage 1-1 (Mega Drive), with a live scope for each of the YM2612's six FM channels, its PCM channel and the PSG"></td>
-<td><img src="docs/screenshots/sound-test-discover.webp" alt="Sound Test's Discover page: soundtracks by the same composers, Hiroshi Kawaguchi and Izuho Numata, and the server's most played"></td>
+<td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a glossy black CRT that reflects the game, with chat, the systems list and the player list"></td>
+<td><img src="docs/screenshots/lobby-modes.webp" alt="Create a lobby: Multiplayer, Link cable, LAN Play and Couch Mode, with Ghost race coming soon"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/watch.webp" alt="Watching a friend play Super Mario Bros. 3 on a glossy black CRT that reflects the game, with chat, the systems list and the player list"></td>
-<td><img src="docs/screenshots/tv-mode.webp" alt="TV mode crossbar"></td>
+<td colspan="2"><img src="docs/screenshots/link-cable-players.webp" alt="Link Cable Support: two Game Boys joined by a link cable, Pokémon Red and Pokémon Blue, two players online about to trade Pikachu for Charmander"></td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/crt-hyllian.webp" alt="Castlevania: Bloodlines title screen through the CRT – Hyllian shader, at 4:3"></td>
 <td><img src="docs/screenshots/gameboy-dmg.webp" alt="Link's Awakening on the Game Boy dot-matrix LCD shader"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/system-page.webp" alt="Super Nintendo page with collection progress, console facts and the player list grouped by rank"></td>
-<td><img src="docs/screenshots/time-to-beat.webp" alt="A game card with Main story, Main + extra and Completionist times"></td>
-</tr>
-<tr>
-<td><img src="docs/screenshots/arcade-legends.webp" alt="Arcade page showing Arcade Legends, the most famous cabinets first"></td>
-<td><img src="docs/screenshots/details-view.webp" alt="Details view with stats per game"></td>
-</tr>
-<tr>
 <td><img src="docs/screenshots/controller-guide.webp" alt="Controller guide: pressing A and right on an Xbox controller lights up B and right on the Super Nintendo controller it plays as"></td>
-<td><img src="docs/screenshots/lobby-modes.webp" alt="Create a lobby: Multiplayer, Link cable, LAN Play and Couch Mode, with Ghost race coming soon"></td>
+<td><img src="docs/screenshots/tv-mode.webp" alt="TV mode crossbar"></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/screenshots/link-cable-players.webp" alt="Link Cable Support: two Game Boys joined by a link cable, Pokémon Red and Pokémon Blue, two players online about to trade Pikachu for Charmander"></td>
+<td><img src="docs/screenshots/sound-test.webp" alt="Sound Test playing Alisia Dragoon's Stage 1-1 (Mega Drive), with a live scope for each of the YM2612's six FM channels, its PCM channel and the PSG"></td>
+<td><img src="docs/screenshots/sound-test-discover.webp" alt="Sound Test's Discover page: soundtracks by the same composers, Hiroshi Kawaguchi and Izuho Numata, and the server's most played"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/details-view.webp" alt="Details view with stats per game"></td>
+<td><img src="docs/screenshots/time-to-beat.webp" alt="A game card with Main story, Main + extra and Completionist times"></td>
 </tr>
 </table>
 
