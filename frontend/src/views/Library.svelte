@@ -1,7 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
-  import { app } from "../lib/state.svelte.js";
+  import { app, navigate } from "../lib/state.svelte.js";
   import { autoFocus } from "../lib/gamepad.js";
   import GameGrid from "../components/GameGrid.svelte";
   import GameRow from "../components/GameRow.svelte";
@@ -15,6 +15,7 @@
   import { CATEGORIES, categoryOf } from "../lib/genres.js";
   import { matchesCategory, categoryLabel } from "../components/CategoryRows.svelte";
   import { VARIANTS, artId, jpName } from "../lib/japanese.js";
+  import { canPlayHere, desktopPitch, DOWNLOAD_URL, DESKTOP_AVAILABLE } from "../lib/desktop.js";
 
   let { systemId = null, favorites = false, japanese = false } = $props();
   let games = $state(null);
@@ -116,6 +117,13 @@
   {:else}
   {#if system}<SystemBanner {system} count={games ? games.length : null} /><SystemContributors {system} />{/if}
   {#if VARIANTS[systemId]}<p class="muted jpnote">Japanese games: play them in English with Translate, in the game's menu (beta).</p>{/if}
+  {#if system?.desktop && !canPlayHere(system)}
+    <div class="warn desk" style="margin-top: 1rem">
+      <b>Desktop app system.</b> {desktopPitch(system)} {DESKTOP_AVAILABLE ? "Its games are listed here, and Play opens them in the app once it's installed." : "Its games are listed here, ready for when it arrives."}
+      {#if system.note}<span class="muted">{system.note}</span>{/if}
+      {#if DESKTOP_AVAILABLE}<a class="btn" href={DOWNLOAD_URL} onclick={(e) => { e.preventDefault(); navigate(DOWNLOAD_URL); }}>Get the desktop app</a>{/if}
+    </div>
+  {/if}
   {#if system?.experimental}
     <div class="warn" style="margin-top: 1rem">Experimental: {system.short} games may run slowly on most computers, because browsers can't run this emulator at full speed. Lighter 2D games work best.</div>
   {/if}

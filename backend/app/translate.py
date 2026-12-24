@@ -201,13 +201,28 @@ def _cached_like(table: str, game_id: int, text: str):
     return None
 
 
+_QUOTES = ('"', '"'), ("\u201c", "\u201d"), ("'", "'"), ("\u2018", "\u2019")
+
+
+def unquote(text: str, dst: str) -> str:
+    """English in quotes the Japanese didn't have (a menu's ときのほん2 came back "Time Book Level 2"):
+    without them. (Spoken lines open with 「 in the game's own text, and keep theirs.)"""
+    if any(q in text for q in "「『\"\u201c\u300c"):
+        return dst
+    d = dst.strip()
+    for a, b in _QUOTES:
+        if len(d) > 2 and d.startswith(a) and d.endswith(b) and a not in d[1:-1] and b not in d[1:-1]:
+            return d[1:-1].strip()
+    return dst
+
+
 def translate(game: dict, text: str, user_id: int, menu: bool = False, options: list[str] | None = None, ocr: bool = False,
               before: str = "", test: dict | None = None) -> dict:
     h = _hash(text)
     row = (db.q1("SELECT dst, by, reviewed FROM translations WHERE game_id=? AND src_hash=?", (game["id"], h))
            or _cached_like("translations", game["id"], text))
     if row:
-        return {"text": row["dst"], "by": row["by"], "reviewed": bool(row["reviewed"]), "cached": True}
+        return {"text": row["dst"] if row["reviewed"] else unquote(text, row["dst"]), "by": row["by"], "reviewed": bool(row["reviewed"]), "cached": True}
     if test:
         row = (db.q1("SELECT dst FROM test_translations WHERE game_id=? AND src_hash=?", (game["id"], h))
                or _cached_like("test_translations", game["id"], text))
@@ -242,7 +257,7 @@ def translate(game: dict, text: str, user_id: int, menu: bool = False, options: 
     except Exception as e:
         log.warning("translate (%s) failed: %s", cfg["provider"], e)
         raise HTTPException(424, "The translation service didn't answer. Try again in a moment.")
-    dst = " ".join(dst.split())[:MAX_TEXT * 3]
+    dst = unquote(text, " ".join(dst.split())[:MAX_TEXT * 3])
     if test:
         db.run("INSERT OR IGNORE INTO test_translations (game_id, src_hash, src, dst, created_at) VALUES (?,?,?,?,?)",
                (game["id"], h, text, dst, int(now)))
@@ -355,11 +370,9 @@ def post_learned(gid: int, body: LearnedIn, user: dict = Depends(require_user)):
         raise HTTPException(400, "This game can't be translated")
     if len(body.tiles) > 600:
         raise HTTPException(400, "Too many tiles")
-    new = {}
-    for k, v in body.tiles.items():
-        if v not in LEARNABLE:
-            raise HTTPException(400, "Not a letter")
-        new[_clean_key(k)] = v
+    # (a name that isn't a letter, a cursor the OCR read as 口, is left out, not the whole batch:
+    # the player sends a few seconds' finds at once, and they'd all have been lost with it)
+    new = {_clean_key(k): v for k, v in body.tiles.items() if v in LEARNABLE}
     now = time.time()
     with _learn_lock:
         if now - _learn_last.get((user["id"], gid), 0) < 3:

@@ -1,4 +1,5 @@
 <script>
+  import { inApp, canPlayHere } from "../lib/desktop.js";
   // TV mode: a crossbar interface for the couch. Categories run left to right
   // (home, favorites, every system, multiplayer, settings); the selected
   // category's items run top to bottom; the selected game's art fills the
@@ -24,7 +25,7 @@
   // (Arcade, Coleco) shows its games directly.
   const MAKER_ORDER = ["Nintendo", "Sega", "Sony", "Arcade", "NEC", "SNK", "Atari", "Bandai", "Coleco", "Commodore"];
   const FLAGSHIP = { Nintendo: "snes", Sega: "md", Sony: "psx", NEC: "tg16", SNK: "ngpc", Atari: "a2600", Bandai: "wsc", Commodore: "c64" };
-  let systems = $derived(app.systems.filter((s) => s.games > 0 && !s.experimental));
+  let systems = $derived(app.systems.filter((s) => s.games > 0 && !s.experimental && canPlayHere(s)));   // (desktop-only systems: in the app)
   let makerCats = $derived.by(() => {
     const by = new Map();
     for (const s of systems) {
@@ -63,7 +64,7 @@
     const c = { id };
     try {
       if (c.id === "home") {
-        const d = await api.get("/api/home");
+        const d = await api.get(inApp() ? "/api/home?desktop=1" : "/api/home");
         const seen = new Set();
         const items = [];
         for (const g of [...(d.recent || []), ...(d.featured ? [d.featured] : []), ...(d.rows || []).flatMap((r) => r.games)]) {
@@ -310,7 +311,7 @@
   });
 
   const meta = (g) => [g.year, g.genre, g.players && g.players > 1 ? `${g.players} players` : null].filter(Boolean).join(" · ");
-  const sysSub = (x) => `${x.games.toLocaleString()} games${x.certified ? " · ★ Certified" : ""}`;
+  const sysSub = (x) => `${x.games.toLocaleString()} games${x.certified ? " · ★ Certified" : x.lockstep ? " · ☆ Lockstep Certified" : ""}`;
   const sysName = (id) => app.systems.find((s) => s.id === id)?.name || "";
 </script>
 
@@ -402,7 +403,7 @@
         <div class="d-sys">{sysItem.maker} · {sysItem.year}</div>
         <h1>{sysItem.name}</h1>
         <div class="d-meta">{sysItem.games.toLocaleString()} games</div>
-        {#if sysItem.certified}<div class="d-cert">★ RcadeStation Certified</div>{/if}
+        {#if sysItem.certified}<div class="d-cert">★ RcadeStation Certified</div>{:else if sysItem.lockstep}<div class="d-cert">☆ Lockstep Certified · online in the desktop app</div>{/if}
       </aside>
     {/key}
   {/if}

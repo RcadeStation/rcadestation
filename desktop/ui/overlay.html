@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>RcadeStation</title>
+  <style>
+    :root { color-scheme: dark; --text: #eef0ff; --muted: #9a9cc4; --line: rgba(255,255,255,.09);
+      --accent: #4d6bff; --grad: linear-gradient(135deg, #2b4bff 0%, #4a8cff 45%, #6c63ff 78%, #9a5cff 100%); --danger: #ff4d6d; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { display: grid; place-items: center; background: rgba(4, 3, 14, .72); color: var(--text);
+      font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; cursor: default; }
+    .menu { width: min(420px, 92vw); padding: 22px; border-radius: 22px; background: rgba(18, 17, 58, .92);
+      border: 1px solid var(--line); box-shadow: 0 30px 80px -20px #000; }
+    .head { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+    .head img { width: 42px; height: 42px; }
+    .head b { display: block; font-size: 1.05rem; }
+    .head span { color: var(--muted); font-size: .85rem; }
+    button { display: flex; gap: 12px; align-items: center; width: 100%; margin: 6px 0; padding: 13px 16px; border-radius: 14px;
+      border: 1px solid var(--line); background: rgba(255,255,255,.045); color: var(--text); font: inherit; font-weight: 600;
+      text-align: left; cursor: pointer; outline: none; }
+    button svg { flex-shrink: 0; }
+    button.on { background: var(--grad); border-color: transparent; box-shadow: 0 8px 26px -12px var(--accent); }
+    button.exit { color: var(--danger); }
+    button.exit.on { color: #fff; }
+    .note { min-height: 1.3em; margin-top: 10px; color: var(--muted); font-size: .85rem; text-align: center; }
+    .hint { margin-top: 6px; color: var(--muted); font-size: .8rem; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="menu">
+    <div class="head"><img src="logo.png" alt="" /><div><b id="title">Paused</b><span id="sub"></span></div></div>
+    <div id="items"></div>
+    <div class="note" id="note"></div>
+    <div class="hint">Guide or B to resume · A to choose</div>
+  </div>
+  <script>
+    const invoke = (c, a) => window.__TAURI_INTERNALS__.invoke(c, a || {});
+    const I = {
+      play: "M7 4.5v15l13-7.5z",
+      save: "M5 3h11l3 3v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM8 3v5h7V3M8 21v-6h8v6",
+      load: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+      reset: "M3 12a9 9 0 1 0 3-6.7M3 4v5h5",
+      exit: "M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M15 12H3",
+    };
+    const icon = (n) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${I[n]}"/></svg>`;
+    let items = [], sel = 0, armed = false;
+
+    function draw() {
+      const box = document.getElementById("items");
+      box.innerHTML = "";
+      items.forEach((it, i) => {
+        const b = document.createElement("button");
+        b.innerHTML = icon(it.icon) + "<span>" + (it.id === "reset" && armed ? "Press again to reset" : it.label) + "</span>";
+        if (it.cls) b.className = it.cls;
+        b.classList.toggle("on", i === sel);
+        b.onmouseenter = () => { sel = i; mark(); };
+        b.onclick = () => { sel = i; choose(); };
+        box.appendChild(b);
+      });
+    }
+    function mark() { [...document.querySelectorAll("#items button")].forEach((b, i) => b.classList.toggle("on", i === sel)); }
+    function move(d) { sel = (sel + d + items.length) % items.length; if (armed) { armed = false; draw(); } else mark(); }
+    async function choose() {
+      const it = items[sel];
+      if (it.id === "reset" && !armed) { armed = true; draw(); return; }
+      document.getElementById("note").textContent = "";
+      try { await invoke("overlay_action", { action: it.id }); }
+      catch (e) { document.getElementById("note").textContent = String(e); }
+    }
+    function press(p) {
+      if (p === "up") move(-1);
+      else if (p === "down") move(1);
+      else if (p === "accept") choose();
+      else if (p === "back") invoke("overlay_action", { action: "resume" });
+    }
+    addEventListener("keydown", (e) => {
+      const k = { ArrowUp: "up", ArrowDown: "down", Enter: "accept", " ": "accept", Escape: "back", Backspace: "back" }[e.key];
+      if (k) { e.preventDefault(); press(k); }
+    });
+    window.rcadePad = press;   // the app sends controller presses here
+
+    (async () => {
+      const info = await invoke("overlay_info");
+      document.getElementById("title").textContent = info.title || "Paused";
+      document.getElementById("sub").textContent = "Paused · " + info.emulator;
+      items = [{ id: "resume", label: "Resume", icon: "play" }];
+      if (info.states) items.push({ id: "save_state", label: "Save state", icon: "save" }, { id: "load_state", label: "Load state", icon: "load" });
+      if (info.reset) items.push({ id: "reset", label: "Reset game", icon: "reset" });
+      items.push({ id: "exit", label: "Exit game", icon: "exit", cls: "exit" });
+      draw();
+    })();
+  </script>
+</body>
+</html>

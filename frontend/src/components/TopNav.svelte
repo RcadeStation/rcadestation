@@ -6,6 +6,20 @@
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import Avatar from "./Avatar.svelte";
+  import { bridge, detectOS, DESKTOP_AVAILABLE, DOWNLOAD_URL } from "../lib/desktop.js";
+
+  // In the desktop app: leave full screen and quit (someone who doesn't know Alt+Enter has
+  // no window bar to close the app with). In a browser on a computer: get the app.
+  const desk = bridge();
+  let fs = $state(false);
+  async function readFs() { try { fs = !!(await desk.isFullscreen()); } catch {} }
+  if (desk?.isFullscreen) {
+    readFs();
+    window.addEventListener("resize", () => setTimeout(readFs, 150));
+  }
+  async function toggleFs() { try { fs = !!(await desk.toggleFullscreen()); } catch {} }
+  // (the app is for Windows and Linux PCs: not on phones and tablets)
+  const offerApp = !desk && DESKTOP_AVAILABLE && ["windows", "linux"].includes(detectOS()) && !matchMedia("(pointer: coarse)").matches;
 
   const LINKS = [
     { to: "/", label: "Home", icon: "home", on: (p) => p === "/" },
@@ -45,6 +59,15 @@
     {/if}
     <button class="pill tv" class:on={app.prefs.ui.tvMode} onclick={() => { app.prefs.ui.tvMode = !app.prefs.ui.tvMode; savePrefs(); }}
       aria-pressed={!!app.prefs.ui.tvMode} title="A crossbar interface for the couch"><Icon name="monitor" size={20} /> <span>TV mode</span><span class="beta">Beta</span></button>
+    {#if offerApp}
+      <a href={DOWNLOAD_URL} class="pill slim getapp" class:on={route.path === DOWNLOAD_URL} onclick={(e) => go(e, DOWNLOAD_URL)} title="The RcadeStation app for Windows and Linux">
+        <Icon name="download" size={20} /> <span>Get the app</span></a>
+    {/if}
+    {#if desk?.quit}
+      <button class="pill slim" onclick={toggleFs} title={fs ? "Show the window bar (Alt+Enter)" : "Full screen (Alt+Enter)"}>
+        <Icon name={fs ? "shrink" : "expand"} size={20} /> <span>{fs ? "Exit full screen" : "Full screen"}</span></button>
+      <button class="pill slim" onclick={() => desk.quit()} title="Close RcadeStation"><Icon name="exit" size={20} /> <span>Quit</span></button>
+    {/if}
     <a href="/settings/account" class="pill me" class:on={route.path === "/settings/account"} onclick={(e) => go(e, "/settings/account")} title="Profile & account">
       <Avatar avatar={app.user?.avatar} name={app.user?.username} size={28} /> <span>{app.user?.username}</span>
     </a>
@@ -71,6 +94,8 @@
   .pill.on { color: var(--text); background: var(--grad-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 6px 24px -12px var(--accent); }
   .me { padding-left: 0.5rem; }
   .live { font-size: 0.7rem; font-weight: 700; color: var(--bg); background: var(--ok); padding: 0.12rem 0.45rem; border-radius: 999px; }
+  /* (the app's and the download's buttons: icons only before the main links get squeezed) */
+  @media (max-width: 1700px) { .right .slim span { display: none; } .right .slim { padding: 0 0.9rem; } }
   @media (max-width: 1400px) { .links .pill span:not(.live), .right .pill:not(.me) span { display: none; } .pill { padding: 0 0.9rem; } }
   .iconbtn { all: unset; box-sizing: border-box; cursor: pointer; display: none; align-items: center; justify-content: center; gap: 0.3rem;
     height: 44px; min-width: 44px; padding: 0 0.6rem; border-radius: 12px; color: var(--text); -webkit-tap-highlight-color: transparent; }
@@ -82,7 +107,7 @@
     .drawer-btn { display: inline-flex; }
     .brand { width: auto; }
     .brand :global(img), .brand :global(svg) { height: 48px !important; width: auto; }
-    .links, .tv { display: none; }
+    .links, .tv, .getapp { display: none; }
     .me span { display: none; }
     .me { padding: 0 0.35rem; height: 44px; }
     .right { padding-left: 0; gap: 0.2rem; }

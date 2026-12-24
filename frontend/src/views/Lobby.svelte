@@ -40,6 +40,17 @@
     text = "";
   }
   const time = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  // LAN Play: where each system's players meet, once their games run
+  const LAN_HINT = {
+    psp: "In the game, pick its ad hoc (local wireless) multiplayer.",
+    nds: "In the game, pick its DS wireless play.",
+    xbox: "In the game, pick System Link.",
+    gc: "In the game, pick its LAN mode.",
+    ps2: "In the game, pick its LAN mode (its network settings: automatic, the first time).",
+    ps3: "Everyone goes online through RPCN (the app's Settings → Online play) and meets in the game's online mode.",
+    wiiu: "Everyone goes online through Pretendo (the app's Settings → Online play) and meets in the game's online mode.",
+    switch: "In Eden: Multiplayer → Direct Connect → Connect (already filled in) → OK, then the game's local wireless play.",
+  };
 </script>
 
 {#if !l}
@@ -60,7 +71,8 @@
         <div class="grow">
           <div class="eyebrow">{l.name}</div>
           <h1>{(link && me?.game?.title) || l.game.title}</h1>
-          <div class="muted">{link ? "Link cable · " : ""}{(link && me?.game?.system) || l.game.system} · {l.players.length}/{l.max} players · <span class:live={l.status === "playing"}>{l.status === "playing" ? "Game in progress" : "Waiting for players"}</span></div>
+          <div class="muted">{link ? "Link cable · " : l.mode === "lan" ? "LAN Play · " : ""}{(link && me?.game?.system) || l.game.system} · {l.players.length}/{l.max} players · <span class:live={l.status === "playing"}>{l.status === "playing" ? "Game in progress" : "Waiting for players"}</span></div>
+          {#if l.mode === "lan" && LAN_HINT[l.game.system_id]}<div class="lan-hint"><Icon name="wifi" /> {LAN_HINT[l.game.system_id]}</div>{/if}
           <div class="row actions">
             {#if isHost}
               <button class="btn primary big" data-autofocus disabled={!allReady && others.length > 0 || others.length === 0} onclick={() => send("start")}>
@@ -140,7 +152,7 @@
     <div class="overlay" role="presentation" onclick={(e) => e.target === e.currentTarget && (changing = false)}>
       <div class="dialog card" data-nav-scope>
         <h2>{link ? "Pick your game" : "Change game"}</h2>
-        <GamePicker systems={link ? linkSystems(isHost ? null : l.game.system_id) : null} initialSystem={(link && me?.game?.system_id) || l.game.system_id} onpick={(g) => { send("game", { game_id: g.id }); changing = false; }} />
+        <GamePicker twoPlayer={link} systems={link ? linkSystems(isHost ? null : l.game.system_id) : null} initialSystem={(link && me?.game?.system_id) || l.game.system_id} onpick={(g) => { send("game", { game_id: g.id }); changing = false; }} />
         <div class="row"><span class="grow"></span><button class="btn" onclick={() => (changing = false)}>Cancel</button></div>
       </div>
     </div>
@@ -192,4 +204,5 @@
   .dialog { width: min(620px, 100%); display: grid; gap: 1rem; background: var(--surface-solid); }
   h2 { margin: 0; }
   @media (max-width: 1000px) { .cols { grid-template-columns: 1fr; } .cover { width: 110px; } }
+  .lan-hint { margin-top: 8px; color: var(--muted); font-size: .9rem; display: flex; gap: 6px; align-items: center; }
 </style>

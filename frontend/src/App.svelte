@@ -21,12 +21,16 @@
   import Setup from "./views/Setup.svelte";
   import Login from "./views/Login.svelte";
   import Help from "./views/Help.svelte";
+  import Desktop from "./views/Desktop.svelte";
   import Multiplayer from "./views/Multiplayer.svelte";
   import Lobby from "./views/Lobby.svelte";
   import Relay from "./views/Relay.svelte";
   import SoundTest from "./views/SoundTest.svelte";
   import SoundTestMini from "./components/SoundTestMini.svelte";
   import { snd, pause as pauseMusic } from "./lib/soundtest.svelte.js";
+  import { bridge as desktopBridge } from "./lib/desktop.js";
+  // (the desktop app's version, small in a corner: which build am I on?)
+  const appVersion = desktopBridge()?.version || "";
   import { connectLobby } from "./lib/lobby.svelte.js";
 
   onMount(async () => {
@@ -111,6 +115,7 @@
     if (p === "/japanese") return { c: Library, props: { japanese: true }, key: "japanese" };
     if (p === "/search") return { c: Search };
     if (p === "/help") return { c: Help };
+    if (p === "/desktop") return { c: Desktop };
     if (p === "/soundtest") return { c: SoundTest };
     if (p === "/multiplayer") return { c: Multiplayer };
     m = match("/multiplayer/:id");
@@ -177,8 +182,12 @@
 {#if app.user}<InviteCards />{/if}
 <Toast />
 {#if app.user}<UpdateNotice />{/if}
+{#if appVersion && app.playing === null}
+  <div class="app-version" aria-hidden="true">RcadeStation app {appVersion}</div>
+{/if}
 
 <style>
+  .app-version { position: fixed; left: 6px; bottom: 4px; z-index: 5; font-size: 10px; opacity: 0.45; pointer-events: none; user-select: none; color: var(--muted, #999); }
   .boot { height: 100vh; display: grid; place-items: center; align-content: center; gap: 2rem; }
   .boot img { height: 210px; margin: -30px 0; animation: pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 50% { transform: scale(1.04); opacity: 0.85; } }

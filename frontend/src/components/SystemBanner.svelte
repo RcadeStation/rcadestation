@@ -38,9 +38,16 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" /></svg>
           <span>Certified</span>
         </button>
+      {:else if system.lockstep}
+        <button class="cert lockstep" class:open={certOpen} onclick={() => (certOpen = !certOpen)} aria-expanded={certOpen}
+          title="RcadeStation Lockstep Certified: online multiplayer in the desktop app">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" /></svg>
+          <span>Lockstep Certified</span>
+        </button>
       {/if}
     </h1>
-    {#if certOpen}<p class="cert-note">Tested and tuned by RcadeStation: lag-free online multiplayer, watch mode, and RetroAchievements-ready with hardcore-safe settings.</p>{/if}
+    {#if certOpen && system.certified}<p class="cert-note">Tested and tuned by RcadeStation: lag-free online multiplayer, watch mode, and RetroAchievements-ready with hardcore-safe settings.</p>
+    {:else if certOpen}<p class="cert-note">Tested by RcadeStation for online multiplayer in the desktop app: every player runs the game and only controller inputs travel. Lag-free on a home network; over the internet the controls answer a few frames late, as these consoles are too big for rollback.</p>{/if}
     <div class="line">
       {#if count !== null}<span class="count">{count.toLocaleString()} {count === 1 ? "game" : "games"}</span>{/if}
       {#if !shelved}<LibraryProgress systemId={system.id} compact />{/if}
@@ -98,6 +105,9 @@
     background: color-mix(in srgb, var(--gold, #ffc940) 10%, transparent); }
   .cert:hover, .cert:focus-visible, .cert.open { background: color-mix(in srgb, var(--gold, #ffc940) 20%, transparent); }
   .cert svg { width: 16px; height: 16px; fill: currentColor; }
+  .cert.lockstep { color: #7fd8ff; background: color-mix(in srgb, #7fd8ff 12%, transparent); }
+  .cert.lockstep:hover, .cert.lockstep:focus-visible, .cert.lockstep.open { background: color-mix(in srgb, #7fd8ff 22%, transparent); }
+  .cert.lockstep svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
   .cert-note { margin: 0 0 0.5rem; max-width: 56ch; font-size: 0.85rem; color: var(--muted); }
   .line { display: flex; align-items: center; gap: 0.6rem 1rem; flex-wrap: wrap; }
   .count { color: var(--sky); font-weight: 600; font-size: 0.95rem; }

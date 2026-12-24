@@ -21,6 +21,7 @@ const RSTICK = [23, 22, 21, 20];
 //   Psp-front.jpg (public domain); GBA Controls detailed.png, N64 Controller.jpg, DualShock.png (CC BY-SA 3.0);
 //   Evan Amos's public domain photos of the Famicom, Master System, PC Engine, TurboGrafx-16, Saturn, Game Gear,
 //   Game Boy Color, Neo Geo Pocket Color, WonderSwan, Lynx II, Virtual Boy, PC-FX, Jaguar, 2600, 5200 and ColecoVision pads;
+//   (GameCube, Dreamcast, Xbox, Wii U GamePad and Wii Remote: our own drawings from their measurements)
 //   NEC-PC-Engine-SuperGrafx-Controller.jpg, Atari CX24 Pro-Line.jpg (CC BY-SA 3.0, Evan Amos);
 //   Nintendo DS Lite (top open on).jpg (CC BY 2.5); Panasonic-3DO-Controller.jpg (CC0); Joystick Competition PRO.JPG (public domain).
 
@@ -755,12 +756,130 @@ const ARCADE = {
 // the same stick where the core fires with the other slot (ZX Spectrum, Amstrad CPC)
 const COMPRO8 = { ...COMPRO, buttons: COMPRO.buttons.map((b) => (b.i === 0 ? { ...b, i: 8 } : b.i === 8 ? { ...b, i: 0 } : b)) };
 
+// GameCube controller: our own drawing from its measurements (148 x 104 mm)
+const GAMECUBE = {
+  view: [-12, -16, 616, 456],
+  body: [
+    { d: "M296 44 C372 40 452 30 508 40 C552 48 584 84 590 140 C598 210 592 300 566 370 C548 418 500 436 462 420 C436 409 430 384 420 360 C404 334 352 334 296 336 C240 334 188 334 172 360 C162 384 156 409 130 420 C92 436 44 418 26 370 C0 300 -6 210 2 140 C8 84 40 48 84 40 C140 30 220 40 296 44 Z", cls: "shell" },
+    { circle: [138, 150, 58], cls: "inset" },
+    { circle: [398, 268, 40], cls: "inset" },
+  ],
+  buttons: [
+    { kind: "rect", i: 12, x: 130, y: 20, w: 124, h: 16, lbl: "L", shoulder: true },
+    { kind: "rect", i: 13, x: 462, y: 20, w: 124, h: 16, lbl: "R", shoulder: true },
+    { kind: "rect", i: 11, x: 470, y: 50, w: 74, h: 14, lbl: "Z" },
+    { kind: "stick", i: LSTICK, x: 138, y: 150, r: 36 },
+    { kind: "dpad", i: DPAD, x: 200, y: 270, s: 26 },
+    { kind: "circle", i: 3, x: 296, y: 162, r: 11, lbl: "" },
+    { kind: "circle", i: 8, x: 458, y: 150, r: 32, lbl: "A" },
+    { kind: "circle", i: 0, x: 400, y: 194, r: 17, lbl: "B" },
+    { kind: "pill", i: 9, x: 522, y: 140, w: 26, h: 50, lbl: "X" },
+    { kind: "pill", i: 1, x: 452, y: 96, w: 52, h: 24, lbl: "Y" },
+    { kind: "stick", i: RSTICK, x: 398, y: 268, r: 22 },
+  ],
+};
+
+// Dreamcast controller, VMU slot in the middle: our own drawing (150 x 115 mm)
+const DREAMCAST = {
+  view: [-12, -18, 616, 490],
+  body: [
+    { d: "M296 12 C400 10 500 14 548 40 C586 62 598 120 598 190 C598 280 590 350 566 410 C546 452 500 470 462 452 C432 438 420 404 404 372 C390 346 350 338 296 338 C242 338 202 346 188 372 C172 404 160 438 130 452 C92 470 46 452 26 410 C2 350 -6 280 -6 190 C-6 120 6 62 44 40 C92 14 192 10 296 12 Z", cls: "shell" },
+    { rect: [224, 34, 144, 168, 10], cls: "inset" },
+    { circle: [138, 136, 56], cls: "inset" },
+  ],
+  buttons: [
+    { kind: "rect", i: 12, x: 128, y: 0, w: 110, h: 16, lbl: "L", shoulder: true },
+    { kind: "rect", i: 13, x: 464, y: 0, w: 110, h: 16, lbl: "R", shoulder: true },
+    { kind: "stick", i: LSTICK, x: 138, y: 136, r: 34 },
+    { kind: "dpad", i: DPAD, x: 148, y: 268, s: 34 },
+    { kind: "circle", i: 3, x: 296, y: 266, r: 13, lbl: "" },
+    { kind: "circle", i: 9, x: 462, y: 112, r: 21, lbl: "Y" },
+    { kind: "circle", i: 8, x: 512, y: 158, r: 21, lbl: "B" },
+    { kind: "circle", i: 0, x: 462, y: 204, r: 21, lbl: "A" },
+    { kind: "circle", i: 1, x: 412, y: 158, r: 21, lbl: "X" },
+  ],
+};
+
+// Xbox Controller S: our own drawing (150 x 104 mm)
+const XBOX = {
+  view: [-12, -20, 616, 450],
+  body: [
+    { d: "M296 46 C360 46 420 28 480 26 C540 24 576 60 588 120 C600 190 600 290 580 360 C566 404 524 424 490 412 C458 400 440 366 420 326 C400 296 350 290 296 290 C242 290 192 296 172 326 C152 366 134 400 102 412 C68 424 26 404 12 360 C-8 290 -8 190 4 120 C16 60 52 24 112 26 C172 28 232 46 296 46 Z", cls: "shell" },
+    { circle: [128, 132, 50], cls: "inset" },
+    { circle: [402, 250, 44], cls: "inset" },
+  ],
+  buttons: [
+    { kind: "rect", i: 12, x: 120, y: 4, w: 110, h: 16, lbl: "L", shoulder: true },
+    { kind: "rect", i: 13, x: 472, y: 4, w: 110, h: 16, lbl: "R", shoulder: true },
+    { kind: "stick", i: LSTICK, x: 128, y: 132, r: 34, press: 14 },
+    { kind: "dpad", i: DPAD, x: 196, y: 250, s: 30 },
+    { kind: "stick", i: RSTICK, x: 402, y: 250, r: 30, press: 15 },
+    { kind: "circle", i: 9, x: 470, y: 90, r: 19, lbl: "Y" },
+    { kind: "circle", i: 8, x: 514, y: 132, r: 19, lbl: "B" },
+    { kind: "circle", i: 0, x: 470, y: 174, r: 19, lbl: "A" },
+    { kind: "circle", i: 1, x: 426, y: 132, r: 19, lbl: "X" },
+    { kind: "circle", i: 11, x: 548, y: 196, r: 12, lbl: "", cap: "right" },
+    { kind: "circle", i: 10, x: 512, y: 222, r: 12, lbl: "", cap: "below" },
+    { kind: "circle", i: 2, x: 262, y: 176, r: 9, lbl: "", cap: "below" },
+    { kind: "circle", i: 3, x: 300, y: 176, r: 9, lbl: "", cap: "below" },
+  ],
+};
+
+// Wii U GamePad, screen in the middle: our own drawing (255 x 133 mm)
+const WIIU = {
+  view: [-12, -24, 1044, 556],
+  body: [
+    { d: "M80 18 C40 18 10 40 4 90 C-2 150 0 330 14 420 C24 480 60 510 110 512 L910 512 C960 510 996 480 1006 420 C1020 330 1022 150 1016 90 C1010 40 980 18 940 18 Z", cls: "shell" },
+    { rect: [250, 60, 520, 330, 6], cls: "screen" },
+    { circle: [128, 112, 44], cls: "inset" },
+    { circle: [892, 112, 44], cls: "inset" },
+  ],
+  buttons: [
+    { kind: "rect", i: 12, x: 120, y: -10, w: 120, h: 14, lbl: "ZL", shoulder: true },
+    { kind: "rect", i: 10, x: 120, y: 8, w: 130, h: 14, lbl: "L", shoulder: true },
+    { kind: "rect", i: 11, x: 900, y: 8, w: 130, h: 14, lbl: "R", shoulder: true },
+    { kind: "rect", i: 13, x: 900, y: -10, w: 120, h: 14, lbl: "ZR", shoulder: true },
+    { kind: "stick", i: LSTICK, x: 128, y: 112, r: 32, press: 14 },
+    { kind: "dpad", i: DPAD, x: 128, y: 236, s: 34 },
+    { kind: "stick", i: RSTICK, x: 892, y: 112, r: 32, press: 15 },
+    { kind: "circle", i: 9, x: 892, y: 196, r: 18, lbl: "X" },
+    { kind: "circle", i: 8, x: 934, y: 236, r: 18, lbl: "A" },
+    { kind: "circle", i: 0, x: 892, y: 276, r: 18, lbl: "B" },
+    { kind: "circle", i: 1, x: 850, y: 236, r: 18, lbl: "Y" },
+    { kind: "circle", i: 3, x: 936, y: 318, r: 10, lbl: "", cap: "right" },
+    { kind: "circle", i: 2, x: 936, y: 348, r: 10, lbl: "", cap: "right" },
+  ],
+};
+
+// Wii Remote, held upright (B is the trigger underneath): our own drawing (148 x 36 mm)
+const WIIMOTE = {
+  view: [-60, -12, 280, 624],
+  body: [
+    { d: "M40 0 L120 0 C142 0 158 16 158 38 L158 562 C158 584 142 600 120 600 L40 600 C18 600 0 584 0 562 L0 38 C0 16 18 0 40 0 Z", cls: "shell" },
+    { rect: [44, 556, 72, 12, 6], cls: "inset" },
+  ],
+  buttons: [
+    { kind: "dpad", i: DPAD, x: 79, y: 80, s: 34 },
+    { kind: "circle", i: 8, x: 79, y: 176, r: 24, lbl: "A" },
+    { kind: "rect", i: 0, x: 79, y: 240, w: 54, h: 30, lbl: "B", dashed: true },
+    { kind: "circle", i: 2, x: 36, y: 300, r: 11, lbl: "", cap: "left" },
+    { kind: "circle", i: 15, x: 79, y: 300, r: 11, lbl: "", cap: "below" },
+    { kind: "circle", i: 3, x: 122, y: 300, r: 11, lbl: "", cap: "right" },
+    { kind: "circle", i: 9, x: 79, y: 430, r: 20, lbl: "1" },
+    { kind: "circle", i: 1, x: 79, y: 490, r: 20, lbl: "2" },
+  ],
+};
+
+// DualShock 3: the DualShock's outline, with the PS button in the middle
+const PS3 = { ...PS1, body: [PS1.body[0], { circle: [299.4, 133, 13], cls: "inset" }] };
+
 export const ART = {
   nes: NES, famicom: FAMICOM, snes: SNES, n64: N64, gb: GB, gbc: GBC, gba: GBA, ds: DS, vb: VIRTUALBOY,
   sms: SMS, genesis: GENESIS, gg: GAMEGEAR, saturn: SATURN, ps1: PS1, psp: PSP,
   pce: PCE, sgx: SGX, turbopad: TURBOPAD, pcfx: PCFX, ngpc: NGPC, ws: WONDERSWAN, "3do": THREEDO,
   cx40: CX40, a5200: A5200, cx24: CX24, lynx: LYNX, jaguar: JAGUAR, coleco: COLECO, arcade: ARCADE,
   compro: COMPRO, compro8: COMPRO8,
+  gamecube: GAMECUBE, dreamcast: DREAMCAST, xbox: XBOX, wiiu: WIIU, wiimote: WIIMOTE, ps3: PS3,
 };
 
 /** Which drawing each system uses (others get the list view; Japan's own machines without
@@ -768,7 +887,8 @@ export const ART = {
 export const SYSTEM_ART = {
   nes: "nes", famicom: "famicom", fds: "famicom", snes: "snes", n64: "n64", gb: "gb", gbc: "gbc", gba: "gba", nds: "ds", vb: "vb",
   sg1000: "sms", sms: "sms", md: "genesis", segacd: "genesis", "32x": "genesis", gg: "gg", saturn: "saturn",
-  psx: "ps1", psp: "psp",
+  psx: "ps1", psp: "psp", ps2: "ps1", ps3: "ps3",
+  gc: "gamecube", wii: "wiimote", wiiu: "wiiu", dc: "dreamcast", xbox: "xbox",
   pce: "pce", pcecd: "pce", sgx: "sgx", tg16: "turbopad", tgcd: "turbopad", pcfx: "pcfx",
   ngp: "ngpc", ngpc: "ngpc", ws: "ws", wsc: "ws", "3do": "3do",
   a2600: "cx40", a5200: "a5200", a7800: "cx24", lynx: "lynx", jaguar: "jaguar", coleco: "coleco",

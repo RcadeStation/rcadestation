@@ -20,3 +20,17 @@ if old in s:
 elif "debugger-only, left out" not in s:
     sys.exit("patch point not found in mednafen/pce/pce.cpp")
 print("patched", p)
+
+# The VCE's pixel_offset: where the current line's next dot goes in the output, set at the start
+# of every line from the horizontal overscan setting (a display option) before any dot is
+# written. Its value at the end of a frame is never read again, but it differed between the
+# desktop app and the browser (their default display options differ), so their states never
+# matched. Left out of the state the same way.
+p = Path(sys.argv[1]) / "mednafen/pce/vce.cpp"
+s = p.read_text()
+old = '\t\tSFVARN(pixel_offset, "pixel_offset"),\n'
+if old in s:
+    p.write_text(s.replace(old, "\t\t/* pixel_offset: a display detail, left out so states match everywhere (RcadeStation) */\n", 1))
+elif "a display detail, left out" not in s:
+    sys.exit("patch point not found in mednafen/pce/vce.cpp")
+print("patched", p)

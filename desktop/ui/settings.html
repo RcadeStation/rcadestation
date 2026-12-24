@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RcadeStation settings</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <main>
+    <h1>Settings</h1>
+    <p class="small" id="ver"></p>
+
+    <h2>Server</h2>
+    <div class="card">
+      <div class="row">
+        <div class="grow"><div id="server">Not connected</div><div class="small" id="who"></div></div>
+        <button id="change">Change server</button>
+      </div>
+    </div>
+
+    <h2>Playing</h2>
+    <div class="card">
+      <label class="check"><input type="checkbox" id="native" />
+        <span>Play every system natively<br /><span class="small">Browser systems (NES to PSP) run in RetroArch on this PC too, at full native speed, with your saves synced both ways. Off: they play in the built-in browser player as on the web.</span></span></label>
+      <label class="check"><input type="checkbox" id="appfs" />
+        <span>Open the app full screen<br /><span class="small">No window bar. Alt+Enter or F11 switches at any time.</span></span></label>
+      <label class="check"><input type="checkbox" id="fullscreen" />
+        <span>Start games full screen</span></label>
+    </div>
+
+    <h2>Game downloads</h2>
+    <div class="card">
+      <p class="small">Games are downloaded once and kept here; the ones you played longest ago are cleared when the folder grows past the limit.</p>
+      <div class="small" id="gamesdir"></div>
+      <div class="row" style="margin-top:8px"><span>Keep up to</span><input type="number" id="cache" min="5" max="10000" style="width:110px" /><span>GB</span></div>
+    </div>
+
+    <h2>Online play</h2>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><div><div style="font-weight:600">PS3 · RPCN</div>
+        <p class="small">PS3 games go online through RPCN, the free PSN replacement made by RPCS3's team. Make an account in RPCS3's window (Configuration → RPCN: it emails you a code), then close it.</p>
+        <div class="small" id="ps3on"></div></div>
+        <button id="ps3set">Set up</button></div>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><div><div style="font-weight:600">Wii U · Pretendo</div>
+        <p class="small">Wii U games go online through Pretendo, the free Nintendo Network replacement. It needs your own Wii U's online files: link a Pretendo account on the console, dump them with Dumpling, then pick that folder here.</p>
+        <div class="small" id="wiiuon"></div></div>
+        <button id="wiiuset">Choose files</button></div>
+    </div>
+
+    <h2>Emulators</h2>
+    <p class="small">The app uses each project's official build: one already on this PC, or one it downloads for you the first time you need it.</p>
+    <div id="emus"></div>
+
+    <div class="row" style="margin-top:24px"><button class="primary" id="save">Save</button><span id="msg" class="small"></span></div>
+  </main>
+  <script>
+    const invoke = (c, a) => window.__TAURI_INTERNALS__.invoke(c, a || {});
+    const openUrl = (url) => invoke("plugin:opener|open_url", { url });
+    // links to other sites open in the browser
+    addEventListener("click", (e) => { const a = e.target.closest("a[target=_blank]"); if (a) { e.preventDefault(); openUrl(a.href); } });
+    const $ = (id) => document.getElementById(id);
+    let cfg = null;
+    const WHERE = { yours: "Your choice", installed: "Installed by the app", system: "Installed on this PC", flatpak: "Flatpak" };
+    const SYS = { ps2: "PS2", ps3: "PS3", gc: "GameCube", wii: "Wii", wiiu: "Wii U", dc: "Dreamcast", xbox: "Xbox" };
+
+    async function load() {
+      cfg = await invoke("get_config");
+      $("ver").textContent = `RcadeStation desktop ${cfg.version} (${cfg.platform})`;
+      $("server").textContent = cfg.server || "Not connected";
+      const u = cfg.server && cfg.signed_in[cfg.server];
+      $("who").textContent = u ? `Signed in as ${u}` : cfg.server ? "Not signed in yet: press Play on a game once" : "";
+      $("native").checked = cfg.native_everything;
+      $("fullscreen").checked = cfg.fullscreen;
+      $("appfs").checked = cfg.app_fullscreen;
+      $("cache").value = cfg.cache_gb;
+      $("gamesdir").textContent = cfg.games_dir;
+      await emus();
+      await online();
+    }
+
+    async function emus() {
+      const list = await invoke("emulator_list");
+      const box = $("emus");
+      box.innerHTML = "";
+      for (const e of list) {
+        const c = document.createElement("div");
+        c.className = "card emu";
+        const left = document.createElement("div");
+        const n = document.createElement("div"); n.className = "name";
+        n.textContent = `${e.name} · ${e.systems.map((s) => SYS[s] || s).join(", ")}`;
+        const w = document.createElement("div"); w.className = "where";
+        w.textContent = e.found ? `${WHERE[e.found.kind]}: ${[e.found.program, ...e.found.pre_args].join(" ")}` : "Not on this PC yet";
+        const p = document.createElement("input"); p.type = "text"; p.placeholder = "Use my own copy: path to its program (optional)";
+        p.value = cfg.emulator_paths[e.id] || ""; p.dataset.emu = e.id; p.style.marginTop = "6px";
+        left.append(n, w, p);
+        const b = document.createElement("button");
+        if (e.installable) {
+          b.textContent = e.found?.kind === "installed" ? "Update" : "Install";
+          b.onclick = async () => {
+            b.disabled = true; b.textContent = "Downloading…";
+            try { await invoke("install_emulator", { id: e.id }); await emus(); }
+            catch (x) { w.textContent = String(x); w.style.color = "var(--bad)"; b.disabled = false; b.textContent = "Retry"; }
+          };
+        } else {
+          b.textContent = "Get it";
+          b.onclick = () => openUrl(e.site);
+        }
+        c.append(left, b);
+        box.append(c);
+      }
+    }
+
+    $("save").onclick = async () => {
+      const paths = {};
+      for (const i of document.querySelectorAll("input[data-emu]")) if (i.value.trim()) paths[i.dataset.emu] = i.value.trim();
+      try {
+        await invoke("save_config", { settings: { native_everything: $("native").checked, fullscreen: $("fullscreen").checked, app_fullscreen: $("appfs").checked,
+          cache_gb: Number($("cache").value) || 100, emulator_paths: paths } });
+        $("msg").textContent = "Saved"; $("msg").className = "small ok";
+        await emus();
+      } catch (x) { $("msg").textContent = String(x); $("msg").className = "small err"; }
+    };
+    async function online() {
+      const ps3 = await invoke("ps3_online_status");
+      $("ps3on").textContent = ps3 ? `Signed in as ${ps3}` : "Not set up";
+      $("ps3on").className = ps3 ? "small ok" : "small";
+      const wiiu = await invoke("wiiu_online_status");
+      $("wiiuon").textContent = wiiu ? `Online as ${wiiu}` : "Not set up";
+      $("wiiuon").className = wiiu ? "small ok" : "small";
+    }
+    $("ps3set").onclick = async () => {
+      $("ps3set").disabled = true; $("ps3on").textContent = "Opening RPCS3…";
+      try { await invoke("ps3_online_setup"); $("ps3on").textContent = "In RPCS3: Configuration → RPCN → Create Account (or Log In). Close RPCS3 when you're done."; }
+      catch (x) { $("ps3on").textContent = String(x); $("ps3on").className = "small err"; }
+      $("ps3set").disabled = false;
+    };
+    addEventListener("focus", online);
+    $("wiiuset").onclick = async () => {
+      $("wiiuset").disabled = true;
+      try { const r = await invoke("wiiu_online_import"); if (r) await online(); }
+      catch (x) { $("wiiuon").textContent = String(x); $("wiiuon").className = "small err"; }
+      $("wiiuset").disabled = false;
+    };
+    $("change").onclick = async () => { await invoke("change_server"); };
+    load();
+  </script>
+</body>
+</html>

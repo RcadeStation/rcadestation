@@ -237,3 +237,13 @@ edit("libpcsxcore/psxinterpreter.c", """	int sel = regs->dloadSel;
 		regs->dloadVal[sel] = regs->dloadReg[sel] = 0;
 	}
 	regs->dloadSel ^= 1;""")
+
+# Upstream fix from two days after our source (notaz, 6637a60, libretro/pcsx_rearmed#904): a
+# read command in CD-audio mode was treated as "play", so games that read data with CD-audio
+# mode left on never got their data: Vandal Hearts II stopped on the Konami logo (Discord
+# bug #10). Drop this once the source is updated past it.
+edit("libpcsxcore/cdrom.c", "\t\tdo_CdlPlay:\n\t\tcase CdlPlay:\n", "\t\tcase CdlPlay:\n")
+edit("libpcsxcore/cdrom.c", """			if (cdr.Mode & MODE_CDDA)
+				// Read* acts as play for cdda tracks in cdda mode
+				goto do_CdlPlay;
+			if (cdr_stat.Type != CDRT_DATA) {""", """			if (cdr_stat.Type != CDRT_DATA && !(cdr.Mode & MODE_CDDA)) {""")

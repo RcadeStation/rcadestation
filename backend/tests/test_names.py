@@ -17,7 +17,8 @@ def test_pick_best_prefers_clean_usa():
 def test_folder_suggestions():
     assert suggest_system("Nintendo - Super Nintendo Entertainment System") == "snes"
     assert suggest_system("Nintendo - Nintendo Entertainment System") == "nes"
-    assert suggest_system("Sony - Playstation 3") is None
+    assert suggest_system("Sony - Playstation 3") == "ps3"
+    assert suggest_system("Nintendo - Switch") == "switch"
     assert suggest_system("SNK - Neo Geo Pocket Color") == "ngpc"
     assert suggest_system("Commodore - 64 (Tapes)") == "c64"
 

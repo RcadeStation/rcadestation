@@ -9,7 +9,9 @@ import logging
 import os
 import posixpath
 import stat as statmod
+import concurrent.futures
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Iterator
@@ -66,8 +68,11 @@ class Source:
                     yield e
 
     def read_text(self, rel: str, limit: int = 1 << 20) -> str:
+        return self.read_bytes(rel, limit).decode("utf-8", "replace")
+
+    def read_bytes(self, rel: str, limit: int = 1 << 20) -> bytes:
         with self.open(rel) as f:
-            return f.read(limit).decode("utf-8", "replace")
+            return f.read(limit)
 
 
 class LocalSource(Source):
@@ -136,7 +141,126 @@ def _put(f, data) -> None:
         f.write(data)
 
 
-_smb_lock = threading.Lock()
+_smb_lock = threading.Lock()      # guards only the swap of _pool: never held across a network call
+SMB_TIMEOUT = 15
+_pool = None
+_last_warn, _quiet = 0.0, 0     # (one warning per 10 s when many calls time out together)
+
+
+def _smb_pool():
+    global _pool
+    with _smb_lock:
+        if _pool is None:
+            _pool = concurrent.futures.ThreadPoolExecutor(32, thread_name_prefix="smb")
+        return _pool
+
+
+def _smb_reset():
+    """Drops every cached SMB connection, and the worker threads stuck on them.
+
+    A share that stops answering leaves its calls hanging, and closing a dead connection
+    can hang too (it says goodbye on the dead link). So the connections leave smbclient's
+    cache at once (later calls open new ones), each is closed in a thread of its own that
+    nobody waits for, and later calls get a new pool of workers. Nothing here blocks."""
+    global _pool
+    with _smb_lock:
+        old, _pool = _pool, None
+    if old is not None:
+        old.shutdown(wait=False, cancel_futures=True)
+    try:
+        from smbclient._pool import _SMB_CONNECTIONS as cache
+    except Exception:
+        return
+    for name in list(cache.keys()):
+        conn = cache.pop(name, None)
+        if conn is not None:
+            threading.Thread(target=_close_quietly, args=(conn,), name="smb-close", daemon=True).start()
+
+
+def _close_quietly(conn):
+    try:
+        conn.disconnect()
+    except Exception:
+        pass
+
+
+def _timed(fn, what: str, host: str):
+    """Runs one SMB call on the pool, giving up after SMB_TIMEOUT seconds."""
+    try:
+        fut = _smb_pool().submit(fn)
+    except RuntimeError:               # (the pool was just dropped by a reset)
+        fut = _smb_pool().submit(fn)
+    try:
+        return fut.result(timeout=SMB_TIMEOUT)
+    except concurrent.futures.TimeoutError:
+        global _last_warn, _quiet
+        now = time.monotonic()
+        if now - _last_warn > 10:
+            more = f" ({_quiet} more since the last warning)" if _quiet else ""
+            log.warning("SMB %s got no answer in %ss, reconnecting to %s%s", what, SMB_TIMEOUT, host, more)
+            _last_warn, _quiet = now, 0
+        else:
+            _quiet += 1
+        _smb_reset()
+        raise OSError(f"The share {host} isn't answering") from None
+    except concurrent.futures.CancelledError:
+        raise OSError(f"The share {host} isn't answering") from None   # (queued on a pool a reset dropped)
+
+
+class _TimedFile:
+    """An open file on the share whose reads and seeks give up after SMB_TIMEOUT.
+    A read on a dead connection would otherwise hold a web worker forever, and with
+    enough of them the whole server stops answering. The client asks again for the
+    rest of its range, on a new connection."""
+
+    def __init__(self, fh, host: str):
+        self.fh, self.host = fh, host
+
+    def read(self, n=-1):
+        return _timed(lambda: self.fh.read(n), "read", self.host)
+
+    def readinto(self, b):
+        data = self.read(len(b))
+        b[:len(data)] = data
+        return len(data)
+
+    def seek(self, pos, whence=0):
+        return _timed(lambda: self.fh.seek(pos, whence), "seek", self.host)
+
+    def tell(self):
+        return self.fh.tell()
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    @property
+    def closed(self):
+        return self.fh.closed
+
+    def close(self):
+        # (closing says goodbye to the share: never wait on it)
+        threading.Thread(target=_close_quietly_file, args=(self.fh,), daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __getattr__(self, name):       # (anything else: the file's own, untimed)
+        return getattr(self.fh, name)
+
+
+def _close_quietly_file(fh):
+    try:
+        fh.close()
+    except Exception:
+        pass
+
+
 log = logging.getLogger("rcade.storage")
 
 
@@ -160,18 +284,21 @@ class SMBSource(Source):
         return "\\\\" + self.host + "\\" + self.share + ("\\" + full.replace("/", "\\") if full else "")
 
     def _retry(self, fn):
-        import smbclient
-        try:
-            return fn()
-        except Exception as e:
-            # stale/expired session: drop cached connections and try once more
-            log.info("SMB call failed (%s), reconnecting to %s", type(e).__name__, self.host)
-            with _smb_lock:
-                try:
-                    smbclient.reset_connection_cache()
-                except Exception:
-                    pass
-            return fn()
+        """A call that fails, or gets no answer in SMB_TIMEOUT seconds (a connection the
+        share stopped answering on hangs every later call, the server's game files with
+        it), drops the cached connections and is tried once more. Nothing waits longer."""
+        for attempt in (0, 1):
+            try:
+                return _timed(fn, "call", self.host)
+            except Exception as e:
+                if isinstance(e, (FileNotFoundError, NotADirectoryError, IsADirectoryError)) or getattr(e, "errno", None) in (2, 20, 21):
+                    raise                      # (an answer, not a broken connection)
+                if "isn't answering" not in str(e):
+                    log.info("SMB call failed (%s), reconnecting to %s", type(e).__name__, self.host)
+                    _smb_reset()
+                err = e
+            if attempt:
+                raise err
 
     def listdir(self, rel: str) -> list[Entry]:
         import smbclient
@@ -188,7 +315,8 @@ class SMBSource(Source):
 
     def open(self, rel: str) -> BinaryIO:
         import smbclient
-        return self._retry(lambda: smbclient.open_file(self._unc(rel), mode="rb", share_access="r", **self.auth))
+        fh = self._retry(lambda: smbclient.open_file(self._unc(rel), mode="rb", share_access="r", **self.auth))
+        return _TimedFile(fh, self.host)
 
     def size(self, rel: str) -> int:
         import smbclient

@@ -25,6 +25,12 @@
   let videoEl;
   let stream = $state(null);
   let needClick = $state(false);
+  // the Linux desktop app: its web view (WebKitGTK) has no WebRTC video, so a streamed game
+  // plays in the PC's browser instead
+  const appBridge = (() => { try { return window.rcadeDesktop || window.parent?.rcadeDesktop; } catch { return null; } })();
+  const noVideo = !!appBridge && typeof window.RTCPeerConnection === "undefined";
+  let opened = $state(false);
+  function openInBrowser() { appBridge?.openInBrowser?.(location.href).then(() => (opened = true)).catch(() => {}); }
   let menu = $state(false);
   let padStyle = $state("xbox");
   let volume = $state(1);
@@ -55,6 +61,7 @@
       mapping = mapFor(padStyle);
       volume = prefs.audio.volume;
     } catch {}
+    if (noVideo) return;
     conn = guest({
       lobbyId, hostId, slot, name: "", ice: cfg?.ice_servers,
       onStream: (s) => { stream = s; attach(); },
@@ -177,7 +184,11 @@
         {#if cfg?.game.cover}<img src={media(cfg.game.cover)} alt="" />{/if}
         <div class="t">{cfg?.game.title || ""}</div>
         <div class="muted">You're Player {slot + 1}</div>
-        {#if state === "host-left"}
+        {#if noVideo}
+          <div class="muted">The Linux app can't show a game streamed from the host yet. Play it in your browser, signed in to this server.</div>
+          <button class="btn primary" onclick={openInBrowser}>{opened ? "Opened in your browser" : "Open in browser"}</button>
+          <button class="btn" onclick={leaveGame}>Back to lobby</button>
+        {:else if state === "host-left"}
           <div class="muted">The host left the game.</div>
           <button class="btn primary" onclick={leaveGame}>Back to lobby</button>
         {:else}

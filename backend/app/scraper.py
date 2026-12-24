@@ -107,9 +107,10 @@ def _parse_dat(text: str) -> list[dict]:
             games.append(cur)
             cur = None
         elif cur is not None:
-            m = re.match(r'^(\w+)\s+"(.*)"$', s)
+            # (quoted, name "Tetris (World)", or a bare word or number: maxusers' users 2)
+            m = re.match(r'^(\w+)\s+(?:"(.*)"|(\S+))$', s)
             if m:
-                cur[m.group(1)] = m.group(2)
+                cur[m.group(1)] = m.group(2) if m.group(2) is not None else m.group(3)
             elif s.startswith("rom ("):
                 m = re.search(r"name\s+(\S+)", s)
                 if m:
@@ -128,12 +129,14 @@ def metadata_index(db_name: str) -> dict[str, dict]:
                 continue
             for g in _parse_dat(r.text):
                 name = g.get("comment") or g.get("name")
-                val = g.get(folder)
+                # (the maxusers folder's records say users 2, unquoted: neither that name nor a bare
+                # value was read, so no game had a player count; the link cable lobby needs it)
+                val = g.get(folder) or (g.get("users") if folder == "maxusers" else None)
                 if name and val:
                     out.setdefault(name, {})[field] = val
         return out
 
-    return _cached("meta-" + db_name, fetch) or {}
+    return _cached("meta3-" + db_name, fetch) or {}      # (meta3: unquoted values, player counts, read since)
 
 
 def full_metadata(db_name: str) -> dict[str, dict]:
@@ -235,6 +238,21 @@ class MetaIndex:
         return out or None
 
 
+_ROMAN = {"ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii"}
+
+
+def _numbers(k: str) -> set[str]:
+    """A title's numbers (2, 3, II, VII...); not release numbers or years (5584, 1994)."""
+    return {str(int(w)) if w.isdigit() else w for w in k.split() if (w.isdigit() and int(w) < 100) or w in _ROMAN}
+
+
+def _sequel(a: str, b: str) -> bool:
+    """Two normalised names that are the same but for their numbers: another game of the
+    series ("Tales of Xillia" / "Tales of Xillia 2"), or another disk of it, never a match."""
+    words = lambda k: [w for w in k.split() if not ((w.isdigit() and int(w) < 100) or w in _ROMAN)]
+    return words(a) == words(b) and _numbers(a) != _numbers(b)
+
+
 class Matcher:
     def __init__(self, names: set[str]):
         self.exact = {n.lower(): n for n in names}
@@ -258,7 +276,9 @@ class Matcher:
             return pick_best(self.by_norm[k], stem)
         sk = _short(stem)
         if sk and sk in self.by_short and len(sk) > 3:
-            return pick_best(self.by_short[sk], stem)
+            same = [n for n in self.by_short[sk] if not _sequel(norm(n), k)]
+            if same:
+                return pick_best(same, stem)
         return self._contains(k, stem) or self._fuzzy(k, stem)
 
     def _fuzzy(self, k: str, stem: str) -> str | None:
@@ -266,7 +286,7 @@ class Matcher:
         import difflib
         if len(k) < 5:
             return None
-        hits = difflib.get_close_matches(k, list(self.by_norm), n=1, cutoff=0.86)
+        hits = [h for h in difflib.get_close_matches(k, list(self.by_norm), n=3, cutoff=0.86) if not _sequel(h, k)]
         return pick_best(self.by_norm[hits[0]], stem) if hits else None
 
     def _contains(self, k: str, stem: str) -> str | None:
@@ -278,7 +298,7 @@ class Matcher:
         pools = [self.by_token.get(w, set()) for w in words]
         if not all(pools):
             return None
-        cands = set.intersection(*sorted(pools, key=len))
+        cands = {c for c in set.intersection(*sorted(pools, key=len)) if not _sequel(c, k)}
         if not cands:
             return None
         best = min(cands, key=lambda c: (len(c.split()) - len(words), len(c)))
@@ -353,6 +373,19 @@ def _kind_matcher(repo_name: str, kind: str, names: list[str]) -> "Matcher":
     return m
 
 
+_GENERIC = re.compile(r"^(?:game|disc\s*\d+)$", re.I)
+
+
+def game_stem(file_name: str, rel_path: str | None) -> str:
+    """The name to look a game up by: its file name, or its folder's for a generically
+    named file kept one game per folder (Nintendont's "Title/game.iso")."""
+    stem = file_name.rsplit(".", 1)[0]
+    parts = (rel_path or "").replace("\\", "/").split("/")
+    if _GENERIC.match(stem) and len(parts) > 1:
+        return parts[-2]
+    return stem
+
+
 def _find_art(name: str | None, stem: str, kind: str, thumb_sets: dict, repo_name: str, system_id: str):
     """(repo, thumbnail name) for a game, or None. Tries the exact database name,
     then any same-title name in this kind, then fuzzy matching, then sibling systems."""
@@ -375,6 +408,22 @@ def _find_art(name: str | None, stem: str, kind: str, thumb_sets: dict, repo_nam
     return None
 
 
+def _scrape_stem(g) -> str:
+    """The name a game is matched by: its file's, or for a folder game (PS3_GAME/USRDIR/EBOOT.BIN)
+    its title, or for a file with a name that says nothing (Ikaruga/game.iso) its folder's."""
+    keys = g.keys() if hasattr(g, "keys") else g
+    if "extra_files" in keys and '"tree"' in (g["extra_files"] or "") and g["title"]:
+        from .names import region_of
+        top = (g["rel_path"] or "").split("/")[0]
+        return top if region_of(top) else g["title"]   # ("Folklore (USA) (En,Fr)": the region helps)
+    return game_stem(g["file_name"], g["rel_path"] if "rel_path" in keys else None)
+
+
+def _has_cover(game_id: int) -> bool:
+    r = db.q1("SELECT cover FROM games WHERE id=?", (game_id,))
+    return bool(r and r["cover"])
+
+
 def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool = False, progress=None) -> int:
     sysd = BY_ID[system_id]
     where = "system_id=?" + ("" if force else " AND scraped_at IS NULL")
@@ -382,7 +431,7 @@ def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool
     if game_ids:
         where += f" AND id IN ({','.join('?' * len(game_ids))})"
         args += game_ids
-    games = db.q(f"SELECT id, file_name, rel_path, title, region FROM games WHERE {where}", tuple(args))
+    games = db.q(f"SELECT id, file_name, rel_path, title, region, extra_files FROM games WHERE {where}", tuple(args))
     if not games:
         return 0
 
@@ -400,7 +449,7 @@ def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool
     out_dir = MEDIA_DIR / system_id
 
     def work(g):
-        stem = with_region(g["file_name"].rsplit(".", 1)[0], g["region"])     # (Japan) from its header too
+        stem = with_region(_scrape_stem(g), g["region"])     # (Japan) from its header too
         upd = {"scraped_at": int(time.time())}
         romset = stem
         if system_id == "arcade":
@@ -440,6 +489,16 @@ def scrape_system(system_id: str, game_ids: list[int] | None = None, force: bool
                     if _save_image(data, dest, KINDS["cover"][1]):
                         upd["cover"] = f"{system_id}/{dest.name}?v={int(time.time())}"
                         upd["matched_name"] = cand
+        if "cover" not in upd and not _has_cover(g["id"]):
+            # no box in the libretro thumbnails (their PS3 set has few): IGDB's cover
+            try:
+                from . import igdb
+                data = igdb.cover(system_id, g["title"] or display_title(name or stem))
+                dest = out_dir / f"{g['id']}_cover.webp"
+                if data and _save_image(data, dest, KINDS["cover"][1]):
+                    upd["cover"] = f"{system_id}/{dest.name}?v={int(time.time())}"
+            except Exception as e:
+                log.info("IGDB cover for %s: %s", g["title"], e)
         return g["id"], upd
 
     done = 0
@@ -472,10 +531,10 @@ def refresh_metadata(progress=None) -> int:
             names.update(lst)
         matcher = Matcher(names)
         index = MetaIndex(meta)
-        rows = db.q("SELECT id, file_name, matched_name, region FROM games WHERE system_id=?", (sid,))
+        rows = db.q("SELECT id, file_name, rel_path, title, extra_files, matched_name, region FROM games WHERE system_id=?", (sid,))
         updates = []
         for i, g in enumerate(rows):
-            stem = with_region(g["file_name"].rsplit(".", 1)[0], g["region"])
+            stem = with_region(_scrape_stem(g), g["region"])
             name = None if stem in meta or g["matched_name"] in meta else matcher.match(stem)
             info = index.get(stem, g["matched_name"], name)
             if info:

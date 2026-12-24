@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-overlay-controls"
+description = "Enables the overlay_controls command without any pre-configured scope."
+commands.allow = ["overlay_controls"]
+
+[[permission]]
+identifier = "deny-overlay-controls"
+description = "Denies the overlay_controls command without any pre-configured scope."
+commands.deny = ["overlay_controls"]

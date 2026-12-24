@@ -3,6 +3,9 @@
   import Logo from "../components/Logo.svelte";
   import { connectLobby } from "../lib/lobby.svelte.js";
   import { app, navigate, refreshStatus, loadSystems } from "../lib/state.svelte.js";
+  import { bridge } from "../lib/desktop.js";
+
+  const desk = bridge();   // in the desktop app: which server this is, and a way to pick another
 
   let mode = $state("login");
   let username = $state("");
@@ -66,10 +69,19 @@
       <p class="hint muted">Need an account? Ask the admin of this RcadeStation.</p>
     {/if}
   </form>
+  {#if desk}
+    <p class="desk muted">
+      Desktop app · connected to <b>{location.host}</b> ·
+      {#if desk.changeServer}<button type="button" class="link" onclick={() => desk.changeServer()}>Change server</button> ·{/if}
+      <button type="button" class="link" onclick={() => desk.settings()}>App settings</button>
+    </p>
+  {/if}
 </div>
 
 <style>
-  .wrap { min-height: 100vh; display: grid; place-items: center; padding: 1rem; }
+  .wrap { min-height: 100vh; display: grid; place-items: center; align-content: center; gap: 1rem; padding: 1rem; }
+  .desk { font-size: 0.85rem; text-align: center; }
+  .link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
   form { width: min(420px, 100%); display: grid; gap: 1rem; padding: 2.2rem; text-align: center; }
   .logo { display: flex; justify-content: center; margin-bottom: 0.2rem; }
   p { margin: 0; }

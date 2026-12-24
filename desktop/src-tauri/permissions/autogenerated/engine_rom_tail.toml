@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-rom-tail"
+description = "Enables the engine_rom_tail command without any pre-configured scope."
+commands.allow = ["engine_rom_tail"]
+
+[[permission]]
+identifier = "deny-engine-rom-tail"
+description = "Denies the engine_rom_tail command without any pre-configured scope."
+commands.deny = ["engine_rom_tail"]

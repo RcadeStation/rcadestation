@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-overlay-favorite"
+description = "Enables the overlay_favorite command without any pre-configured scope."
+commands.allow = ["overlay_favorite"]
+
+[[permission]]
+identifier = "deny-overlay-favorite"
+description = "Denies the overlay_favorite command without any pre-configured scope."
+commands.deny = ["overlay_favorite"]

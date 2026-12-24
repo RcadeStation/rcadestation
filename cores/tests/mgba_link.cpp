@@ -9,7 +9,7 @@
  *       back (reload mode), and random rewinds with wrong buttons. A run with
  *       rewinds has to match a straight one, every frame. Pictures (side by
  *       side) are written as <prefix>-N.ppm at six points, or at the frames a
- *       script line "<frame> shot" names.
+ *       script line "<frame> shot" names (play mode: "<frame> reset" presses Reset).
  *       SAMECORE=1 runs both in one loaded core, the second from the first one's
  *       opening state (Genesis Plus GX saves a function pointer in its states).
  *       STATEOUT=<file> STATEAT=<frame> writes that frame's reference state.
@@ -47,6 +47,11 @@ static uint32_t vh, ah; static unsigned W, HH; static std::vector<uint16_t> pic;
 static unsigned pad[2];
 static unsigned bpp = 2;   /* bytes a pixel: RGB565 unless the core asks for XRGB8888 */
 static uint32_t fnv(const void *d, size_t n, uint32_t h = 2166136261u) { const uint8_t *p = (const uint8_t*)d; while (n--) h = (h ^ *p++) * 16777619u; return h; }
+/* Step-mode input ring, as the patched RetroArch has it: cores that read it
+ * themselves (cap32's keyboard, cores/patches/cap32.py part 2) find no keys. */
+static int16_t rc_ring[64][4][24];
+extern "C" void *rcade_input_ptr(void) { return rc_ring; }
+extern "C" unsigned rcade_frame(void) { return 0; }
 static void logcb(enum retro_log_level, const char *f, ...) { if (!getenv("LOG")) return; va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); }
 static bool env(unsigned c, void *d) {
   switch (c) {
@@ -129,6 +134,7 @@ int main(int c, char **v) {
   if (mode == "guest") {   /* guest <core> <game> <boot frames> <frames> [guest boot frames]: a guest loads the host's state, then both run the same buttons */
     ctx = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY; { std::ofstream f("/rcade_netplay"); f << "1\n"; }
     int S = atoi(v[4]), N = atoi(v[5]), GB = c > 6 ? atoi(v[6]) : S; Core a(v[2], v[3]); if (getenv("GAP")) sleep(atoi(getenv("GAP"))); Core b(v[2], v[3]);
+    if (getenv("KBDSYNC")) for (Core *k : { &a, &b }) { int32_t *kb = (int32_t*)k->get_memory_data(0x300); if (kb) kb[0] = 1; else { puts("no rcade_kbd"); return 1; } }   /* KBDSYNC: cap32's netplay keyboard mode */
     for (int i = 0; i < S; i++) { pad[0] = 0; a.run(); } for (int i = 0; i < GB; i++) { pad[0] = 0; b.run(); }
     Bytes s = a.save(); a.load(s); a.load(s); b.load(s); b.load(s); int bad = 0, first = -1, badv = 0; std::vector<char> mask; int rbs = 0;
     for (int i = 0; i < N; i++) { pad[0] = i % 300 < 20 ? 8 : B[(i / 7) % 9];
@@ -138,7 +144,7 @@ int main(int c, char **v) {
       if (x != y) { if (first < 0) { first = i; if (getenv("DUMP")) for (size_t q = 0; q < x.size() && q < y.size(); q++) if (x[q] != y[q]) printf("  +0x%zx: %02x -> %02x\n", q, x[q], y[q]); } bad++; }
       if (getenv("RB") && (getenv("RBAT") ? (i >= atoi(getenv("RBAT")) && i < (getenv("RBTO") ? atoi(getenv("RBTO")) : atoi(getenv("RBAT")) + 1)) && i % 3 == 0 : i % 3 == 0)) { Bytes z = b.save(); int k = 1 + (i * 7) % 8; Bytes m0; if (getenv("MEMD")) { b.load(z); b.load(z); if (segs.empty()) dl_iterate_phdr(phdr_cb, nullptr); m0 = grab(); } for (int j = 0; j < k; j++) { uint16_t keep = pad[0]; pad[0] = B[(i + j) % 9]; b.run(); pad[0] = keep; } b.load(z); b.load(z); rbs++;
         if (!m0.empty()) { Bytes m1 = grab(); size_t off = 0; for (auto &sg : segs) { for (size_t q = 0; q < sg.n; q++) if (m0[off + q] != m1[off + q]) printf("%zx 1\n", sg.a - sobase + q); off += sg.n; } } }
-      a.run(); uint32_t va = vh; b.run(); badv += va != vh; }
+      a.run(); uint32_t va = vh; b.run(); badv += va != vh; if (getenv("PICLIST") && va != vh) printf("pic %d\n", i); }   /* PICLIST: which frames' pictures differ */
     printf("guest (%d rollbacks): ", rbs); printf("states differ %d of %d (first %d), pictures %d\n", bad, N, first, badv); return bad != 0;
   }
   if (mode == "memdiff") {   /* memdiff <core> <game> <frames> <garbage frames> <rounds>: globals a load does not put back */
@@ -158,13 +164,13 @@ int main(int c, char **v) {
   { std::ofstream f("/rcade_netplay"); f << "1\n"; }   /* a sync game, as the page sets it up */
   if (mode == "play") {   /* play <core> <game1> <game2> <state in|-> <script> <frames> <shot prefix> <state out>: a few screens at a time */
     { std::ofstream f("/rcade_netplay"); f << "1\n"; } if (getenv("NOSTEP")) remove("/rcade_netplay");   /* NOSTEP: not a sync game */
-    { std::ofstream f("/rcade_link"); f << v[4] << "\n1765500000\n"; }
-    ctx = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY; Core k(v[2], v[3]); int32_t *ctl = (int32_t*)k.get_memory_data(0x210); ctl[0] = 2; ctl[1] = 3;
+    if (getenv("NOLINK")) remove("/rcade_link"); else { std::ofstream f("/rcade_link"); f << v[4] << "\n1765500000\n"; }   /* NOLINK: one machine */
+    ctx = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY; Core k(v[2], v[3]); int32_t *ctl = (int32_t*)k.get_memory_data(0x210); static int32_t none[3]; if (!ctl) ctl = none; ctl[0] = 2; ctl[1] = 3;
     if (getenv("VIEW")) ctl[0] = atoi(getenv("VIEW"));   /* 0 / 1: one machine's screen, as a player's page shows it */
     if (std::string(v[5]) != "-") { Bytes s = slurp(v[5]); k.load(s); if (getenv("LOAD2")) k.load(s); }   /* LOAD2: twice, as sync.js does */
-    int N = atoi(v[7]); std::map<int, std::pair<unsigned, unsigned>> at; std::set<int> sh; std::ifstream f(v[6]); std::string line;
-    while (std::getline(f, line)) { std::istringstream l(line); int fr; std::string a; unsigned b2; if (!(l >> fr >> a)) continue; if (a == "shot") { sh.insert(fr); continue; } l >> b2; at[fr] = { (unsigned)std::stoul(a), b2 }; }
-    for (int i = 0; i < N; i++) { auto e = at.find(i); if (e != at.end()) { pad[0] = e->second.first; pad[1] = e->second.second; } if (getenv("EVERY")) { Bytes s = k.save(); k.load(s); k.load(s); }   /* EVERY: save + load twice each frame, as step mode does */
+    int N = atoi(v[7]); std::map<int, std::pair<unsigned, unsigned>> at; std::set<int> sh, rs; std::ifstream f(v[6]); std::string line;
+    while (std::getline(f, line)) { std::istringstream l(line); int fr; std::string a; unsigned b2; if (!(l >> fr >> a)) continue; if (a == "shot") { sh.insert(fr); continue; } if (a == "reset") { rs.insert(fr); continue; } l >> b2; at[fr] = { (unsigned)std::stoul(a), b2 }; }
+    for (int i = 0; i < N; i++) { if (rs.count(i)) k.reset(); auto e = at.find(i); if (e != at.end()) { pad[0] = e->second.first; pad[1] = e->second.second; } if (getenv("EVERY")) { Bytes s = k.save(); k.load(s); k.load(s); }   /* EVERY: save + load twice each frame, as step mode does */
       k.run(); if (sh.count(i) || i == N - 1) ppm(std::string(v[8]) + "-" + std::to_string(i) + ".ppm"); }
     Bytes st = k.save(); std::ofstream o(v[9], std::ios::binary); o.write((const char*)st.data(), st.size()); return 0;
   }
@@ -202,7 +208,7 @@ int main(int c, char **v) {
       Bytes s = snap();
       bool rewound = pass && g() % 3 == 0 && !getenv("NORW") && i >= (getenv("RWFROM") ? atoi(getenv("RWFROM")) : 0);   /* NORW: a second straight run (is a fresh core alike?) */
       if (rewound) { int d = 1 + g() % 8; for (int j = 0; j < d; j++) { snap(); pad[0] = B[g() % 9]; pad[1] = B[g() % 9]; if (getenv("RWQUIET")) pad[0] = pad[1] = 0; k.run(); }   /* RWQUIET: no buttons in thrown-away frames */ k.load(s); k.load(s); rb++; s = snap(); }
-      if (!pass) ref[i] = s; else if (s != ref[i]) { if (first < 0 || (getenv("DUMPALL") && i < first + atoi(getenv("DUMPALL")))) { if (first < 0) first = i; if (getenv("DUMP")) for (size_t q = 0; q < s.size(); q++) if (s[q] != ref[i][q]) printf("  frame %d: %s +0x%zx: %02x -> %02x\n", i, where(q).c_str(), q < s1 ? q : q < o1 ? q - s1 : q < o2 + (o2 - o1) ? q : q - o2 - (o2 - o1), ref[i][q], s[q]); } bad++; for (size_t q = 0; q < s.size(); q++) if (s[q] != ref[i][q]) fields[where(q)]++; }
+      if (!pass) ref[i] = s; else if (s != ref[i]) { if (first < 0 || (getenv("DUMPALL") && i < first + atoi(getenv("DUMPALL")))) { if (first < 0) first = i; if (getenv("DUMP")) for (size_t q = 0; q < s.size(); q++) if (s[q] != ref[i][q]) printf("  frame %d: %s +0x%zx (at 0x%zx): %02x -> %02x\n", i, where(q).c_str(), q < s1 ? q : q < o1 ? q - s1 : q < o2 + (o2 - o1) ? q : q - o2 - (o2 - o1), q, ref[i][q], s[q]); } bad++; for (size_t q = 0; q < s.size(); q++) if (s[q] != ref[i][q]) fields[where(q)]++; }
       pad[0] = in[i].first; pad[1] = in[i].second; k.run();
       if (!pass) refv[i] = vh; else if (!rewound && vh != refv[i]) badv++;
       if (!pass && !shot.empty() && shots.count(i)) ppm(shot + "-" + std::to_string(i) + ".ppm");

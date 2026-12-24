@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-overlay-game"
+description = "Enables the overlay_game command without any pre-configured scope."
+commands.allow = ["overlay_game"]
+
+[[permission]]
+identifier = "deny-overlay-game"
+description = "Denies the overlay_game command without any pre-configured scope."
+commands.deny = ["overlay_game"]

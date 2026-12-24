@@ -258,5 +258,7 @@ export function readLabel(p, label) {
     return v > 0 ? Math.min(1, v) : 0;
   }
   const bi = BUTTON_INDEX_LABEL.indexOf(label) >= 0 ? BUTTON_INDEX_LABEL.indexOf(label) : Number(label.replace("GAMEPAD_", ""));
-  return p.buttons[bi]?.pressed ? 1 : 0;
+  // (a trigger's own depth: callers want more than halfway, see prefs.js firm)
+  const b = p.buttons[bi];
+  return b?.pressed ? (typeof b.value === "number" && b.value > 0 ? b.value : 1) : 0;
 }

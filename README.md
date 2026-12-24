@@ -5,7 +5,7 @@
 <p align="center"><b>Your own retro game library, in the browser, with friends.</b><br>
 Self-hosted. Point it at your own game folders (local or on a network share) and play from any browser, with a controller, alone or online with lag-free rollback netplay.</p>
 
-<p align="center"><i>Public beta (0.5.1-beta). Feedback and bug reports welcome.</i><br>
+<p align="center"><i>Public beta (0.5.0-beta). Feedback and bug reports welcome.</i><br>
 <a href="https://discord.gg/5yS9CZftSW"><b>Join the RcadeStation Discord</b></a> for help, news and people to play with.</p>
 
 <p align="center"><img src="docs/screenshots/home.webp" width="900" alt="The home page: a daily pick with why it was chosen, live rooms and discovery shelves"></p>
@@ -15,7 +15,8 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 - **Lag-free online multiplayer.** Every player runs the game on their own machine; inputs are exchanged and late ones are fixed with *rollback*, so playing together feels like playing alone. Systems marked ★ are **RcadeStation Certified**: their cores are patched and tested so both machines stay frame-for-frame identical.
 - **Live translation for Japanese games (beta).** Press F6 in a Japanese game and its text turns into English in the game's own text box, letters and colours, under your CRT shader: dialogue, menus, names, text that types out or scrolls. It reads the screen, so it works on every system, and each line is translated once and kept for everyone on your server. Bring a free DeepL key or your own model (Ollama).
 - **Sound Test.** A chip-music jukebox for your games' soundtracks: the music plays on emulation of the console's own sound chips, with a live scope for every channel, radio stations, playlists and a queue. Rip a soundtrack straight from a game you own (arcade, Mega Drive, Super Nintendo, Master System and more), and track names are suggested from MusicBrainz and Wikipedia.
-- **Pass the controller.** Couch gaming with your friends, like in the 80s and 90s: one of you plays, then hands the controller to the next. Friends queue up and take turns on the same game (timed, or hand off when you're ready), the game travels from player to player as a save, and everyone else can watch live and chat, with the chat shown in the player's game.
+- **Desktop app (alpha) for Windows and Linux.** The same site in an app that plays the heavier consoles natively on your PC: GameCube, Wii, PlayStation 2 and Dreamcast in its own engine, Xbox, PlayStation 3, Wii U and Nintendo Switch through xemu, RPCS3, Cemu and Eden, which it installs and sets up for you. Games stream from your server and start while they download, and saves sync like everywhere else. [More below](#desktop-app-alpha).
+- **Couch Mode.** Couch gaming with your friends, like in the 80s and 90s: one of you plays, then hands the controller to the next. Friends queue up and take turns on the same game (timed, or hand off when you're ready), the game travels from player to player as a save, and everyone else can watch live and chat, with the chat shown in the player's game.
 - **Controller guide.** The console's original controller drawn next to the one in your hands: press a button and it lights up on both, so you always know which button is which. Doubles as a button tester, and pops up the first time you play each system.
 - **Watch anyone's game.** Spectate from the player list on a glossy black CRT that reflects the game on its bezel (a port of the Mega Bezel reflection shader), and chat with the player while they play.
 - **TV mode (beta).** A couch-friendly crossbar interface, driven entirely by a controller: categories by maker, search with an on-screen keyboard, triggers jump letter to letter.
@@ -60,7 +61,7 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 <td><img src="docs/screenshots/link-cable.webp" alt="Link cable: a two-player Tetris match online, with the other player's Game Boy screen in the bottom-right corner"></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/screenshots/link-cable-trade.webp" alt="Link Cable Support: Pokémon Red and Pokémon Blue side by side, two players online about to trade Pikachu for Charmander"></td>
+<td colspan="2"><img src="docs/screenshots/link-cable-trade.webp" alt="Link Cable Support: two Game Boys joined by a link cable, Pokémon Red and Pokémon Blue, two players online about to trade Pikachu for Charmander"></td>
 </tr>
 </table>
 
@@ -71,6 +72,8 @@ Self-hosted. Point it at your own game folders (local or on a network share) and
 | ★ **Certified**: lag-free online multiplayer, watch mode | NES / Famicom, Famicom Disk System, SNES / Super Famicom, Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, SG-1000, Master System / Mark III, Genesis / Mega Drive, Sega CD / Mega-CD, 32X, Game Gear, PlayStation, PC Engine / TurboGrafx-16, PC Engine CD / TurboGrafx-CD, SuperGrafx, PC-FX, 3DO, Neo Geo Pocket / Color, WonderSwan / Color, Atari 2600, 5200 and 7800, Atari Lynx, Atari Jaguar, ColecoVision |
 | ★ **Arcade** (FinalBurn Neo) | Certified rollback multiplayer on about 3,000 romsets: Capcom CPS-1 / CPS-2, Konami, Neo Geo and more than a dozen other boards, each verified to stay exactly in sync; other boards play online by streaming |
 | **Playable** (single player and streamed multiplayer; not yet certified) | Saturn, Nintendo DS (DeSmuME), Commodore 64 / 128 / VIC-20 / Plus/4 / PET / Amiga, ZX Spectrum, ZX81, Amstrad CPC, PSP (needs HTTPS and a fast PC) |
+
+| **Desktop app** (alpha, Windows and Linux) | GameCube, Wii, PlayStation 2, Dreamcast (online in lockstep), Xbox, PlayStation 3, Wii U, Nintendo Switch; LAN Play for PSP, DS, Xbox, GameCube, PS2, PS3, Wii U and Switch |
 
 Japan's own versions of the NES, SNES, Master System, Genesis and Sega CD (Famicom, Super Famicom, Mark III, Mega Drive, Mega-CD) are systems of their own, so their games can have folders of their own; they play on the same emulators.
 
@@ -175,7 +178,18 @@ Controller: press **Guide/Home** (or hold **Select + Start**, or press Esc) in a
 
 Host a room from **Multiplayer**, pick a game and invite people from the player list (or share the room). On ★ systems everyone runs the game locally with rollback; other systems stream the host's game. Peers connect directly (WebRTC); for players behind strict NATs, add a TURN server in **Settings → Site**.
 
-**Pass the controller** (in **Multiplayer → Create**) starts a couch session instead: people join a queue and take turns playing the same game, with timed turns or hand-off-when-ready, and either a fixed order or whoever grabs the controller next. The game moves between players as a save state plus the in-game save, checkpointed every 2 minutes, so a closed tab loses little. Turns never touch anyone's own saves.
+**Couch Mode** (in **Multiplayer → Create**) starts a couch session instead: people join a queue and take turns playing the same game, with timed turns or hand-off-when-ready, and either a fixed order or whoever grabs the controller next. The game moves between players as a save state plus the in-game save, checkpointed every 2 minutes, so a closed tab loses little. Turns never touch anyone's own saves.
+
+## Desktop app (alpha)
+
+Download it from your server's **Desktop app** page (Windows installer or zip; Linux AppImage, .deb or .rpm). It signs in to your server, shows the same library and updates itself.
+
+- **Its own engine** plays GameCube, Wii, PlayStation 2 and Dreamcast (Dolphin, LRPS2 and Flycast cores) and every system the browser plays. Online, the heavy consoles run in **lockstep**: both players' PCs run the game and swap controller inputs a few frames ahead, with a check that they stay identical.
+- **Emulators of their own** for Xbox (xemu), PlayStation 3 (RPCS3), Wii U (Cemu) and Nintendo Switch (Eden): the app installs them, keeps them up to date, sets up your controllers and syncs their saves with your server. Online, the host's game streams to the others.
+- **LAN Play** links everyone's own console over the server, as if the consoles shared one network: PSP ad hoc, DS wireless, Xbox System Link, GameCube and PS2 LAN modes, PS3 online through RPCN, Wii U online through Pretendo, and Switch local wireless through an Eden room the server runs. Each player sees their own screen, like a LAN party. No ports to forward.
+- **BIOS and keys** come from your own hardware only, uploaded by an admin in **Settings → BIOS**: the Xbox's BIOS (for its boot animation too), the PS2 BIOS, the Switch's `prod.keys`. Nothing is downloaded for you.
+
+Tested so far: lockstep on all four engine consoles between two PCs; PS2 LAN (Star Wars Battlefront II) and Xbox System Link games between two PCs; PSP ad hoc; Switch rooms between two copies of Eden. Still waiting for a human test: DS wireless, GameCube LAN racing, Switch local-wireless games.
 
 ## Live translation
 

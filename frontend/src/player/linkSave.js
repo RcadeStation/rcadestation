@@ -49,6 +49,18 @@ const ID = [0, 0x100];     // _rcade_memory_ptr: + 0 save memory, + 1 clock
 
 /** Put a player's save (and clock) into their Game Boy. The machines are reset afterwards. */
 export function loadCart(M, machine, cart) {
+  if (M.rcadeNative) {
+    // the desktop app's engine: written in order with the reset that follows
+    const n = M._rcade_memory_size(ID[machine]);
+    if (n && cart?.sram?.length) M.rcadeMemSet(ID[machine], 0, cart.sram.subarray(0, n));
+    if (cart?.rtc && M._rcade_memory_size(ID[machine] + 1) === 8) {
+      const d = new DataView(new ArrayBuffer(8));
+      d.setUint32(0, cart.rtc >>> 0, true);
+      d.setUint32(4, Math.floor(cart.rtc / 4294967296), true);
+      M.rcadeMemSet(ID[machine] + 1, 0, new Uint8Array(d.buffer));
+    }
+    return;
+  }
   const n = M._rcade_memory_size(ID[machine]), p = M._rcade_memory_ptr(ID[machine]);
   if (n && p && cart?.sram?.length) M.HEAPU8.set(cart.sram.subarray(0, n), p);
   if (cart?.rtc && M._rcade_memory_size(ID[machine] + 1) === 8) {
@@ -98,32 +110,39 @@ export function linkSaver({ M, mySlot, run, name, base, onStored, onTrouble }) {
     /** Called about once a second with a frame everyone agrees on (sync.js). */
     settled(frame, ptr) {
       if (none || over) return;
-      const bytes = M.HEAPU8.subarray(ptr, ptr + (placed ? M._rcade_memory_size(0x223) + sram[1] : size1 + size2));
-      const carts = (placed ? [0, 1].map((i) => placedCart(M, bytes, i, sram[i])) : [cartIn(bytes, 0, size1), cartIn(bytes, size1, size1 + size2)]).map((c, i) => ({
-        sram: sram[i] && c.sram ? c.sram.subarray(0, sram[i]) : new Uint8Array(0), rtc: clock[i] && sram[i] ? c.rtc : 0 }));
-      // every Game Gear and Neo Geo Pocket cartridge has save memory to the core: both still
-      // blank (Game Gear 0xff, Neo Geo Pocket zeros), nothing to keep
-      if (!stored && carts.every((c) => c.sram.every((b) => b === 0xff) || c.sram.every((b) => b === 0))) return;
-      const pair = carts.map((c) => (c.sram.length ? `${crc32(c.sram)}:${c.sram.length}:${c.rtc}` : "-")).join(",");
-      if (pair !== cur?.pair) cur = { pair, mine: carts[mySlot].sram, rtc: carts[mySlot].rtc, since: frame };
-      seen = frame;
-      if (pair === stored) { waiting = 0; return; }
-      if (frame - cur.since < STEADY) return;
-      waiting ||= performance.now();
-      if (!warned && performance.now() - waiting > 25000) { warned = true; onTrouble?.("The last in-game save isn't stored yet. Trying again…"); }
-      if (!sending) send();
+      // the desktop app's engine: the snapshot comes back a moment later
+      if (M.rcadeNative) { M.rcadeSnapshot(frame + 1).then((b) => { if (b && !over) settle(frame, b); }); return; }
+      settle(frame, M.HEAPU8.subarray(ptr, ptr + (placed ? M._rcade_memory_size(0x223) + sram[1] : size1 + size2)));
     },
     /** Leaving: give the newest in-game save time to be stored for both. False if it wasn't. */
-    async finish(ms = 9000) {
-      if (none || seen < 0) return true;
-      const from = M._rcade_frame(), end = performance.now() + ms;
-      while (performance.now() < end && !over) {
-        if (seen >= from && cur.pair === stored) return true;
-        await new Promise((ok) => setTimeout(ok, 100));
-      }
-      return cur?.pair === stored;
-    },
+    finish,
     /** The other player is gone: what the server has is final. */
     stop() { over = true; },
   };
+
+  function settle(frame, bytes) {
+    const carts = (placed ? [0, 1].map((i) => placedCart(M, bytes, i, sram[i])) : [cartIn(bytes, 0, size1), cartIn(bytes, size1, size1 + size2)]).map((c, i) => ({
+      sram: sram[i] && c.sram ? c.sram.subarray(0, sram[i]) : new Uint8Array(0), rtc: clock[i] && sram[i] ? c.rtc : 0 }));
+    // every Game Gear and Neo Geo Pocket cartridge has save memory to the core: both still
+    // blank (Game Gear 0xff, Neo Geo Pocket zeros), nothing to keep
+    if (!stored && carts.every((c) => c.sram.every((b) => b === 0xff) || c.sram.every((b) => b === 0))) return;
+    const pair = carts.map((c) => (c.sram.length ? `${crc32(c.sram)}:${c.sram.length}:${c.rtc}` : "-")).join(",");
+    if (pair !== cur?.pair) cur = { pair, mine: carts[mySlot].sram, rtc: carts[mySlot].rtc, since: frame };
+    seen = frame;
+    if (pair === stored) { waiting = 0; return; }
+    if (frame - cur.since < STEADY) return;
+    waiting ||= performance.now();
+    if (!warned && performance.now() - waiting > 25000) { warned = true; onTrouble?.("The last in-game save isn't stored yet. Trying again…"); }
+    if (!sending) send();
+  }
+
+  async function finish(ms = 9000) {
+    if (none || seen < 0) return true;
+    const from = M._rcade_frame(), end = performance.now() + ms;
+    while (performance.now() < end && !over) {
+      if (seen >= from && cur.pair === stored) return true;
+      await new Promise((ok) => setTimeout(ok, 100));
+    }
+    return cur?.pair === stored;
+  }
 }

@@ -22,6 +22,7 @@
   import ScanPanel from "./admin/ScanPanel.svelte";
   import ContributorsPanel from "./admin/ContributorsPanel.svelte";
   import BootTestPanel from "./admin/BootTestPanel.svelte";
+  import SoundRipAutoPanel from "./admin/SoundRipAutoPanel.svelte";
   import CoreUpdatePanel from "./admin/CoreUpdatePanel.svelte";
   import CoreHealthPanel from "./admin/CoreHealthPanel.svelte";
   import BordersPanel from "./admin/BordersPanel.svelte";
@@ -45,6 +46,7 @@
     { id: "systems", name: "Systems", icon: "grid" },
     { id: "bios", name: "BIOS", icon: "chip" },
     { id: "boottest", name: "Boot tests", icon: "check" },
+    { id: "soundrips", name: "Sound Test rips", icon: "music" },
     { id: "corehealth", name: "Core health", icon: "chart" },
     { id: "users", name: "Users", icon: "users" },
     { id: "site", name: "Site", icon: "server" },
@@ -341,6 +343,16 @@
         <input class="input" type="password" placeholder="New password" bind:value={pw.new} autocomplete="new-password" />
         <button class="btn primary" onclick={changePw} disabled={!pw.current || pw.new.length < 6}>Update password</button>
       </div>
+      {#if window.rcadeDesktop}
+        <div class="card stack narrow" style="margin-top:1rem">
+          <b>Desktop app</b>
+          <div class="muted">Connected to {location.host}. Version {window.rcadeDesktop.version}.</div>
+          <div class="row">
+            {#if window.rcadeDesktop.changeServer}<button class="btn" onclick={() => window.rcadeDesktop.changeServer()}>Change server</button>{/if}
+            <button class="btn" onclick={() => window.rcadeDesktop.settings()}>App settings and emulators</button>
+          </div>
+        </div>
+      {/if}
       <button class="btn danger" style="margin-top:1.5rem" onclick={logout}><Icon name="exit" /> Sign out</button>
 
     {:else if tab === "library"}
@@ -447,6 +459,10 @@
       <BootTestPanel />
       <CoreUpdatePanel />
 
+    {:else if tab === "soundrips"}
+      <h2>Overnight Sound Test rips</h2>
+      <SoundRipAutoPanel />
+
     {:else if tab === "corehealth"}
       <h2>Core health</h2>
       <CoreHealthPanel />
@@ -505,6 +521,12 @@
         <div><b>GitHub token (optional)</b><div class="muted">Raises GitHub's rate limit for artwork lookups on very large libraries. Read-only public scope is enough.</div></div>
         <input class="input mono" type="text" name="rcade-github-token" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true"
           value={admin.settings.github_token} onchange={(e) => saveSite({ github_token: e.currentTarget.value })} placeholder="ghp_… (leave empty)" />
+      </div>
+      <div class="opt">
+        <div><b>Discogs token (optional)</b><div class="muted">Adds Discogs to where ripped soundtracks get their song names (after MusicBrainz and Wikipedia). Free: sign in at
+          <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">discogs.com › Settings › Developers</a> and generate a personal access token.</div></div>
+        <input class="input mono" type="password" name="rcade-discogs-token" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-label="Discogs token"
+          value={admin.settings.discogs_token || ""} onchange={(e) => saveSite({ discogs_token: e.currentTarget.value })} placeholder="Personal access token (leave empty)" />
       </div>
       <div class="opt">
         <div><b>Time to beat (IGDB)</b><div class="muted">Shows how long each game takes to beat in its info card. Free: create an application at

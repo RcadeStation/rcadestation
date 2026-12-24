@@ -3,7 +3,7 @@
   // open games (live lobbies and relays that stay open between sessions).
   import { media, api } from "../lib/api.js";
   import { app, navigate, toast } from "../lib/state.svelte.js";
-  import { lobby, send, connectLobby, linkSystems } from "../lib/lobby.svelte.js";
+  import { lobby, send, connectLobby, linkSystems, lanSystems, canLan } from "../lib/lobby.svelte.js";
   import GamePicker from "../components/GamePicker.svelte";
   import Avatar from "../components/Avatar.svelte";
   import Icon from "../components/Icon.svelte";
@@ -71,7 +71,7 @@
       <button class="lb" class:mine={lobby.current?.id === l.id} onclick={() => open(l)}>
         <div class="art">{#if l.game.cover}<img src={media(l.game.cover)} alt="" />{/if}</div>
         <div class="info">
-          <div class="mode"><Icon name={l.mode === "link" ? "link" : "users"} size={12} /> {l.mode === "link" ? "Link cable" : "Multiplayer"}</div>
+          <div class="mode"><Icon name={l.mode === "link" ? "link" : l.mode === "lan" ? "wifi" : "users"} size={12} /> {l.mode === "link" ? "Link cable" : l.mode === "lan" ? "LAN Play" : "Multiplayer"}</div>
           <div class="nm">{l.name}</div>
           <div class="gm">{l.game.title} <span class="muted">· {l.game.system_short}</span>{#if l.mode === "link"}{#each l.players.filter((p) => p.id !== l.host_id && p.game.id !== l.game.id) as p (p.id)} + {p.game.title}{/each}{/if}</div>
           <div class="pl">
@@ -89,7 +89,7 @@
       <button class="lb" class:mine={mine || grab} onclick={() => navigate(`/relay/${r.id}`)}>
         <div class="art">{#if r.game?.cover}<img src={media(r.game.cover)} alt="" />{/if}</div>
         <div class="info">
-          <div class="mode relay"><Icon name="pad" size={12} /> Pass the controller</div>
+          <div class="mode relay"><Icon name="pad" size={12} /> Couch Mode</div>
           <div class="nm">{r.title}</div>
           <div class="gm">{r.game?.title} <span class="muted">· {r.game?.system_short} · {r.mode === "manual" ? "hand off when ready" : `${r.turn_min} min turns`}</span></div>
           <div class="pl">
@@ -122,17 +122,17 @@
         <p class="muted small">How do you want to play?</p>
         <div class="modes">
           {#each GAME_MODES as m (m.id)}
-            {@const off = m.soon || (m.link && !linkSystems().length)}
+            {@const off = m.soon || (m.link && !linkSystems().length) || (m.lan && (!canLan() || !lanSystems().length))}
             <button class="modec" disabled={off} data-autofocus={m.id === "multiplayer" ? true : undefined} onclick={() => (dlg.mode = m.id)}>
               <span class="mi"><Icon name={m.icon} size={20} /></span>
-              <span class="mt"><span><b>{m.title}</b>{#if m.soon} <span class="soon">Coming soon</span>{:else if off} <span class="soon">Needs the newest Game Boy core</span>{/if}</span><span class="muted">{m.text}</span></span>
+              <span class="mt"><span><b>{m.title}</b>{#if m.soon} <span class="soon">Coming soon</span>{:else if off && m.lan} <span class="soon">{canLan() ? "No LAN Play games here" : "In the desktop app"}</span>{:else if off} <span class="soon">Needs the newest Game Boy core</span>{/if}</span><span class="muted">{m.text}</span></span>
             </button>
           {/each}
         </div>
       {:else if !dlg.game}
         <div class="crumb"><button class="btn small" onclick={() => (dlg.mode = null)}><Icon name="back" /> {modeInfo.title}</button></div>
         <p class="muted small">Pick {dlg.mode === "link" ? "your game" : "the game"}{dlg.mode === "link" ? ". The other player picks theirs in the lobby" : dlg.mode === "relay" ? " everyone will beat together" : " you want to play. You can change it later from the lobby"}.</p>
-        <GamePicker onpick={pickGame} systems={dlg.mode === "link" ? linkSystems() : null} />
+        <GamePicker onpick={pickGame} systems={dlg.mode === "link" ? linkSystems() : dlg.mode === "lan" ? lanSystems() : null} twoPlayer={dlg.mode === "link"} />
       {:else}
         <div class="crumb"><button class="btn small" onclick={() => (dlg.mode = null)}><Icon name="back" /> {modeInfo.title}</button></div>
         <div class="chosen">
@@ -143,7 +143,7 @@
         {#if dlg.mode === "link"}
           <label class="field"><span>Lobby name</span><input class="input" bind:value={dlg.name} maxlength="40" /></label>
           <p class="muted small">For two players. Fast forward, rewind and save states are off while the cable is plugged in. Each player brings their own in-game save and gets it back: after a trade, both saves are stored or neither.</p>
-        {:else if dlg.mode === "multiplayer"}
+        {:else if dlg.mode === "multiplayer" || dlg.mode === "lan"}
           <label class="field"><span>Lobby name</span><input class="input" bind:value={dlg.name} maxlength="40" /></label>
           <label class="field"><span>Players</span>
             <select class="input" bind:value={dlg.max}>

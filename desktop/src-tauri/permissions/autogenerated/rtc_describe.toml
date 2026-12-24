@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rtc-describe"
+description = "Enables the rtc_describe command without any pre-configured scope."
+commands.allow = ["rtc_describe"]
+
+[[permission]]
+identifier = "deny-rtc-describe"
+description = "Denies the rtc_describe command without any pre-configured scope."
+commands.deny = ["rtc_describe"]

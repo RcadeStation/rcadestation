@@ -83,8 +83,31 @@ def end_session(resp: Response, request: Request):
     resp.delete_cookie(COOKIE, path="/")
 
 
+DESKTOP_DAYS = 365
+
+
+def bearer(request: Request) -> str | None:
+    """The desktop app signs its requests with a token of its own (desktop_token)."""
+    h = request.headers.get("authorization") or ""
+    return h[7:].strip() or None if h[:7].lower() == "bearer " else None
+
+
+def desktop_token(user_id: int) -> str:
+    """A sign-in for the desktop app: a session like the browser's, kept a year,
+    that the app sends as a Bearer token. Signing out everywhere ends it too."""
+    tok = secrets.token_urlsafe(32)
+    now = int(time.time())
+    db.run("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+           (token_key(tok), user_id, now, now + DESKTOP_DAYS * 86400))
+    return tok
+
+
 def current_user(request: Request) -> dict | None:
-    tok = request.cookies.get(COOKIE)
+    return user_for_token(request.cookies.get(COOKIE) or bearer(request))
+
+
+def user_for_token(tok: str | None) -> dict | None:
+    """The account a session token (cookie or Bearer) belongs to."""
     if not tok:
         return None
     if tok.startswith("bt."):           # the boot test browser: read-only, not an account

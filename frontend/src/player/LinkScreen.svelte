@@ -5,7 +5,10 @@
   import { onMount } from "svelte";
   let { module: M, machine, green = false, size = { w: 160, h: 144 }, style = "" } = $props();
   let canvas;
-  const W = size.w, H = size.h, PITCH = 256;
+  // the core can say its screen's size and row length (0x211: Lynx, upright games 102x160)
+  // (the desktop app's engine: read with the size known, then its bytes each frame, below)
+  const geom = M._rcade_memory_size?.(0x211) === 12 && !M.rcadeNative ? new Int32Array(M.HEAPU8.buffer, M._rcade_memory_ptr(0x211), 3).slice() : null;
+  let W = $state(geom ? geom[0] : size.w), H = $state(geom ? geom[1] : size.h), PITCH = geom ? geom[2] : 256;
 
   // the first Game Boy's four greens, darkest to lightest (as in gbShader.js)
   const GREENS = [[30, 60, 8], [57, 84, 13], [114, 137, 14], [148, 160, 6]];
@@ -23,6 +26,7 @@
 
   onMount(() => {
     buildLut();
+    if (M.rcadeNative) return nativeDraw();
     const ctx = canvas.getContext("2d"), img = ctx.createImageData(W, H), out = new Uint32Array(img.data.buffer);
     let raf = 0, last = -1;
     const draw = () => {
@@ -39,6 +43,35 @@
     draw();
     return () => cancelAnimationFrame(raf);
   });
+
+  // the desktop app's engine: the other machine's picture comes back from the engine, one
+  // request at a time
+  function nativeDraw() {
+    let raf = 0, last = -1, busy = false, ctx = null, img = null, out = null, off = false;
+    const ready = M._rcade_memory_size(0x211) === 12 ? M.rcadeMem(0x211).then((b) => {
+      if (b?.length === 12) { const g = new Int32Array(b.slice().buffer); W = g[0]; H = g[1]; PITCH = g[2]; }
+    }) : Promise.resolve();
+    ready.then(() => {
+      if (off) return;
+      canvas.width = W; canvas.height = H;
+      ctx = canvas.getContext("2d"); img = ctx.createImageData(W, H); out = new Uint32Array(img.data.buffer);
+      const draw = () => {
+        raf = requestAnimationFrame(draw);
+        const f = M._rcade_frame?.();
+        if (f === last || busy) return;
+        last = f; busy = true;
+        M.rcadeMem(0x200 + machine).then((b) => {
+          busy = false;
+          if (!b || b.length < PITCH * H * 2) return;
+          const px = new Uint16Array(b.buffer, b.byteOffset, PITCH * H);
+          for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = lut[px[y * PITCH + x]];
+          ctx.putImageData(img, 0, 0);
+        });
+      };
+      draw();
+    });
+    return () => { off = true; cancelAnimationFrame(raf); };
+  }
 </script>
 
 <canvas bind:this={canvas} class="other" width={W} height={H} {style} aria-label="The other player's screen"></canvas>

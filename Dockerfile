@@ -56,7 +56,8 @@ WORKDIR /app
 # chdman: verifies uploaded disc images and converts them to CHD. mame: Sound Test's ripper runs games
 # headless to log their sound chips (backend/app/soundrip.py); its artwork, shaders, hash and plugin
 # files aren't used, so they're dropped.
-RUN apt-get update && apt-get install -y --no-install-recommends mame-tools mame && rm -rf /var/lib/apt/lists/* \
+# lame: a disc game's CD audio tracks to MP3 for Sound Test (backend/app/ripcd.py).
+RUN apt-get update && apt-get install -y --no-install-recommends mame-tools mame lame && rm -rf /var/lib/apt/lists/* \
  && rm -rf /usr/share/games/mame/artwork /usr/share/games/mame/bgfx /usr/share/games/mame/shader /usr/share/games/mame/hash \
       /usr/share/games/mame/plugins /usr/share/games/mame/language /usr/share/games/mame/ctrlr
 COPY backend/requirements.txt .

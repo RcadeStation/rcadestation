@@ -6,6 +6,7 @@
   import { STYLES, menuKeys } from "../lib/padstyle.js";
   import PadButton from "../components/PadButton.svelte";
   import Icon from "../components/Icon.svelte";
+  import { DESKTOP_AVAILABLE } from "../lib/desktop.js";
 
   let st = $derived(app.padStyle);
   let S = $derived(STYLES[st]);
@@ -88,6 +89,13 @@
       <li><b>PSP games need a secure (https://) address.</b></li>
     </ul>
   </section>
+  {#if !window.rcadeDesktop && DESKTOP_AVAILABLE}
+    <section class="card support">
+      <h2><Icon name="monitor" /> The desktop app</h2>
+      <p>Play PlayStation 2, GameCube, Wii, Dreamcast and more on a Windows or Linux PC, and every other system at full native speed. Same account, same saves.</p>
+      <a class="btn" href="/desktop" onclick={(e) => go(e, "/desktop")}><Icon name="download" size={16} /> Get the desktop app</a>
+    </section>
+  {/if}
   {#if app.status?.support_link !== false}
     <section class="card support">
       <h2><Icon name="star" /> Support RcadeStation</h2>

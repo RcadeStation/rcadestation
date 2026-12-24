@@ -122,6 +122,36 @@ export const SYSTEM_INFO = {
     cpu: "Emotion Engine @ 294.9 MHz", ram: "32 MB + 4 MB video", res: "Up to 1280 × 1024", colors: "16.8 million", media: "DVD / CD",
     history: "The best-selling console of all time, and a cheap DVD player as well. Its library of more than 4,000 games defined a generation.",
   },
+  ps3: {
+    released: "2006", generation: "7th generation", sold: "~87.4 million",
+    cpu: "Cell Broadband Engine @ 3.2 GHz (1 PPE + 7 SPEs)", ram: "256 MB + 256 MB video", res: "Up to 1920 × 1080", colors: "16.8 million", media: "Blu-ray / DVD / CD",
+    history: "Sony's Cell-powered giant launched expensive and hard to program for, then won players over with Uncharted, The Last of Us and Metal Gear Solid 4. It brought Blu-ray into living rooms and is still one of the hardest consoles to emulate.",
+  },
+  dc: {
+    released: "1998 (JP) · 1999 (NA)", generation: "6th generation", sold: "9.13 million",
+    cpu: "Hitachi SH-4 @ 200 MHz", ram: "16 MB + 8 MB video + 2 MB sound", res: "640 × 480", colors: "16.8 million", media: "GD-ROM",
+    history: "Sega's last console was years ahead of its time: built-in online play, a memory card with its own screen, and arcade-perfect ports. Shenmue, Jet Set Radio and Soulcalibur made it a legend even after its short life.",
+  },
+  gc: {
+    released: "2001", generation: "6th generation", sold: "21.74 million",
+    cpu: "IBM Gekko PowerPC @ 486 MHz", ram: "24 MB + 16 MB auxiliary", res: "640 × 480", colors: "16.8 million", media: "8 cm mini DVD",
+    history: "A compact cube with a handle, Nintendo's first disc console traded DVD movies for fast loading and strong hardware. Metroid Prime, Wind Waker, Melee and Pikmin made it a favorite of a generation.",
+  },
+  wii: {
+    released: "2006", generation: "7th generation", sold: "101.63 million",
+    cpu: "IBM Broadway PowerPC @ 729 MHz", ram: "88 MB", res: "640 × 480", colors: "16.8 million", media: "Wii Optical Disc",
+    history: "Motion controls got grandparents bowling in living rooms around the world. Wii Sports, Mario Kart Wii and Super Mario Galaxy made it one of the best-selling consoles ever, and it plays GameCube discs too.",
+  },
+  wiiu: {
+    released: "2012", generation: "8th generation", sold: "13.56 million",
+    cpu: "IBM Espresso PowerPC (3 cores) @ 1.24 GHz", ram: "2 GB", res: "Up to 1920 × 1080", colors: "16.8 million", media: "Wii U Optical Disc",
+    history: "A tablet controller with its own screen came years before the Switch. The Wii U sold poorly, but Splatoon, Super Mario Maker and Breath of the Wild started on it.",
+  },
+  xbox: {
+    released: "2001", generation: "6th generation", sold: "~24 million",
+    cpu: "Intel Pentium III @ 733 MHz", ram: "64 MB", res: "Up to 1920 × 1080", colors: "16.8 million", media: "DVD",
+    history: "Microsoft's first console was practically a PC in a big black box, with a built-in hard drive and Ethernet port. Halo and Xbox Live turned it into the home of online console play.",
+  },
   pce: {
     released: "1987 (JP) · 1989 (NA)", generation: "4th generation", sold: "~10 million (all models)",
     cpu: "Hudson HuC6280 @ 7.16 MHz", ram: "8 KB + 64 KB video", res: "256 × 224 (up to 512)", colors: "482 on screen of 512", media: "HuCard",

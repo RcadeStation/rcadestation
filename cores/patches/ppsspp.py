@@ -435,3 +435,73 @@ extern "C" __attribute__((used, visibility("default"))) void rcade_stream_views(
 #endif
 """
     p.write_text(s)
+
+# The desktop app (native build): the engine hands cores its own OpenGL context, made with EGL.
+# GLEW's glewInit failed there ("glewInit() failed.") and PPSSPP then made no draw context and
+# crashed in DrawContext::CreatePresets. It now says why, looks the functions up regardless
+# (glewExperimental, as PPSSPP's compatibility-profile context already does), and goes on when
+# they loaded: libretro needs no GLX or WGL extensions.
+edit("libretro/LibretroGLCoreContext.cpp", """		if (glewInit() != GLEW_OK) {
+			ERROR_LOG(Log::G3D, "glewInit() failed.\\n");
+			return;
+		}""", """		glewExperimental = true;   // (RcadeStation: an EGL context, see ppsspp.py)
+		GLenum rcadeGlew = glewInit();
+		glGetError();
+		if (rcadeGlew != GLEW_OK) {
+			ERROR_LOG(Log::G3D, "glewInit() failed: %s\\n", (const char *)glewGetErrorString(rcadeGlew));
+			if (!glCreateShader || !glGetStringi) return;
+		}""")
+
+
+# The desktop app, online (ad hoc): PSP wireless play goes through the RcadeStation server, not
+# straight between players (who'd need open ports). The engine opens local ports that tunnel to
+# the lobby's ad hoc server and relay (backend/app/adhoc.py) and names them in RCADE_PSP_ADHOC
+# (an IPv4 address on the loopback, not 127.0.0.1: PPSSPP refuses a server at its own localhost
+# IP unless its built-in one runs). Then Wi-Fi is on, the built-in server off, the relay
+# ("aemu postoffice") always on, and RCADE_PSP_NICK names the player.
+edit(LR, """   else
+      g_Config.sProAdhocServer = changeProAdhocServer;
+""", """   else
+      g_Config.sProAdhocServer = changeProAdhocServer;
+
+   if (const char *rcadeAdhoc = getenv("RCADE_PSP_ADHOC"))   /* (RcadeStation) see cores/patches/ppsspp.py */
+   {
+      if (*rcadeAdhoc)
+      {
+         g_Config.sProAdhocServer = rcadeAdhoc;
+         g_Config.bEnableWlan = true;
+         g_Config.bEnableAdhocServer = false;
+         g_Config.iAdhocServerRelayMode = (int)AdhocServerRelayMode::AlwaysOn;
+         if (const char *nick = getenv("RCADE_PSP_NICK"))
+            if (*nick)
+               g_Config.sNickName = nick;
+      }
+   }
+""")
+
+
+# Tests: RCADE_PSP_NETLOG=1 logs every wireless call and packet (sceNet at verbose).
+edit(LR, """   g_logManager.SetAllLogLevels(LogLevel::LINFO);
+""", """   g_logManager.SetAllLogLevels(LogLevel::LINFO);
+   if (getenv("RCADE_PSP_NETLOG"))   /* (RcadeStation) see cores/patches/ppsspp.py */
+      g_logManager.SetLogLevel(Log::sceNet, LogLevel::LVERBOSE);
+""")
+
+
+# PSP wireless through the relay: a PDP socket asked for "any port" (0, as Fat Princess's joining
+# side does) was registered at the relay as port 0, so replies came back addressed to port 0,
+# which the other side refuses to send to ("invalid port"): the join never finished. Without
+# the relay the OS gives such a socket a free port; through the relay it now gets one the same
+# way PPSSPP already picks one for PTP sockets.
+edit("Core/HLE/sceNetAdhoc.cpp", """				if (serverHasRelay)
+					return pdp_create_postoffice(saddr, port, bufferSize);
+""", """				if (serverHasRelay) {
+					if (isClient) {   /* (RcadeStation) see cores/patches/ppsspp.py */
+						int tries = 0;
+						do {
+							port = 1024 + rand() % (65535 - 1024);
+						} while (isPDPPortInUse(port) && ++tries < 1000);
+					}
+					return pdp_create_postoffice(saddr, port, bufferSize);
+				}
+""")

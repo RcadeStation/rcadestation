@@ -288,6 +288,7 @@ class SettingsIn(BaseModel):
     registration_open: bool | None = None
     site_name: str | None = None
     github_token: str | None = None
+    discogs_token: str | None = None
     setup_complete: bool | None = None
     ranks: dict | None = None
     update_check: bool | None = None
@@ -316,6 +317,7 @@ def get_settings():
             "duplicates_hidden": db.q1("SELECT COUNT(*) n FROM games WHERE dup_of IS NOT NULL")["n"],
             "site_name": db.get_setting("site_name", "RcadeStation"),
             "github_token": "••••••" if db.get_setting("github_token") else "",
+            "discogs_token": "••••••" if db.get_setting("discogs_token") else "",
             "igdb": {"client_id": (db.get_setting("igdb", {}) or {}).get("client_id", ""),
                      "client_secret": "••••••" if (db.get_setting("igdb", {}) or {}).get("client_secret") else ""},
             "ra_site": {"username": (db.get_setting("ra_site", {}) or {}).get("username", ""),
@@ -338,6 +340,10 @@ def put_settings(body: SettingsIn):
             if v and not valid_github_token(v.strip()):
                 raise HTTPException(400, "That doesn't look like a GitHub token (they start with ghp_ or github_pat_).")
             v = v.strip()
+        if k == "discogs_token":
+            if v.startswith("•"):
+                continue
+            v = v.strip()[:200]
         if k == "ice":
             old = db.get_setting("ice", {}) or {}
             if str(v.get("turn_pass", "")).startswith("•"):

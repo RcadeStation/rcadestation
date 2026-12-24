@@ -11,6 +11,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { keepPlace } from "../lib/gamepad.js";
+  import { inApp, playNative } from "../lib/desktop.js";
 
   let frame;
   const p = app.playing;
@@ -23,6 +24,9 @@
     qs.set("pslot", p.netplay.slot);
     qs.set("host", p.netplay.host);
     if (p.netplay.sync) { qs.set("sync", "1"); qs.set("slots", (p.netplay.slots || []).join(",")); }
+    if (p.netplay.lockstep) qs.set("lockstep", "1");
+    if (p.netplay.stream) qs.set("stream", "1");   // (the host's app streams its emulator program: hoststream.rs)
+    if (p.netplay.lan) { qs.set("lan", "1"); qs.set("pname", p.netplay.name || ""); }                // (LAN Play: everyone their own game, lobby.py LAN_SYSTEMS)     // (the app's big 3D systems: sync.js "Lockstep")
     if (p.netplay.link) { qs.set("link", p.netplay.link.join(",")); qs.set("run", p.netplay.run); }
   }
   if (p.relay) qs.set("relay", p.relay);
@@ -30,6 +34,7 @@
     qs.set("role", "watch");
     qs.set("source", p.watch.source);
     qs.set("wname", p.watch.name || "");
+    if (p.watch.native) qs.set("snative", "1");
   }
   const src = `/player/${p.id}${qs.toString() ? "?" + qs : ""}`;
 
@@ -49,9 +54,21 @@
         close();
       }
       if (e.data?.type === "rcade:relay-done" && e.data.msg) toast(String(e.data.msg));
+      // a desktop-only system's game: inside the desktop app, the app runs it
+      if (e.data?.type === "rcade:native" && inApp()) {
+        close();
+        playNative(Number(e.data.id) || p.id, { lobby: e.data.lobby || null, lan: e.data.lan || null, ice: e.data.ice || [] }).catch((err) => toast(err?.message || String(err), "error"));
+      }
       if (e.data?.type === "rcade:fullscreen") toggleFs();
+      // the app's engine draws the game under the page: let it show through
+      if (e.data?.type === "rcade:native-layer") {
+        document.documentElement.classList.toggle("native-host", !!e.data.on);
+        // (spectators of a core whose states differ between the engines need to know)
+        if (!p.watch) send("presence", { game_id: p.id, lobby: p.netplay?.lobby || null, relay: p.relay || null, native: !!e.data.on });
+      }
       // a TV-era system: on the CRT or not (the player's CRT TV button); the choice is kept
       if (e.data?.type === "rcade:crt-capable") { crtOk = !!e.data.on; }
+      if (e.data?.type === "rcade:overlay") { overlay = !!e.data.on; }
       if (e.data?.type === "rcade:crt-view" && crtOk) setCrt(!crt);
       // the first touch after the back gesture took full screen away
       if (e.data?.type === "rcade:fullscreen-on" && !document.fullscreenElement)
@@ -116,13 +133,17 @@
     };
     fit();
     window.addEventListener("resize", fit);
-    return () => { unguard(); document.title = prevTitle; window.removeEventListener("message", onMsg); window.removeEventListener("rcade:netplay-end", onEnd); window.removeEventListener("rcade:chat", onChat); window.removeEventListener("rcade:relay-request", onRequest); window.removeEventListener("rcade:request-exit", onReqExit); window.removeEventListener("resize", fit); };
+    // the desktop app's Guide button (Windows: the page can't see it): the player's menu
+    const onGuide = () => frame?.contentWindow?.postMessage({ type: "rcade:menu-toggle" }, location.origin);
+    window.addEventListener("rcade:guide", onGuide);
+    return () => { window.removeEventListener("rcade:guide", onGuide); document.documentElement.classList.remove("native-host"); window.rcadeDesktop?.engine?.stop().catch(() => {}); unguard(); document.title = prevTitle; window.removeEventListener("message", onMsg); window.removeEventListener("rcade:netplay-end", onEnd); window.removeEventListener("rcade:chat", onChat); window.removeEventListener("rcade:relay-request", onRequest); window.removeEventListener("rcade:request-exit", onReqExit); window.removeEventListener("resize", fit); };
   });
 
   let box = $state(null);       // the middle column, for the watch TV
   let big = $state(false);      // watching: TV blown up to the whole window
   // playing a TV-era system: the same TV, the whole window, on the player's CRT TV button
   let crtOk = $state(false);
+  let overlay = $state(false);   // the player shows its menu (or other UI) over the game
   let crt = $state(localStorage.getItem("rcade.crtView") === "1");
   function setCrt(on) {
     crt = on;
@@ -223,7 +244,7 @@
   {/if}
   <div class="frame-wrap" class:scene={tvMode} role="presentation" onpointermove={() => tvMode && pokeHud()} style:--bx={BEZEL.box}
     style:--sx={`${scr.x * 100}%`} style:--sy={`${scr.y * 100}%`} style:--sw={`${scr.w * 100}%`} style:--sh={`${scr.h * 100}%`}>
-    <div class="frame-in" class:screen={tvMode}>
+    <div class="frame-in" class:screen={tvMode} class:lift={playTv && overlay}>
       <iframe bind:this={frame} {src} title={p.watch ? `Watching ${p.watch.name || ""}` : "Game"} allow="gamepad; fullscreen; autoplay; cross-origin-isolated"></iframe>
     </div>
     {#if tvMode}
@@ -287,6 +308,8 @@
     width: min(100%, calc((100vh - var(--top) - 7rem) * var(--bx))); }
   .screen { position: absolute; left: var(--sx); top: var(--sy); width: var(--sw); height: var(--sh); background: #000; overflow: hidden; border-radius: 1% / 1.3%; }
   .screen iframe { position: absolute; inset: 0; }
+  /* CRT View: the player's menu or other UI is up, over the TV's copy of the picture */
+  .screen.lift { z-index: 4; }
   /* volume + full screen over the TV (bottom corners of the frame), shown on mouse movement */
   .tv-hud { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
   .hudbar { position: absolute; left: 3%; bottom: 2.5%; display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem 0.35rem 0.4rem;

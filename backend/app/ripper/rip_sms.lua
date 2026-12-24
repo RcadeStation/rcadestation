@@ -126,8 +126,35 @@ local function press_tick(t)
   if f and not held then f:set_value(1); held = f end
 end
 
+-- Parking: the frame notifier runs while the Z80 is inside its frame interrupt, often in the middle of
+-- the music driver; moving PC there drops the rest of that frame's update (Phantasy Star's melody and
+-- noise then ran out of step with the other channels). So the park waits for the next interrupt to begin
+-- (the fetch at its vector, the return address on top of the stack) and swaps the return address: the
+-- driver finishes its frame and returns into the loop.
+local function park_ok() return parkat >= 0 and prog:read_u8(parkat) == 0x18 and prog:read_u8(parkat + 1) == 0xfe end
+local park_armed, park_frames, park_done = false, 0, false
+local function on_vector()
+  if not park_armed or park_done then return end
+  local sp = cpu.state["SP"].value
+  if sp < ram0 then return end                          -- (the return address must be in RAM)
+  park_done = true
+  prog:write_u8(sp, parkat & 0xff); prog:write_u8(sp + 1, parkat >> 8)
+  cpu.state["HALT"].value = 0
+  out:write(string.format("%.9f Z %x 1\n", now(), parkat))
+end
+tvec = prog:install_read_tap(0x0038, 0x0038, "rip_irq", function(off, data) on_vector(); return data end)
+tnmi = prog:install_read_tap(0x0066, 0x0066, "rip_nmi", function(off, data) on_vector(); return data end)
 local function park()
-  if parkat < 0 or prog:read_u8(parkat) ~= 0x18 or prog:read_u8(parkat + 1) ~= 0xfe then return end
+  if not park_ok() then return end
+  park_armed = true
+end
+-- (no vector fetch seen in 10 frames, e.g. an IM 2 game: park the old way)
+local function park_late()
+  if not park_armed or park_done then return end
+  park_frames = park_frames + 1
+  if park_frames < 10 then return end
+  park_done = true
+  out:write(string.format("%.9f Z %x 2\n", now(), parkat))
   cpu.state["PC"].value = parkat
   cpu.state["HALT"].value = 0
   cpu.state["IFF1"].value = 1
@@ -141,7 +168,7 @@ sub = emu.add_machine_frame_notifier(function()
     if t > maxs then out:write(string.format("%.9f E 0 0\n", t)); out:close(); m:exit() end
     return
   end
-  if firstkey and not parked then parked = true; park() end
+  if firstkey and not parked then parked = true; park() else park_late() end
   if not swapped and t > swapat + 5 then
     out:write(string.format("%.9f E 0 0\n", t)); out:close(); m:exit()
   elseif swapped and (t - t0 > maxs or (firstkey and t - last > 4) or (not firstkey and t - t0 > 10)) then

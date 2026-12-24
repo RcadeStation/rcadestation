@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-shader"
+description = "Enables the engine_shader command without any pre-configured scope."
+commands.allow = ["engine_shader"]
+
+[[permission]]
+identifier = "deny-engine-shader"
+description = "Denies the engine_shader command without any pre-configured scope."
+commands.deny = ["engine_shader"]

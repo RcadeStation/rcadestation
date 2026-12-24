@@ -2,6 +2,8 @@
 // canvas + game audio to each guest over WebRTC; guests send their controller
 // state back over a data channel. The site server only relays signaling.
 
+import { addIce, remoteSet } from "./iceQueue.js";
+
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
 
 // ------------------------------------------------------------------ signaling
@@ -30,6 +32,7 @@ export function signaling(lobbyId, onSignal) {
     send: (t, data = {}) => raw({ t, ...data }),
     close: () => { closed = true; ws?.close(); },
     setHandler: (fn) => { handler = fn; },
+    state: () => ({ ready: ws?.readyState, queued: queue.length }),
   };
 }
 
@@ -88,9 +91,9 @@ export function host({ lobbyId, canvas, onInput, onGuests, ice }) {
     } else if (data.sid && peer?.sid !== data.sid) {
       return; // belongs to an older attempt
     } else if (data.answer) {
-      try { await peer?.pc.setRemoteDescription(data.answer); } catch (e) { console.warn("answer", e); }
+      try { await peer?.pc.setRemoteDescription(data.answer); await remoteSet(peer?.pc); } catch (e) { console.warn("answer", e); }
     } else if (data.candidate) {
-      try { await peer?.pc.addIceCandidate(data.candidate); } catch {}
+      await addIce(peer?.pc, data.candidate);
     } else if (data.bye) {
       drop(from);
     }
@@ -228,6 +231,7 @@ export function guest({ lobbyId, hostId, slot, name, onStream, onState, ice }) {
         if (pc.connectionState === "failed") startHello();
       };
       await pc.setRemoteDescription(data.offer);
+      await remoteSet(pc);
       const ans = await pc.createAnswer();
       await pc.setLocalDescription(ans);
       sig.signal(hostId, { answer: pc.localDescription, sid: data.sid });
@@ -235,7 +239,7 @@ export function guest({ lobbyId, hostId, slot, name, onStream, onState, ice }) {
     } else if (data.sid && data.sid !== sid) {
       return; // from an older attempt
     } else if (data.candidate) {
-      try { await pc?.addIceCandidate(data.candidate); } catch {}
+      await addIce(pc, data.candidate);
     } else if (data.bye) {
       onState("host-left");
     }

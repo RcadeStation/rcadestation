@@ -23,6 +23,7 @@ import base64
 import hashlib
 import io
 import logging
+import math
 import re
 import threading
 import time
@@ -444,7 +445,7 @@ _DAKU, _HANDAKU = "ばびぶべぼバビブベボ", "ぱぴぷぺぽパピプペ
 # are in it, so Japanese is never changed.
 _CN_JA = str.maketrans(dict(zip(*(lambda s: (s[0::2], s[1::2]))(
     "东東为為乐楽书書买買亚亜产産亲親仅僅仓倉们們优優传伝伤傷伪偽侦偵侧側俭倹债債值値储儲兰蘭关関兴興兽獣军軍农農冻凍净浄减減凤鳳击撃划劃刘劉则則刚剛创創别別剂剤剑剣剧劇劝勧办弁务務动動劳労势勢勋勲"
-    "华華协協单単卖売卢盧卫衛厅庁历歴压圧厌厭县県叁参发発变変叠畳叹嘆启啓员員呜嗚响響哑唖唤喚啸嘯喷噴团団园園围囲图図圆円圣聖场場块塊坚堅坛壇垒塁垦墾埚堝墙壁处処备備复復头頭夹挟夺奪奋奮奖奨妆粧妇婦"
+    "壳売华華协協单単卖売卢盧卫衛厅庁历歴压圧厌厭县県叁参发発变変叠畳叹嘆启啓员員呜嗚响響哑唖唤喚啸嘯喷噴团団园園围囲图図圆円圣聖场場块塊坚堅坛壇垒塁垦墾埚堝墙壁处処备備复復头頭夹挟夺奪奋奮奖奨妆粧妇婦"
     "娱娯孙孫宁寧实実审審宪憲宫宮宽寛宾賓对対寻尋导導尔爾尘塵尝嘗层層岁歳岛島帅帥师師帐帳带帯帮幇庆慶库庫应応庙廟废廃开開异異张張弹弾强強归帰录録彻徹忆憶忧憂怀懐态態总総恳懇恶悪惊驚惩懲愤憤戏戯战戦"
     "户戸扑撲执執扩拡扫掃扬揚扰擾抚撫抢搶护護报報拟擬拥擁择択挥揮损損换換摄摂摆擺敌敵敛斂斋斎时時显顕晓暁暂暫术術杀殺杂雑权権杨楊极極构構枣棗枪槍柜櫃标標栈桟栏欄树樹样様桥橋检検欢歓毁毀毕畢汇彙汉漢"
     "汤湯沟溝沪滬泼溌泽沢洁潔浊濁测測济済浏瀏浑渾浓濃涂塗润潤涨漲渐漸滚滾满満滥濫滨浜滩灘灭滅灵霊灾災炼錬烂爛烛燭热熱焕煥爱愛爷爺牍牘牵牽狮獅猎猟玛瑪环環现現琐瑣电電畅暢疗療疮瘡疯瘋癫癲盏盞盐塩监監"
@@ -647,9 +648,10 @@ def _cut(lum, rgb, r, lim=None):
         return None
     def frame_col(x):          # (down its rows that aren't frame: past a window's corner it turns)
         return (x - x0 < ew or x1 - 1 - x < ew) and flat_line(lum[y0:y1, x][~frame_rows])
+    band = None
     def inky(x0_, x1_):
         v = lum[y0:y1, x0_:x1_]
-        v = v > mid if light else v < mid
+        v = (np.abs(v - band) <= 20) if band is not None else v > mid if light else v < mid
         v[frame_rows] = False
         for i, x in enumerate(range(x0_, x1_)):
             if v[:, i].any() and frame_col(x):
@@ -672,7 +674,17 @@ def _cut(lum, rgb, r, lim=None):
             x += step
     ink = inky(x0, x1)
     if ink.sum() < 6:
-        return None
+        # three colors, the letters in the middle: the brightness cut fell between something dark
+        # at the box's edge (High School! Kimengumi's corridor beside 音楽室) and the letters, which
+        # went with the paper. The letters are then the commonest color that isn't the paper
+        vals, counts = np.unique(box.round(), return_counts=True)
+        other = [(c, v) for v, c in zip(vals, counts) if abs(v - bg) > 4]
+        if other:
+            band = float(max(other)[1])
+            light = band > bg
+            ink = inky(x0, x1)
+        if ink.sum() < 6:
+            return None
     # specks of a window's textured edge, rows apart from the letters (Mario RPG's banner): not
     # the line's. Its rows in runs; the inkiest run, and the runs close to it, are the line
     rows = np.where(ink.any(1))[0]
@@ -748,6 +760,23 @@ def warm() -> None:
         log.debug("screen reader warm-up failed", exc_info=True)
 
 
+def _no_repeats(lines: list[dict]) -> list[dict]:
+    """A line read twice, once inside a longer line that holds its words too (High School!
+    Kimengumi's map: 売店 alone and in 教室 売店 図書室): the shorter goes, or the two join into
+    one box and its words are translated twice."""
+    def inside(a, b):
+        return a["x0"] >= b["x0"] - 2 and a["x1"] <= b["x1"] + 2 and a["y0"] >= b["y0"] - 2 and a["y1"] <= b["y1"] + 2
+    bare = lambda t: re.sub(r"\s+", "", t)
+    drop = set()
+    for i, a in enumerate(lines):
+        for j, b in enumerate(lines):
+            if i != j and j not in drop and bool(a.get("vertical")) == bool(b.get("vertical")) \
+                    and len(bare(b["text"])) > len(bare(a["text"])) and inside(a, b) and bare(a["text"]) and bare(a["text"]) in bare(b["text"]):
+                drop.add(i)
+                break
+    return [l for i, l in enumerate(lines) if i not in drop]
+
+
 def read_screen(png: bytes) -> dict:
     """{w, h, lines: [{x0, y0, x1, y1, text, score, agreed, fg, bg, vertical?}]} in the picture's
     own pixels (as sent)."""
@@ -777,6 +806,7 @@ def read_screen(png: bytes) -> dict:
     rgb = np.array(im)
     lum = rgb.mean(-1)
     lines = _lines(boxes, scale, lum)
+    det = _rects(boxes, scale)
     if scale == 1 and h <= 320 and _crossed([r for r, v in lines if v]):
         # columns crossing each other: a table's rows cut a letter wide (Might and Magic III's
         # 腕力：17 / 知性：13 …); twice as big the detector sees them as rows
@@ -785,6 +815,7 @@ def read_screen(png: bytes) -> dict:
         with ocr._engine_lock:
             res = _detector()(np.array(big), use_det=True, use_cls=False, use_rec=False)
         lines = _lines(res.boxes if res.boxes is not None else [], scale, lum)
+        det = _rects(res.boxes if res.boxes is not None else [], scale)
     if any(v for _, v in lines):
         # columns: the detector finds them much better on the picture turned a quarter left
         # (where they're rows): the columns it finds there where the first look saw text, in
@@ -858,11 +889,13 @@ def read_screen(png: bytes) -> dict:
         out.append({"x0": round(x0 * fx), "y0": y0, "x1": round(x1 * fx), "y1": y1,
                     "text": _japanese(best["text"]), "score": best["score"], "agreed": best["agreed"], **colors,
                     **({"vertical": True} if vertical else {})})
+    _alone(det, lum, rgb, out, at, sw / w)
     rows = [i for i, a in enumerate(at) if not a[4]]
     for i, k in zip(rows, _panels(lum, [at[i][:4] for i in rows])):
         if k is not None:
             out[i]["panel"] = k
     _beside(out)
+    out = _no_repeats(out)
     result = {"w": sw, "h": sh, "lines": out}
     _cache[key] = result
     if len(_cache) > 300:
@@ -873,6 +906,54 @@ def read_screen(png: bytes) -> dict:
 SURE = 0.75      # the player translates a line two readings agree on, or one read this surely
 BESIDE = 0.6     # ... or one read less surely that sits in a block of such lines (see _beside)
 _JP = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+
+
+def _rects(boxes, scale) -> list:
+    """The detector's boxes as rects [x0, y0, x1, y1] in the picture."""
+    return [[min(p[0] for p in b) / scale, min(p[1] for p in b) / scale,
+             max(p[0] for p in b) / scale, max(p[1] for p in b) / scale] for b in boxes]
+
+
+def _alone(det, lum, rgb, out, at, fx) -> None:
+    """A second look at what the detector found that no sure line covers: each of its boxes read
+    on its own. Labels side by side on a map (High School! Kimengumi's 音楽室 A教室 B教室 C教室)
+    are joined into one line that reads as nothing; one by one they read surely. A sure reading
+    takes the place of the unsure lines it lies in."""
+    import numpy as np
+    added = []
+
+    def labels(a):
+        # a line made of the detector's pieces a letter or more apart: labels in a row on a map,
+        # joined into one line that can still read "surely" as nonsense (Kimengumi's middle row,
+        # 教室 壳店  書室 at 0.84): read on their own all the same
+        xs = sorted((q[0], q[2]) for q in det if a[0] <= (q[0] + q[2]) / 2 <= a[2] and a[1] <= (q[1] + q[3]) / 2 <= a[3])
+        return any(n[0] - p[1] >= 0.8 * (a[3] - a[1]) for p, n in zip(xs, xs[1:]))
+    for b in det:
+        if b[3] - b[1] >= 2 * (b[2] - b[0]) or b[2] - b[0] < 8 or b[3] - b[1] < 6:
+            continue                     # (columns are looked at on their own; specks are nothing)
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        inside = [i for i, a in enumerate(at) if a[0] <= cx <= a[2] and a[1] <= cy <= a[3]]
+        if any(_sure(out[i]) and not labels(at[i]) for i in inside) or any(a[0] <= cx <= a[2] and a[1] <= cy <= a[3] for a in added):
+            continue
+        if any(abs(at[i][0] - b[0]) + abs(at[i][2] - b[2]) + abs(at[i][1] - b[1]) + abs(at[i][3] - b[3]) < 6 for i in inside):
+            continue                     # (that line is this box: it was read so already)
+        cut = _cut(lum, rgb, [int(b[0]), int(b[1]), int(math.ceil(b[2])), int(math.ceil(b[3]))])
+        if not cut:
+            continue
+        x0, y0, x1, y1, cw, ch, ink, colors = cut
+        colors.pop("core", None)
+        best = _handaku(ocr.read_bits(cw, ch, ink)["best"], np.frombuffer(ink, np.uint8).reshape(ch, cw))
+        line = {"x0": round(x0 * fx), "y0": y0, "x1": round(x1 * fx), "y1": y1, "text": _japanese(best["text"]),
+                "score": best["score"], "agreed": best["agreed"], **colors}
+        if not line["text"].strip() or not _sure(line):
+            continue
+        rm = colors["room"]
+        line["room"] = [round(rm[0] * fx), rm[1], round(rm[2] * fx), rm[3]]
+        for i in sorted(inside, reverse=True):          # the unsure line(s) it was part of
+            del out[i], at[i]
+        out.append(line)
+        at.append((x0, y0, x1, y1, False))
+        added.append((x0, y0, x1, y1))
 
 
 def _sure(l: dict) -> bool:

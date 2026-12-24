@@ -18,6 +18,7 @@ import { LINE, wrap, flow, drawLine } from "./pixelfont.js";
 import { learnFont, learnMarks, learnDots, prepare } from "./fontlearn.js";
 import { nameReadings, cleanReading } from "./ocrname.js";
 
+const RELEARN_MS = 30000;          // a tile still unknown is looked for in the game's font again after this
 const PAGE_MS = 4000;                    // English too long for its window: a page this long, then the next
 
 const MARKS = { "゛": "゙", "゜": "゚" };
@@ -619,7 +620,9 @@ export class NesText {
     let fresh = false;
     for (const { cells } of this.rows) for (let i = 1; i < cells.length; i += 2) {
       const h = cells[i];
-      if (!this.tbl.has(h) && !tried.has(h)) { fresh = true; tried.set(h, now); }   // once per tile: the server's OCR names the rest
+      // (once, then again every RELEARN_MS while it stays unknown: Double Moon Densetsu's shop list,
+      // its ド and 0 never named, because each tile was only ever looked for the first time it showed)
+      if (!this.tbl.has(h) && !(now - (tried.get(h) ?? -Infinity) < RELEARN_MS)) { fresh = true; tried.set(h, now); }
     }
     this.learnTried = fresh;              // whether it looked at all (the player waits longer after a miss)
     if (!fresh) return null;
@@ -881,7 +884,11 @@ export class NesText {
    * looks in a row): each with its picture, for the server's OCR, and its tiles in order.
    */
   ocrLines() {
-    const out = [], seen = new Set(), prev = this.ocrPrev || new Set();
+    // (each picture is read once: the same picture at another place on screen, a roof or a patch of
+    // grass the town scrolls past, has the same reading. Double Moon Densetsu's town sent dozens of
+    // them a second, used up the server's lines a minute, and its shop list was never read)
+    const out = [], seen = new Set(), prev = this.ocrPrev || new Set(), batch = new Set();
+    this.ocrPics ||= new Set();
     for (const { y, cells } of this.rows) {
       let run = null;
       const flush = () => {
@@ -896,9 +903,9 @@ export class NesText {
           }
           let hsh = 2166136261;
           for (let i = 0; i < ink.length; i++) hsh = Math.imul(hsh ^ ink[i], 16777619);
-          const id = `${x0},${y},${w}x${h},${hsh >>> 0}`;
+          const id = `${x0},${y},${w}x${h},${hsh >>> 0}`, pic = `${w}x${h},${hsh >>> 0}`;
           seen.add(id);
-          if (prev.has(id) && !this.ocrAsked.has(id)) out.push({ id, w, h, ink, unknown: run.unknown, seq: run.cells.map((c) => c.key).join(","), cells: run.cells.map(({ key, known, above, n, auto }) => ({ key, known, above, n, auto })) });
+          if (prev.has(id) && !this.ocrAsked.has(id) && !this.ocrPics.has(pic) && !batch.has(pic)) batch.add(pic), out.push({ id, pic, w, h, ink, unknown: run.unknown, seq: run.cells.map((c) => c.key).join(","), cells: run.cells.map(({ key, known, above, n, auto }) => ({ key, known, above, n, auto })) });
         }
         run = null;
       };
@@ -931,12 +938,13 @@ export class NesText {
     const sprites = [];
     for (const l of this.spriteLines()) {
       seen.add(l.id);
-      if (prev.has(l.id) && !this.ocrAsked.has(l.id)) sprites.push(l);
+      const pic = l.id.slice(l.id.indexOf(",", l.id.indexOf(",") + 1) + 1);
+      if (prev.has(l.id) && !this.ocrAsked.has(l.id) && !this.ocrPics.has(pic) && !batch.has(pic)) batch.add(pic), sprites.push({ ...l, pic });
     }
     this.ocrPrev = seen;
-    out.sort((a, b) => (b.unknown > 0) - (a.unknown > 0));      // lines with letters nobody named first, then the checks
-    // sprite text first (a picture made of tiles can offer dozens of short runs), then the longest runs
-    out.sort((a, b) => b.cells.length - a.cells.length);
+    // lines with letters nobody named first, then the checks; the longest of each first. Sprite text
+    // goes before all of them (a picture made of tiles can offer dozens of short runs)
+    out.sort((a, b) => ((b.unknown > 0) - (a.unknown > 0)) || b.cells.length - a.cells.length);
     return [...sprites, ...out];
   }
 
@@ -1001,6 +1009,7 @@ export class NesText {
   /** What a line read by OCR names: its tiles (see ocrname.js). */
   ocrName(line, readings) {
     this.ocrAsked.add(line.id);
+    if (line.pic) this.ocrPics.add(line.pic);
     if (line.sprite) {                       // sprite text: the line is what the OCR read, if it's sure it's Japanese
       const best = readings.filter((r) => r.score >= 0.7).sort((a, b) => b.score - a.score)[0];
       if (best && (best.text.match(/[\u3041-\u30ff]/g) || []).length >= 2) {

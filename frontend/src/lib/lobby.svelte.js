@@ -45,7 +45,8 @@ export function connectLobby() {
   if (ws && ws.readyState <= 1) return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/api/ws`);
-  ws.onopen = () => { lobby.connected = true; retry = 0; ws.send(JSON.stringify({ t: "hello", tab: TAB })); };
+  // (app: the RcadeStation desktop app, whose engine some games can't mix with the browser's)
+  ws.onopen = () => { lobby.connected = true; retry = 0; ws.send(JSON.stringify({ t: "hello", tab: TAB, app: !!window.rcadeDesktop?.engine, lockstep: !!window.rcadeDesktop?.engine?.lockstep, lan: window.rcadeDesktop?.engine?.lan || false })); };
   ws.onclose = () => {
     lobby.connected = false;
     ws = null;
@@ -66,6 +67,13 @@ export const linkSystems = (withSystem = null) => {
   const cable = withSystem && app.systems.find((s) => s.id === withSystem)?.link;
   return app.systems.filter((s) => s.link && (!cable || s.link === cable)).map((s) => s.id);
 };
+
+/** Systems that play LAN Play (lobby.py LAN_SYSTEMS): their own console each, linked wirelessly. */
+export const LAN_SYSTEMS = ["psp", "nds", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"];
+const engineLan = () => { const l = window.rcadeDesktop?.engine?.lan; return Array.isArray(l) ? l : l ? ["psp"] : []; };
+export const lanSystems = () => app.systems.filter((s) => LAN_SYSTEMS.includes(s.variant_of || s.id) && engineLan().includes(s.variant_of || s.id)).map((s) => s.id);
+/** This app plays LAN Play games (the desktop app 0.2.0-alpha.13+). */
+export const canLan = () => !!window.rcadeDesktop?.engine?.lan;
 
 /** Watch what another user is playing (input sync: no video stream). */
 export function watchUser(userId) {
@@ -144,13 +152,13 @@ function handle(m) {
       const who = lobby.users.find((u) => u.id === m.target);
       app.sheet = null;
       app.playing = { id: m.game_id, slot: null, fresh: true,
-        watch: { source: m.source, target: m.target, name: who?.name || "", lobby: m.lobby } };
+        watch: { source: m.source, target: m.target, name: who?.name || "", lobby: m.lobby, native: !!m.native } };
       break;
     }
     case "start":
       app.sheet = null;
       app.playing = { id: m.game_id, slot: null, fresh: true,
-        netplay: { lobby: m.lobby, role: m.role, slot: m.slot, host: m.host_id, sync: !!m.sync, slots: m.slots || [], link: m.link || null, run: m.run || null } };
+        netplay: { lobby: m.lobby, role: m.role, slot: m.slot, host: m.host_id, sync: !!m.sync, lockstep: !!m.lockstep, lan: !!m.lan, stream: !!m.stream, name: m.name || "", slots: m.slots || [], link: m.link || null, run: m.run || null } };
       break;
     case "end":
       if (app.playing?.netplay && app.playing.netplay.role !== "host") {

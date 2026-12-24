@@ -1,3 +1,4 @@
+import { firm } from "./prefs.js";
 import { styleOf, okHeld, backHeld } from "./padstyle.js";
 import { hatBase } from "./padfix.js";
 // Controller navigation for the whole interface.
@@ -19,6 +20,8 @@ let suspended = () => false;
 let paused = false;
 /** Temporarily stop UI navigation (e.g. while capturing a button for remapping). */
 export function setNavPaused(v) { paused = v; }
+/** A remap is listening for a button (RemapGrid): presses aren't for the menu now. */
+export function isNavPaused() { return paused; }
 let onCount = () => {};
 let onStyle = () => {};
 let lastStyle = null;
@@ -156,7 +159,7 @@ function loop() {
     state.lb ||= b(4);
     state.rb ||= b(5);
     // triggers: a button on most pads, an analog value on some
-    const lt = b(6) || (p.buttons[6]?.value || 0) > 0.5, rt = b(7) || (p.buttons[7]?.value || 0) > 0.5;
+    const lt = firm(p.buttons[6]), rt = firm(p.buttons[7]);
     if (styleOf(p) === "m30") {
       // no triggers on this pad, these are its Z and C: C confirms (see
       // menuKeys), and Z takes the right trigger's job
@@ -270,6 +273,13 @@ export function isPickerOpen() { return !!picker; }
 // focus navigation have it.
 let padOverride = null;
 export function setPadOverride(fn) { padOverride = fn; }
+
+/** A press from outside the browser's controller reading (the desktop app's Guide menu gets
+ *  the controller from the app): moves and selects as a controller here would. */
+export function navPress(key) {
+  if (paused) return;
+  press(key);
+}
 
 function press(key, repeat = false) {
   document.body.classList.add("pad-mode");

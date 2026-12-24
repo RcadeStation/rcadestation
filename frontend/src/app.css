@@ -139,7 +139,9 @@ img { display: block; }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.danger { color: var(--danger); }
 .btn.small { padding: 0.45em 0.9em; font-size: 0.9em; border-radius: 10px; }
-.btn.icon { padding: 0.6em; border-radius: 50%; aspect-ratio: 1; }
+/* round icon buttons; not aspect-ratio, which squeezed the icon to nothing in WebKit (the desktop app on Linux) */
+.btn > svg { flex-shrink: 0; }
+.btn.icon { padding: 0.6em; border-radius: 50%; line-height: 1; min-width: calc(2.2em + 2px); }
 .btn:disabled { opacity: 0.45; pointer-events: none; }
 
 .input, select.input {
@@ -217,3 +219,9 @@ html.tv-mode { font-size: 125%; }
   outline-width: 5px !important; outline-offset: 5px;
   box-shadow: 0 0 0 10px color-mix(in srgb, var(--accent) 30%, transparent), 0 0 40px -4px var(--accent);
 }
+
+/* a game from the desktop app's engine is drawn under the page: the site shows only the player's frame */
+html.native-host, html.native-host body { background: transparent !important; background-image: none !important; }
+html.native-host body * { visibility: hidden; }
+html.native-host .host, html.native-host .host * { visibility: visible; }
+html.native-host .host { background: transparent !important; }

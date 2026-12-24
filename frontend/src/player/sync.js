@@ -12,12 +12,21 @@
 //  * Star topology: guests connect to the host, the host relays inputs.
 //  * The host's game state is the reference: it is sent at the start, and
 //    again whenever the regular state fingerprints stop matching.
+//
+// Lockstep (o.lockstep: the desktop app's Dreamcast, GameCube, Wii and PS2, whose
+// states are far too big to keep one before every frame): no guessing and no
+// rollback. A frame runs only once everyone's input for it is in, so the delay
+// covers the whole trip (about half the ping, plus a frame), and the engine keeps
+// no snapshots (engine/step.rs): it fingerprints the system RAM, and saves a state
+// there and then for a resync or a spectator.
 
+import { addIce, remoteSet } from "./iceQueue.js";
 import { signaling } from "./netplay.js";
 
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
 const KEYS = 24;
 const RING = 64;          // frames in the core's input ring
+const REPLAY_STEP = 30;   // frames re-run per refresh after a repair: under RING/2 (and the app engine's 32 a batch)
 const SNAPS = 16;         // snapshots the core keeps
 const MAXPRED = 12;       // furthest we run ahead of a player's confirmed input
 const HIST = 1024;        // confirmed-input history per player (frames)
@@ -149,7 +158,9 @@ export function syncSession(o) {
   const iceServers = o.ice?.length ? o.ice : ICE;
   const fps = o.fps || 60;
   const frameMs = 1000 / fps;
+  const lockstep = !!o.lockstep && !solo;
   let DELAY = solo ? 0 : 2;
+  const maxPred = lockstep ? 0 : MAXPRED;
   let speed = 1;                 // fast forward (solo games only)
 
   // ---- input bookkeeping
@@ -203,6 +214,7 @@ export function syncSession(o) {
   let advAcc = 0, advN = 0;
   const hashes = new Map();      // frame -> our hash (host also keeps guests' reports)
   let stalledSince = 0;
+  let replay = null;             // {from, to}: frames still to re-run after a repair (tick, 1b)
 
   const I16 = () => new Int16Array(M.HEAPU8.buffer);
 
@@ -232,6 +244,7 @@ export function syncSession(o) {
   /** A confirmed input arrived for (slot, f): fix up anything that used a wrong guess. */
   function check(slot, f) {
     if (f >= L) return;                        // not simulated yet: will be written fresh
+    if (replay && f >= replay.from) return;    // (re-run after a repair, in a later piece: written then)
     const u = used.get(slot);
     const rec = getConf(slot, f);
     if (!u || !rec) return;
@@ -246,6 +259,7 @@ export function syncSession(o) {
     // the frames in between repeat the current input so there is no gap;
     // when it shrinks, already-decided frames stay as they were.
     const f = L + DELAY;
+    if (kbd) readKbd(solo ? localBy[0] : local);
     for (let g = lastLocal + 1; g <= f; g++) {
       if (solo) for (const s of localSlots) store(s, g, localBy[s]);
       else store(mySlot, g, local);
@@ -266,7 +280,12 @@ export function syncSession(o) {
    *  the rest); over the internet about half the round trip, in frames. */
   function adaptDelay() {
     if (stats.rtt == null || !running || solo) return;
-    const want = stats.rtt <= 10 ? 0 : Math.min(4, Math.ceil(stats.rtt / 2 / frameMs));
+    // (lockstep: nothing hides a late input, so the delay is the whole one-way trip and a frame
+    // to spare, however short the ping)
+    // (8 ms of it for the machines' own unevenness: at 1 frame on a LAN two apps stalled
+    // ~12 times a second waiting for each other, 2026-12-23)
+    const want = lockstep ? Math.min(8, Math.ceil((stats.rtt / 2 + 8) / frameMs) + 1)
+      : stats.rtt <= 10 ? 0 : Math.min(4, Math.ceil(stats.rtt / 2 / frameMs));
     if (want !== DELAY) DELAY = want;
   }
 
@@ -284,7 +303,9 @@ export function syncSession(o) {
   M.rcadeTick = () => { lastHook = performance.now(); tick(); };
   function fallbackLoop() {
     raf = requestAnimationFrame(fallbackLoop);
-    if (performance.now() - lastHook > 100) tick();
+    // (not with the app's engine: its loop ticks whenever it can take a batch, and a tick while
+    // a batch is out wrote inputs into the ring that batch's frames were still to read)
+    if (!M.rcadeNative && performance.now() - lastHook > 100) tick();
   }
 
   function tick() {
@@ -301,8 +322,7 @@ export function syncSession(o) {
         if (rb === -1) {
           rollbackTo = from;                 // core is mid-frame: try again next refresh
         } else if (rb) {
-          for (let f = from; f < L; f++) writeInputs(f);
-          M._rcade_grant_frames(L - from);
+          replay = { from, to: L };          // (1b, right below)
           stats.rollbacks++; stats.rolledFrames += ran - from;
           if (window.__rcadeSyncTrace) (window.__rcadeSyncRbLog ||= []).push([from, ran, L]);
         } else {
@@ -311,14 +331,27 @@ export function syncSession(o) {
       }
     }
 
+    // 1b. after a repair: re-run up to where we were, a piece at a time. The core reads its
+    // inputs from a ring of RING frames, sent whole with each batch; a lockstep state took
+    // seconds to come (PS2 50 MB), and one replay of 200+ frames wrote the ring round three
+    // times, so all but its last frames ran on later frames' inputs, a drift, repaired, again.
+    if (replay && M._rcade_frame() >= replay.from) {   // (the last piece granted first)
+      const end = Math.min(replay.to, replay.from + REPLAY_STEP);
+      for (let f = replay.from; f < end; f++) writeInputs(f);
+      M._rcade_grant_frames(end - replay.from);
+      replay.from = end;
+      if (end >= replay.to) replay = null;
+    }
+
     // 2. advance to where the clock says we should be
     let want = Math.floor(((now - t0) * speed) / frameMs);
     if (want - L > 8 * speed) { t0 = now - ((L + 2) * frameMs) / speed; want = L + 2; }   // after a stall: don't sprint
     let stalledOn = null;
     for (let n = 0; n < Math.ceil(speed) + 1 && L < want; n++) {
       if (window.__rcadeSyncHalt && L >= window.__rcadeSyncHalt) break;   // testing aid
+      if (replay) break;                       // (grants are counts: the re-run's come first, 1b)
       if (L - M._rcade_frame() > 4 + speed) break;                       // core not keeping up (paused?)
-      const behind = slots.filter((s) => !localSlots.includes(s) && L - known(s) > MAXPRED);
+      const behind = slots.filter((s) => !localSlots.includes(s) && L - known(s) > maxPred);
       if (behind.length) { stalledOn = behind; break; }
       sampleLocal();
       writeInputs(L);
@@ -339,7 +372,9 @@ export function syncSession(o) {
     }
     if (advN >= 60) {
       stats.advantage = advAcc / advN;
-      if (stats.advantage > 1) t0 += frameMs * Math.min(2, Math.floor(stats.advantage / 2) || 1);
+      // (lockstep has no guesses to cover a lead: most of a frame ahead stalls on the other's input
+      // now and then, twice a second for a host 0.85 ahead after a PS2 repair, 2026-12-23)
+      if (stats.advantage > (lockstep ? 0.5 : 1)) t0 += frameMs * Math.min(2, Math.floor(stats.advantage / 2) || 1);
       advAcc = 0; advN = 0;
     }
 
@@ -363,16 +398,23 @@ export function syncSession(o) {
   }
 
   function fingerprint() {
-    if (window.__rcadeSyncTrace && rollbackTo === null) traceStates();
+    if (window.__rcadeSyncTrace && rollbackTo === null && !M.rcadeNative) traceStates();
     const ran = M._rcade_frame();
     const minKnown = Math.min(...slots.map(known));
     // newest multiple of 60 that is confirmed for everyone and whose snapshot exists
     // only frames that have settled: confirmed a few frames ago and long since run
     let c = Math.floor(Math.min(minKnown - 4, ran - 8) / 60) * 60;
-    if (c <= 0 || hashes.has(c) || rollbackTo !== null || c + 1 < ran - SNAPS + 2) return;
-    const p = M._rcade_snapshot_ptr(c + 1);
-    if (!p) return;
-    const h = stateHash(M, p, M._rcade_serialize_size());
+    // (lockstep's engine keeps its fingerprints, not snapshots: the last 40 of them)
+    if (c <= 0 || hashes.has(c) || rollbackTo !== null || (!lockstep && c + 1 < ran - SNAPS + 2)) return;
+    let p = 0, h;
+    if (M.rcadeHash) {                  // the app's engine hashes these snapshots itself
+      h = M.rcadeHash(c + 1);
+      if (h === undefined) return;
+    } else {
+      p = M._rcade_snapshot_ptr(c + 1);
+      if (!p) return;
+      h = stateHash(M, p, M._rcade_serialize_size());
+    }
     hashes.set(c, h);
     o.onSettled?.(c, p);
     for (const k of hashes.keys()) if (k < c - 600) hashes.delete(k);
@@ -399,9 +441,34 @@ export function syncSession(o) {
   // device (a wireless receiver, a virtual pad) can push the real one to
   // "player 2" locally.
   const localBy = [0, 1, 2, 3].map(() => new Int16Array(KEYS));
+  // Computers whose keyboard the game reads (Amstrad CPC: cores/patches/cap32.py
+  // part 2): in sync mode the core only notes which of its keys this player
+  // holds, 16 bytes in the computer's own key-matrix layout, and our record
+  // carries them in place of the eight axis words (the core reads no axes).
+  // Every machine presses the keys of every player from the frame's inputs.
+  // (in the desktop app the struct is in the engine: written and read through it, the keys a
+  // frame or so after the core noted them, which the delay before inputs count covers)
+  const KBD = 0x300;
+  const kbdNative = !!M.rcadeNative && M._rcade_memory_size?.(KBD) === 20;
+  const kbd = kbdNative ? 1 : M._rcade_memory_size?.(KBD) === 20 ? M._rcade_memory_ptr(KBD) : 0;
+  let kbdLocal = new Uint8Array(16), kbdAsking = false;
+  if (kbdNative) M.rcadeMemSet(KBD, 0, new Uint8Array([1, 0, 0, 0, ...new Uint8Array(16)]));
+  else if (kbd) { M.HEAP32[kbd >> 2] = 1; M.HEAPU8.fill(0, kbd + 4, kbd + 20); }
+  function readKbd(rec) {
+    if (kbdNative) {
+      if (!kbdAsking) {
+        kbdAsking = true;
+        M.rcadeMem(KBD).then((b) => { if (b?.length >= 20) kbdLocal = b.slice(4, 20); }).finally(() => { kbdAsking = false; });
+      }
+      for (let r = 0; r < 8; r++) rec[16 + r] = ((kbdLocal[r * 2] | (kbdLocal[r * 2 + 1] << 8)) << 16) >> 16;
+      return;
+    }
+    for (let r = 0; r < 8; r++) rec[16 + r] = ((M.HEAPU8[kbd + 4 + r * 2] | (M.HEAPU8[kbd + 5 + r * 2] << 8)) << 16) >> 16;
+  }
   const origSimulate = gm.simulateInput.bind(gm);
   gm.simulateInput = (player, index, value) => {
     if (index >= KEYS || player < 0 || player > 3) return;   // hotkeys (states, fast forward, rewind) would desync
+    if (kbd && index >= 16) return;      // the axis words carry the keyboard
     localBy[player][index] = value;
     if (solo) return;                    // solo: each pad stays its own player
     let v = 0;
@@ -440,7 +507,10 @@ export function syncSession(o) {
     peer.ctl.binaryType = "arraybuffer";
     peer.inp.onmessage = onIn;
     peer.ctl.onmessage = (e) => onCtl(peer, e.data);
-    peer.ctl.onopen = () => { if (!isHost) { sendCart(); sendCtl({ t: "ready", slot: mySlot }); } };
+    peer.ctl.onopen = () => { if (!isHost && !peer.readySent) { peer.readySent = true; sendCart(); sendCtl({ t: "ready", slot: mySlot }); } };
+    // (a guest wires up once both channels are there: the control one may have opened already,
+    // its open event gone by; the desktop app's WebRTC opens them in another order)
+    if (peer.ctl.readyState === "open") peer.ctl.onopen();
   }
 
   // link cable: the host starts both machines, so it needs this player's save
@@ -451,7 +521,13 @@ export function syncSession(o) {
     for (let i = 0; i < (c.sram?.length || 0); i += CHUNK) sendCtl(c.sram.slice(i, i + CHUNK).buffer);
   }
 
+  const sigLog = { in: 0, hellos: 0, err: "" };   // (shown by debug(): a session that never connects)
   async function handleSignal(from, data) {
+    sigLog.in++;
+    if (data?.hello) sigLog.hellos++;
+    try { await answerSignal(from, data); } catch (e) { sigLog.err = String(e?.message || e).slice(0, 120); console.warn("signal", e); }
+  }
+  async function answerSignal(from, data) {
     if (isHost) {
       const peer = peers.get(from);
       if (data.hello) {
@@ -463,9 +539,9 @@ export function syncSession(o) {
       } else if (data.sid && peer?.sid !== data.sid) {
         return;
       } else if (data.answer) {
-        try { await peer?.pc.setRemoteDescription(data.answer); } catch {}
+        try { await peer?.pc.setRemoteDescription(data.answer); await remoteSet(peer?.pc); } catch {}
       } else if (data.candidate) {
-        try { await peer?.pc.addIceCandidate(data.candidate); } catch {}
+        await addIce(peer?.pc, data.candidate);
       } else if (data.bye) drop(from, true);
     } else {
       if (from !== hostId) return;
@@ -484,14 +560,16 @@ export function syncSession(o) {
           if (pc.connectionState === "failed") { knock(); }
         };
         await pc.setRemoteDescription(data.offer);
+        await remoteSet(pc);
         await pc.setLocalDescription(await pc.createAnswer());
         sig.signal(hostId, { answer: pc.localDescription, sid: data.sid });
         stopKnock();
       } else if (data.sid && data.sid !== peers.get(hostId)?.sid) {
         return;
       } else if (data.candidate) {
-        try { await peers.get(hostId)?.pc.addIceCandidate(data.candidate); } catch {}
+        await addIce(peers.get(hostId)?.pc, data.candidate);
       } else if (data.bye) {
+        stopKnock();
         o.onStatus?.({ phase: "host-left" });
       }
     }
@@ -580,6 +658,10 @@ export function syncSession(o) {
       case "resync":                                  // a guest lost track: send them the reference again
         if (running && peer.ready) sendState("resync", peer);
         break;
+      case "repaired":                                // a guest loaded the state a drift had us send
+        if (peer.repairFrame === m.frame) peer.repairing = 0;
+        if (peer.hashes) for (const f of [...peer.hashes.keys()]) if (f < m.frame) peer.hashes.delete(f);
+        break;
       case "loaded":
         peer.loaded = true;
         if (!running && [...peers.values()].every((p) => !p.ready || p.loaded)) go();
@@ -599,7 +681,13 @@ export function syncSession(o) {
       // guest side
       case "state":
         incoming = { ...m, parts: [], got: 0 };
-        if (!m.size) applyState();
+        if (m.blob) {                  // (a lockstep state, put on the server by the host: see shipState)
+          const mine = incoming;
+          fetch(`/api/lobbies/${encodeURIComponent(lobbyId)}/state/${m.blob}`, { credentials: "same-origin" })
+            .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+            .then((b) => { if (incoming !== mine) return; mine.parts.push(new Uint8Array(b)); mine.got = b.byteLength; applyState(); })
+            .catch((e) => { console.warn("[sync] state download failed", e); if (incoming === mine) { incoming = null; requestResync("state download"); } });
+        } else if (!m.size) applyState();
         break;
       case "go":
         startClock(m.frame);
@@ -649,6 +737,16 @@ export function syncSession(o) {
     }
     // the state from just before frame F, confirmed for everyone
     let F, bytes;
+    if (M.rcadeNative) {
+      // the desktop app's engine: its states and save RAM come back asynchronously
+      F = kind === "start" ? 0 : Math.min(M._rcade_frame(), Math.min(...slots.map(known)) + 1);
+      Promise.all([kind === "start" ? M.rcadeSaveNow() : M.rcadeSnapshot(F), M.rcadeSram()]).then(([st, sram]) => {
+        if (!st) { setTimeout(() => sendState(kind, only), 100); return; }
+        shipState(kind, only, F, st, sram);
+      });
+      if (kind === "start") phase = "syncing";
+      return;
+    }
     if (kind === "start") {
       F = 0;
       const n = M._rcade_serialize_size(), ptr = M._malloc(n);
@@ -665,18 +763,42 @@ export function syncSession(o) {
       if (!ptr) { setTimeout(() => sendState(kind, only), 100); return; }
       bytes = M.HEAPU8.slice(ptr, ptr + M._rcade_serialize_size());
     }
+    const sramSize = M._rcade_memory_size?.(0) || 0;
+    const sp = sramSize ? M._rcade_memory_ptr(0) : 0;
+    shipState(kind, only, F, bytes, sramSize ? M.HEAPU8.subarray(sp, sp + sramSize) : null);
+  }
+
+  function shipState(kind, only, F, bytes, sram) {
     // The host's save RAM rides along: some cores keep it out of their states
     // (PlayStation memory cards), and a guest booted with its own saves.
     const stateSize = bytes.length;
-    const sramSize = M._rcade_memory_size?.(0) || 0;
-    if (sramSize) {
-      const sp = M._rcade_memory_ptr(0), both = new Uint8Array(stateSize + sramSize);
-      both.set(bytes); both.set(M.HEAPU8.subarray(sp, sp + sramSize), stateSize);
+    if (sram?.length) {
+      const both = new Uint8Array(stateSize + sram.length);
+      both.set(bytes); both.set(sram, stateSize);
       bytes = both;
     }
     const targets = only ? [only] : [...peers.values()].filter((p) => p.ready);
     for (const p of targets) p.loaded = false;
+    if (kind === "resync") for (const p of targets) { p.repairing = performance.now(); p.repairFrame = F; }
     const send = (data, z) => {
+      // lockstep states (PS2 50 MB, Wii 176 MB) go through the server: the app's WebRTC moved one
+      // at ~1.5 MB/s (a 35 s freeze for a PS2 resync, 2026-12-23); the players fetch it by its key
+      if (lockstep && lobbyId && data.length > 1 << 20) {
+        const key = Math.random().toString(36).slice(2, 12);
+        fetch(`/api/lobbies/${encodeURIComponent(lobbyId)}/state/${key}`, { method: "PUT", body: data, credentials: "same-origin" })
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            for (const p of targets) {
+              sendCtl({ t: "state", kind, frame: F, size: data.length, z, stateSize, slots, delay: DELAY, options: o.getOptions?.() || {}, fps, blob: key }, p);
+              for (const s of slots) resendInputs(s, F, p);
+            }
+          })
+          .catch((e) => { console.warn("[sync] state upload failed, sending it directly", e); sendDirect(data, z); });
+        return;
+      }
+      sendDirect(data, z);
+    };
+    const sendDirect = (data, z) => {
       for (const p of targets) {
         sendCtl({ t: "state", kind, frame: F, size: data.length, z, stateSize, slots, delay: DELAY, options: o.getOptions?.() || {}, fps }, p);
         for (let i = 0; i < data.length; i += CHUNK) sendCtl(data.slice(i, i + CHUNK).buffer, p);
@@ -689,7 +811,7 @@ export function syncSession(o) {
     if (bytes.length >= ZIP_MIN && typeof CompressionStream === "function")
       squeeze(bytes, "CompressionStream").then((d) => send(d, 1), () => send(bytes, 0));
     else send(bytes, 0);
-    if (kind === "start") phase = "syncing";
+    if (kind === "start" && !M.rcadeNative) phase = "syncing";
     stats.resyncs += kind === "resync" ? 1 : 0;
   }
 
@@ -711,21 +833,30 @@ export function syncSession(o) {
     // the host's save RAM first (see sendState), then its state
     const stateSize = m.stateSize ?? m.size;
     const sram = bytes.subarray(stateSize);
-    if (sram.length && (M._rcade_memory_size?.(0) || 0) === sram.length) M.HEAPU8.set(sram, M._rcade_memory_ptr(0));
-    const ptr = M._malloc(stateSize);
-    M.HEAPU8.set(bytes.subarray(0, stateSize), ptr);
-    const ok = M._rcade_unserialize(ptr, stateSize);
-    M._free(ptr);
+    let ok = true;
+    if (M.rcadeNative) {
+      // the app's engine: queued in order with what follows (the frame count, the grants)
+      M.rcadeLoad(bytes.subarray(0, stateSize), sram).then((done) => { if (!done) console.warn("[sync] state did not load"); });
+    } else {
+      if (sram.length && (M._rcade_memory_size?.(0) || 0) === sram.length) M.HEAPU8.set(sram, M._rcade_memory_ptr(0));
+      const ptr = M._malloc(stateSize);
+      M.HEAPU8.set(bytes.subarray(0, stateSize), ptr);
+      ok = M._rcade_unserialize(ptr, stateSize);
+      M._free(ptr);
+    }
     M._rcade_set_frame(m.frame);
     if (m.kind === "start" || !running) {
-      L = m.frame; lastLocal = L + DELAY - 1;
+      L = m.frame; lastLocal = L + DELAY - 1; replay = null;
       sendCtl({ t: "loaded" });
     } else {
       // repair: re-run from the host's frame up to where we are
-      for (let f = m.frame; f < L; f++) writeInputs(f);
-      M._rcade_grant_frames(L - m.frame);
+      // (lockstep: the host's state can be from a frame or two past ours, as it runs a frame
+      // once our input for it is in; we carry on from there)
+      if (m.frame > L) { L = m.frame; lastLocal = Math.max(lastLocal, L + DELAY - 1); }
+      replay = m.frame < L ? { from: m.frame, to: L } : null;   // (tick, 1b)
       stats.resyncs++;
       hashes.clear();
+      sendCtl({ t: "repaired", frame: m.frame });
     }
     if (!ok) console.warn("[sync] state did not load");
   }
@@ -752,6 +883,10 @@ export function syncSession(o) {
       const theirs = p.hashes?.get(f);
       if (theirs === undefined) continue;
       p.hashes.delete(f);
+      // (a repair on its way: the guest's fingerprints from before it loads still differ.
+      // A lockstep state, 50-176 MB through the server, takes seconds: sending another each
+      // second replaced the one the guest was fetching, and none loaded, PS2 2026-12-23)
+      if (p.repairing && (f < p.repairFrame || performance.now() - p.repairing < 20000)) continue;
       if (theirs !== mine && !window.__rcadeSyncNoRepair) {
         console.warn(`[sync] P${p.slot + 1} drifted at frame ${f}, resending state`);
         sendState("resync", p);
@@ -772,6 +907,16 @@ export function syncSession(o) {
   function sendSpecState(peer, current = false) {
     if (!running || (rollbackTo !== null && !current)) { setTimeout(() => peers.has(peer.uid) && sendSpecState(peer, current), 150); return; }
     let F, bytes;
+    if (M.rcadeNative) {
+      if (lockstep) current = true;   // (no snapshots to send from: the state as it is now)
+      F = current ? M._rcade_frame() : Math.min(M._rcade_frame() - 1, Math.min(...slots.map(known)) + 1);
+      if (!current && F <= 0) { setTimeout(() => peers.has(peer.uid) && sendSpecState(peer), 150); return; }
+      (current ? M.rcadeSaveNow() : M.rcadeSnapshot(F)).then((st) => {
+        if (!st) { setTimeout(() => peers.has(peer.uid) && sendSpecState(peer, current), 150); return; }
+        shipSpecState(peer, F, st);
+      });
+      return;
+    }
     if (current) {                     // solo, right after a load/reset: the state as it is now
       F = M._rcade_frame();
       const n = M._rcade_serialize_size(), ptr = M._malloc(n);
@@ -788,6 +933,10 @@ export function syncSession(o) {
       if (!ptr) { setTimeout(() => peers.has(peer.uid) && sendSpecState(peer), 150); return; }
       bytes = M.HEAPU8.slice(ptr, ptr + M._rcade_serialize_size());
     }
+    shipSpecState(peer, F, bytes);
+  }
+
+  function shipSpecState(peer, F, bytes) {
     sendCtl({ t: "state", kind: "watch", frame: F, size: bytes.length, options: o.getOptions?.() || {}, fps }, peer);
     for (let i = 0; i < bytes.length; i += CHUNK) sendCtl(bytes.slice(i, i + CHUNK).buffer, peer);
     peer.specNext = F;
@@ -829,7 +978,10 @@ export function syncSession(o) {
   // ...after one frame: some cores (N64) start their emulation on the first
   // frame and can't save or load before it. The frame count is reset when the
   // game starts, so this frame doesn't count.
-  M._rcade_grant_frames(1);
+  // (lockstep: 60, as PCSX2 loads a state exactly only once it has run a few frames of its own
+  // boot; with fewer it drifts from the host from the first second, engine/step.rs)
+  M._rcade_grant_frames(lockstep ? 60 : 1);
+  if (lockstep) M.rcadeLockstep?.(true);
   track(mySlot);
   for (const s of slots) track(s);
   if (!isHost) knock();
@@ -876,18 +1028,21 @@ export function syncSession(o) {
       for (const p of peers.values()) try { p.pc.close(); } catch {}
       peers.clear();
       gm.simulateInput = origSimulate;
+      if (kbdNative) M.rcadeMemSet(KBD, 0, new Uint8Array(4));   // the keyboard goes straight to the computer again
+      else if (kbd) M.HEAP32[kbd >> 2] = 0;
       try { M._rcade_step_mode(0); } catch {}
       audioCushion(M, false);
       if (isHost && !solo) sig.send("end");
       if (!o.sig) setTimeout(() => sig.close(), 300);
     },
     state: () => {                    // testing aid: hashes of RAM and of the full state right now
+      if (M.rcadeNative) return null;
       const h = (p, n) => { let x = 2166136261; for (let i = 0; i < n; i++) x = Math.imul(x ^ M.HEAPU8[p + i], 16777619); return x >>> 0; };
       const n = M._rcade_serialize_size(), p = M._malloc(n); M._rcade_serialize(p, n);
       const bytes = M.HEAPU8.slice(p, p + n); const full = h(p, n); M._free(p);
       return { frame: M._rcade_frame(), ram: h(M._rcade_memory_ptr(2), M._rcade_memory_size(2)), full, bytes: Array.from(bytes) };
     },
-    debug: () => ({ local: Array.from(local).join(""), L, ran: M._rcade_frame(), hashes: [...hashes.entries()].slice(-4), stats: { ...stats }, known: Object.fromEntries(slots.map((s) => [s, known(s)])), phase, peers: [...peers.values()].map((p) => ({ slot: p.slot, spectator: !!p.spectator, specNext: p.specNext, inpBuffered: p.inp?.bufferedAmount, ctlBuffered: p.ctl?.bufferedAmount, pc: p.pc.connectionState, inp: p.inp?.readyState, ctl: p.ctl?.readyState })) }),
+    debug: () => ({ sig: { ...sigLog, ws: sig.state?.() }, local: Array.from(local).join(""), L, ran: M._rcade_frame(), hashes: [...hashes.entries()].slice(-4), stats: { ...stats }, known: Object.fromEntries(slots.map((s) => [s, known(s)])), phase, peers: [...peers.values()].map((p) => ({ slot: p.slot, spectator: !!p.spectator, specNext: p.specNext, inpBuffered: p.inp?.bufferedAmount, ctlBuffered: p.ctl?.bufferedAmount, pc: p.pc.connectionState, inp: p.inp?.readyState, ctl: p.ctl?.readyState })) }),
   };
   window.__rcadeSync = api;
   return api;

@@ -6,6 +6,7 @@
 // The spectator only ever plays confirmed frames, so there is nothing to
 // predict or roll back: it runs a few frames behind the players.
 
+import { addIce, remoteSet } from "./iceQueue.js";
 import { signaling } from "./netplay.js";
 
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
@@ -89,10 +90,15 @@ export function watchSession(o) {
   // ---- state from the player
   function applyState(m, bytes) {
     o.setOptions?.(m.options || {});
-    const ptr = M._malloc(bytes.length);
-    M.HEAPU8.set(bytes, ptr);
-    M._rcade_unserialize(ptr, bytes.length);
-    M._free(ptr);
+    if (M.rcadeNative) {
+      // the desktop app's engine: queued in order with the frame count and the grants that follow
+      M.rcadeLoad(bytes, null).then((ok) => { if (!ok) console.warn("[watch] state did not load"); });
+    } else {
+      const ptr = M._malloc(bytes.length);
+      M.HEAPU8.set(bytes, ptr);
+      M._rcade_unserialize(ptr, bytes.length);
+      M._free(ptr);
+    }
     M._rcade_set_frame(m.frame);
     L = m.frame;
     for (const k of [...frames.keys()]) if (k < L) frames.delete(k);
@@ -150,13 +156,14 @@ export function watchSession(o) {
         }
       };
       await pc.setRemoteDescription(data.offer);
+      await remoteSet(pc);
       await pc.setLocalDescription(await pc.createAnswer());
       sig.signal(sourceId, { answer: pc.localDescription, sid });
       stopKnock();
     } else if (data.sid && data.sid !== sid) {
       return;
     } else if (data.candidate) {
-      try { await pc?.addIceCandidate(data.candidate); } catch {}
+      await addIce(pc, data.candidate);
     } else if (data.bye) {
       ended = true;
       setPhase("ended");

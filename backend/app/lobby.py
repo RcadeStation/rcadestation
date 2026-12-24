@@ -27,15 +27,55 @@ import zlib
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 
-from . import auth, db, saves
-from .cores import LINK_NAMES, link_family, link_system, rollback_game
-from .systems import BY_ID
+from . import adhoc, auth, db, netpacket, saves
+from .cores import LINK_NAMES, NATIVE_SYNC_TODO, app_lockstep_game, link_family, link_system, lockstep_game, lockstep_system, rollback_game, state_portable, stream_system, sync_game
+from .systems import BY_ID, base_id
+
+# LAN Play: systems whose games link wirelessly, each player on their own console. The app runs
+# every player's own copy and carries the console's network traffic through the server (PSP:
+# ad hoc, adhoc.py). Others (Xbox system link, PS2, Dreamcast...) join as they're built.
+LAN_SYSTEMS = {"psp", "nds", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"}   # (xbox: System Link, alpha.16+; gc, ps2: network adapters, alpha.18+; ps3, wiiu: online through RPCN/Pretendo, switch: Eden rooms (edenroom.py), alpha.19+)
 
 log = logging.getLogger("rcade.lobby")
+STATUSES = ("away", "dnd", "invisible")      # a player's own status (null: online)
 router = APIRouter()
 
 GRACE = 15          # seconds a player may be disconnected (page reload) before leaving
 MAX_CHAT = 150
+
+
+def device_of(ua: str) -> tuple[str, str]:
+    """(os, browser) from a User-Agent: what the player list shows beside a name."""
+    u = ua.lower()
+    if "android" in u:
+        os_ = "android"
+    elif "iphone" in u or "ipad" in u or "ipod" in u:
+        os_ = "ios"
+    elif "cros" in u:
+        os_ = "chromeos"
+    elif "windows" in u or "xbox" in u:
+        os_ = "windows"
+    elif "macintosh" in u or "mac os" in u:
+        os_ = "mac"   # (an iPad asking for the desktop site says Macintosh too)
+    elif "linux" in u or "x11" in u:
+        os_ = "linux"
+    else:
+        os_ = ""
+    if "firefox" in u or "fxios" in u:
+        br = "Firefox"
+    elif "edg/" in u or "edga/" in u or "edgios" in u:
+        br = "Edge"
+    elif "opr/" in u or "opera" in u:
+        br = "Opera"
+    elif "samsungbrowser" in u:
+        br = "Samsung Internet"
+    elif "chrome" in u or "crios" in u or "chromium" in u:
+        br = "Chrome"
+    elif "safari" in u or "applewebkit" in u:
+        br = "Safari"
+    else:
+        br = ""
+    return os_, br
 
 
 class Conn:
@@ -45,6 +85,10 @@ class Conn:
         self.kind = "ui"         # "ui" (site) or "play" (player iframe)
         self.tab = ""            # browser tab id: one account can be open in several tabs/devices
         self.lobby: str | None = None   # lobby a play connection is attached to
+        self.app = False         # the RcadeStation desktop app (its own engine: cores.STATE_PORTABLE)
+        self.lockstep = False    # ... one whose engine plays lockstep games (cores.LOCKSTEP; 0.2.0-alpha.12+)
+        self.lan: list = []      # ... the LAN Play systems its engine links (psp: alpha.13+, nds: alpha.14+)
+        self.os, self.browser = device_of(ws.headers.get("user-agent", ""))   # shown by the name in the player list
 
     async def send(self, msg: dict):
         try:
@@ -81,25 +125,83 @@ class Hub:
 
     # ---------------------------------------------------------------- presence
     def presence(self) -> list[dict]:
-        """Every registered account, who's online, and what they're doing."""
+        """Every registered account, who's online, and what they're doing. A player who chose to be
+        invisible looks offline to everyone (see for_viewer for their own row); away and do not
+        disturb show as such."""
         online = {c.user["id"] for c in self.conns}
         out = []
-        for u in db.q("SELECT id, username, avatar, last_seen, is_admin, COALESCE(rank, '') rank FROM users ORDER BY username COLLATE NOCASE"):
+        for u in db.q("SELECT id, username, avatar, last_seen, is_admin, COALESCE(rank, '') rank, status FROM users ORDER BY username COLLATE NOCASE"):
             uid = u["id"]
+            st = u["status"] if u["status"] in STATUSES else None
+            if st == "invisible" and uid in online:
+                out.append({"id": uid, "name": u["username"], "avatar": u["avatar"], "online": False,
+                            "role": "admin" if u["is_admin"] else u["rank"], "last_seen": u["last_seen"],
+                            "playing": None, "lobby": None, "hidden": True})
+                continue
             lb = self.user_lobby(uid)
             act = self.activity.get(uid) if uid in online else None
+            # the devices they're on: the RcadeStation app, or a browser on Windows, Android, ...
+            devs = []
+            for c in self.conns:
+                if c.user["id"] == uid and c.kind == "ui" and c.os:
+                    d = {"os": c.os, "via": "app" if c.app else c.browser}
+                    if d not in devs:
+                        devs.append(d)
             if act and act.get("game_id"):
                 act = act | {"watchable": watch_source(uid) is not None}
             out.append({
                 "id": uid, "name": u["username"], "avatar": u["avatar"], "online": uid in online,
                 "role": "admin" if u["is_admin"] else u["rank"],   # highest rank: admin, curator, contributor or ''
 
-                "last_seen": u["last_seen"], "playing": act,
+                "last_seen": u["last_seen"], "playing": act, "status": st if uid in online else None,
+                "devices": devs[:3],
                 "lobby": ({"id": lb["id"], "name": lb["name"], "status": lb["status"],
                            "game": (lb["players"].get(u["id"], {}).get("game") or lb["game"])["title"],
                            "open": lb["max"] - len(lb["players"])} if lb else None),
             })
         return out
+
+    def for_viewer(self, users: list[dict], uid: int) -> list[dict]:
+        """The list as one player sees it: their own row as they are, even when invisible to others."""
+        mine = next((u for u in users if u["id"] == uid and u.get("hidden")), None)
+        if not mine:
+            return users
+        lb = self.user_lobby(uid)
+        me = {**{k: v for k, v in mine.items() if k != "hidden"}, "online": True, "status": "invisible",
+              "playing": self.activity.get(uid),
+              "lobby": ({"id": lb["id"], "name": lb["name"], "status": lb["status"], "game": lb["game"]["title"],
+                         "open": lb["max"] - len(lb["players"])} if lb else None)}
+        return [me if u is mine else u for u in users]
+
+    def app_playing(self, uid: int, gid: int, playing: bool):
+        """What the desktop app says a player is playing in an emulator of its own (PS3, PS2, Wii U...:
+        no player page to say so). Kept by the app's heartbeats; it lapses when they stop."""
+        cur = self.activity.get(uid)
+        if not playing:
+            if cur and cur.get("app") and cur.get("game_id") == gid:
+                self.activity.pop(uid, None)
+                self.presence_changed()
+            return
+        if cur and not cur.get("app") and cur.get("game_id") != gid:
+            return   # (a game in this player's browser right now: that one is what they play)
+        g = _game_summary(gid)
+        if not g:
+            return
+        now = int(time.time())
+        same = bool(cur and cur.get("game_id") == gid)
+        self.activity[uid] = {"game_id": g["id"], "title": g["title"], "system": g["system_short"], "system_id": g["system_id"],
+                              "cover": g["cover"], "since": cur["since"] if same else now, "mode": "solo",
+                              "native": True, "app": True, "until": now + 150}
+        if not same:
+            self.presence_changed()
+
+        async def lapse():
+            await asyncio.sleep(155)
+            a = self.activity.get(uid)
+            if a and a.get("app") and a.get("until", 0) <= time.time():
+                self.activity.pop(uid, None)
+                self.presence_changed()
+        asyncio.create_task(lapse())
 
     def presence_changed(self):
         """Coalesce bursts of changes into one broadcast."""
@@ -108,8 +210,9 @@ class Hub:
 
         async def later():
             await asyncio.sleep(0.3)
-            msg = {"t": "presence", "users": self.presence()}
-            await asyncio.gather(*(c.send(msg) for c in list(self.conns) if c.kind == "ui"))
+            users = self.presence()
+            await asyncio.gather(*(c.send({"t": "presence", "users": self.for_viewer(users, c.user["id"])})
+                                   for c in list(self.conns) if c.kind == "ui"))
 
         self._presence_task = asyncio.create_task(later())
 
@@ -132,6 +235,7 @@ class Hub:
         if tab and any(c.tab == tab for c in conns):
             conns = [c for c in conns if c.tab == tab]
         await asyncio.gather(*(c.send(msg) for c in conns))
+        return len(conns)
 
     async def system_chat(self, lb: dict, text: str):
         await self.add_chat(lb, None, text)
@@ -145,15 +249,19 @@ class Hub:
         await asyncio.gather(*(self.to_user(uid, out, kind="ui", lb=lb) for uid in list(lb["players"])))
 
     # ---------------------------------------------------------------- membership
-    def player_entry(self, user: dict, slot: int, tab: str) -> dict:
+    def player_entry(self, user: dict, slot: int, tab: str, app: bool = False, lockstep: bool = False) -> dict:
         return {"id": user["id"], "name": user["username"], "avatar": user.get("avatar"),
-                "slot": slot, "ready": False, "online": True, "tab": tab}
+                "slot": slot, "ready": False, "online": True, "tab": tab, "app": app,
+                "lockstep": lockstep}
 
     async def join(self, conn: Conn, lb: dict):
         uid = conn.user["id"]
         if uid in lb["players"]:
             lb["players"][uid]["online"] = True
             lb["players"][uid]["tab"] = conn.tab   # this tab takes over the seat
+            lb["players"][uid]["app"] = conn.app
+            lb["players"][uid]["lockstep"] = conn.lockstep
+            lb["players"][uid]["lan"] = conn.lan
             self.cancel_leave(lb["id"], uid)
         else:
             cur = self.user_lobby(uid)
@@ -163,7 +271,8 @@ class Hub:
             free = [s for s in range(lb["max"]) if s not in used]
             if not free:
                 return await conn.send({"t": "error", "msg": "That lobby is full."})
-            lb["players"][uid] = self.player_entry(conn.user, free[0], conn.tab)
+            lb["players"][uid] = self.player_entry(conn.user, free[0], conn.tab, conn.app, conn.lockstep)
+            lb["players"][uid]["lan"] = conn.lan
             if lb["mode"] == "link":      # starts with the host's game; they can pick their own
                 lb["players"][uid]["game"] = lb["game"]
             await self.system_chat(lb, f"{conn.user['username']} joined as Player {free[0] + 1}")
@@ -181,6 +290,8 @@ class Hub:
         if not p:
             return
         self.cancel_leave(lb["id"], uid)
+        adhoc.drop_player(lb["id"], uid)      # (their PSP leaves the lobby's ad hoc network too)
+        netpacket.drop_player(lb["id"], uid)
         await self.to_user(uid, {"t": "left", "lobby": lb["id"], "reason": reason})
         if uid == lb["host_id"]:
             await self.close(lb, f"{p['name']} (the host) left, so the lobby was closed.")
@@ -191,6 +302,9 @@ class Hub:
 
     async def close(self, lb: dict, why: str):
         self.lobbies.pop(lb["id"], None)
+        state_blobs.pop(lb["id"], None)     # (a lockstep game's last state)
+        adhoc.end_lobby(lb["id"])
+        netpacket.end_lobby(lb["id"])
         _session_end(lb)
         for uid in list(lb["players"]):
             self.cancel_leave(lb["id"], uid)
@@ -225,8 +339,13 @@ class Hub:
         return {"t": "start", "lobby": lb["id"], "game_id": (p["game"] if link else lb["game"])["id"], "slot": p["slot"],
                 "link": link, "run": lb.get("link_run"),
                 "role": "host" if uid == lb["host_id"] else "guest", "host_id": lb["host_id"],
-                # everyone runs the game and only inputs travel (rollback netplay)
-                "sync": rollback_game(lb["game"]["id"]),
+                # everyone runs the game and only inputs travel (rollback netplay, or lockstep
+                # for the app's big 3D systems: cores.LOCKSTEP; decided at the start: lobby_sync)
+                "sync": lb.get("sync", sync_game(lb["game"]["id"])),
+                "lockstep": lb.get("lockstep", lockstep_game(lb["game"]["id"])),
+                "lan": lb["mode"] == "lan", "name": p["name"],
+                # the host's app streams its emulator program's window (no sync, no engine)
+                "stream": bool(lb.get("stream")),
                 "slots": sorted(q["slot"] for q in lb["players"].values())}
 
 
@@ -238,7 +357,7 @@ def _session_start(lb: dict) -> None:
     try:
         cur = db.run("INSERT INTO mp_sessions(game_id, host_id, players, started_at, sync) VALUES(?,?,?,?,?)",
                      (lb["game"]["id"], lb["host_id"], json.dumps(list(lb["players"])), int(time.time()),
-                      int(rollback_game(lb["game"]["id"]))))
+                      int(lb.get("sync", sync_game(lb["game"]["id"])))))
         lb["session"] = cur.lastrowid
     except Exception:
         log.exception("recording a multiplayer session")
@@ -295,7 +414,7 @@ def watch_source(target: int) -> dict | None:
         if not lb or lb["status"] != "playing" or lb["mode"] == "link":   # (a link game takes both games and saves)
             return None
         return {"game_id": act["game_id"], "source": lb["host_id"], "lobby": lb["id"]}
-    return {"game_id": act["game_id"], "source": target, "lobby": None}
+    return {"game_id": act["game_id"], "source": target, "lobby": None, "native": bool(act.get("native"))}
 
 
 def _game_summary(game_id: int) -> dict | None:
@@ -347,6 +466,56 @@ def _save_key(data: bytes, rtc: int | None) -> str:
     return f"{zlib.crc32(data)}:{len(data)}:{rtc or 0}" if data else "-"
 
 
+# Lockstep states on their way from the host to the other players (sync.js shipState): the
+# app's WebRTC moved a 50 MB PS2 state at ~1.5 MB/s. The latest per lobby, for 10 minutes.
+STATE_MAX = 320 << 20
+state_blobs: dict[str, tuple[str, bytes, float]] = {}
+
+
+@router.put("/api/lobbies/{lid}/state/{key}")
+async def lobby_state_put(lid: str, key: str, request: Request, user=Depends(auth.require_user)):
+    lb = hub.lobbies.get(lid)
+    if not lb or user["id"] != lb["host_id"]:
+        raise HTTPException(404, "No such game")
+    if int(request.headers.get("content-length") or 0) > STATE_MAX:
+        raise HTTPException(413, "Too big")
+    data = await request.body()
+    if len(data) > STATE_MAX:
+        raise HTTPException(413, "Too big")
+    now = time.time()
+    for k in [k for k, v in state_blobs.items() if v[2] < now - 600]:
+        state_blobs.pop(k, None)
+    state_blobs[lid] = (key[:32], data, now)
+    return {"ok": True}
+
+
+@router.get("/api/lobbies/{lid}/state/{key}")
+def lobby_state_get(lid: str, key: str, user=Depends(auth.require_user)):
+    from fastapi.responses import Response
+    lb = hub.lobbies.get(lid)
+    b = state_blobs.get(lid)
+    if not lb or user["id"] not in lb["players"] or not b or b[0] != key[:32]:
+        raise HTTPException(404, "No such state")
+    return Response(b[1], media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/lobbies/{lid}/host-save")
+def lobby_host_save(lid: str, user=Depends(auth.require_user)):
+    """The lobby host's save of the lobby's game, for the players of a lockstep game
+    (cores.LOCKSTEP): everyone plays from the same memory card, in a folder of its own
+    in the app (engine "online save"), so a guest's own saves are never touched."""
+    from fastapi.responses import FileResponse
+    lb = hub.lobbies.get(lid)
+    if not lb or user["id"] not in lb["players"]:
+        raise HTTPException(404, "No such game")
+    gid = lb["game"]["id"]
+    row, p = saves.current(lb["host_id"], gid), saves.current_file(lb["host_id"], gid)
+    if not row or not p:
+        raise HTTPException(404, "No save")
+    return FileResponse(p, media_type="application/octet-stream",
+                        headers={"X-Save-Name": urllib.parse.quote(row["file_name"]), "Cache-Control": "no-store"})
+
+
 @router.put("/api/link/{run}/save")
 async def link_save(run: str, request: Request, user=Depends(auth.require_user)):
     r = link_runs.get(run)
@@ -382,17 +551,25 @@ async def link_save(run: str, request: Request, user=Depends(auth.require_user))
     return {"stored": True, **r["results"][slot]} if r["done"] == pair else {"stored": False}
 
 
+_signal_drop_logged: dict[tuple[int, int], float] = {}
+
+
 @router.websocket("/api/ws")
 async def ws_endpoint(ws: WebSocket):
     user = _user_from_ws(ws)
+    if not user and auth.bearer(ws):
+        # the desktop app hosting a stream signals from outside its page (hoststream.rs)
+        user = auth.user_for_token(auth.bearer(ws))
     if not user:
         await ws.close(code=4401)
         return
     await ws.accept()
     conn = Conn(ws, user)
+    if not _user_from_ws(ws):
+        conn.os = ""   # (the app's stream host, not a page: no device of its own)
     hub.conns.add(conn)
     db.run("UPDATE users SET last_seen=? WHERE id=?", (int(time.time()), user["id"]))
-    await conn.send({"t": "presence", "users": hub.presence()})
+    await conn.send({"t": "presence", "users": hub.for_viewer(hub.presence(), user["id"])})
     hub.presence_changed()
     lb = hub.user_lobby(user["id"])
     if lb:
@@ -432,6 +609,13 @@ async def handle(conn: Conn, msg: dict):
 
     if t == "hello":  # tab id, sent first by every page
         conn.tab = str(msg.get("tab") or "")[:40]
+        if conn.app != bool(msg.get("app")):
+            conn.app = bool(msg.get("app"))
+            hub.presence_changed()   # (the list shows the app's icon)
+        conn.lockstep = bool(msg.get("lockstep"))
+        # (alpha.13 says true: PSP only; later apps name the systems their engine links)
+        lan = msg.get("lan")
+        conn.lan = sorted({str(x) for x in lan} & LAN_SYSTEMS) if isinstance(lan, list) else (["psp"] if lan else [])
         cur = hub.user_lobby(uid)
         mine = cur and cur["players"][uid].get("tab") in ("", conn.tab)
         if cur and not any(c.tab == cur["players"][uid].get("tab") and c is not conn and c.kind == "ui"
@@ -446,6 +630,8 @@ async def handle(conn: Conn, msg: dict):
     if t == "watch":  # spectator: "show me what this user is playing"
         target = int(msg.get("user_id") or 0)
         src = watch_source(target)
+        if (db.q1("SELECT status FROM users WHERE id=?", (target,)) or {}).get("status") == "invisible":
+            src = None                          # (looks offline: nothing to watch)
         if not src or target == uid:
             return await conn.send({"t": "error", "msg": "That game can't be watched right now."})
         hub.watching[uid] = src["source"]
@@ -470,6 +656,13 @@ async def handle(conn: Conn, msg: dict):
         hub.watching.pop(uid, None)
         return
 
+    if t == "status":  # the player's own: online (null), away, dnd (no invites), invisible (looks offline)
+        st = msg.get("status")
+        st = st if st in STATUSES else None
+        db.run("UPDATE users SET status=? WHERE id=?", (st, uid))
+        hub.presence_changed()
+        return
+
     if t == "presence":  # what this user is playing right now (or null)
         if msg.get("watching"):
             tgt = int(msg["watching"])
@@ -484,7 +677,10 @@ async def handle(conn: Conn, msg: dict):
         if g:
             hub.activity[uid] = {"game_id": g["id"], "title": g["title"], "system": g["system_short"], "system_id": g["system_id"],
                                  "cover": g["cover"], "since": int(time.time()),
-                                 "mode": "multiplayer" if msg.get("lobby") else "relay" if msg.get("relay") else "solo"}
+                                 "mode": "multiplayer" if msg.get("lobby") else "relay" if msg.get("relay") else "solo",
+                                 # the desktop app's own engine: spectators of a core whose states differ
+                                 # between it and the browser need the app too (cores.STATE_PORTABLE)
+                                 "native": bool(msg.get("native"))}
             if msg.get("relay") and not msg.get("lobby"):
                 hub.activity[uid]["relay"] = int(msg["relay"])
         else:
@@ -499,7 +695,16 @@ async def handle(conn: Conn, msg: dict):
         game = _game_summary(int(msg.get("game_id") or 0))
         if not game:
             return await conn.send({"t": "error", "msg": "Pick a game for the lobby."})
-        mode = "link" if msg.get("mode") == "link" else "multiplayer"
+        # native emulators don't do our netplay (yet); the app's engine plays some in lockstep
+        stream = stream_system(game["system_id"])
+        lan_ok = msg.get("mode") == "lan" and base_id(game["system_id"]) in LAN_SYSTEMS
+        if BY_ID[game["system_id"]].desktop and not lockstep_system(game["system_id"]) and not stream and not lan_ok:
+            return await conn.send({"t": "error", "msg": f"{game['system']} games play in the desktop app, without online lobbies for now."})
+        mode = msg.get("mode") if msg.get("mode") in ("link", "lan") else "multiplayer"
+        if stream and mode not in ("multiplayer", "lan" if base_id(game["system_id"]) in LAN_SYSTEMS else "multiplayer"):
+            return await conn.send({"t": "error", "msg": f"{game['system']} games play online in Multiplayer: the host's app streams the game to everyone."})
+        if mode == "lan" and base_id(game["system_id"]) not in LAN_SYSTEMS:
+            return await conn.send({"t": "error", "msg": "LAN Play works with PSP, DS, Xbox, GameCube, PS2, PS3, Wii U and Switch games for now."})
         if mode == "link" and not link_system(game["system_id"]):
             return await conn.send({"t": "error", "msg": "The link cable works with Game Boy, Game Boy Color, Game Boy Advance, Game Gear and Neo Geo Pocket games."})
         if lb:
@@ -509,6 +714,8 @@ async def handle(conn: Conn, msg: dict):
         mx = 2 if mode == "link" else max(2, min(4, int(msg.get("max") or 4)))
         new = {"id": lid, "name": name, "host_id": uid, "mode": mode, "game": game, "max": mx, "status": "waiting",
                "created": int(time.time()), "players": {}, "chat": []}
+        if stream and mode == "multiplayer":
+            new["stream"] = True
         hub.lobbies[lid] = new
         return await hub.join(conn, new)
 
@@ -527,7 +734,17 @@ async def handle(conn: Conn, msg: dict):
     if t == "signal":  # WebRTC offer/answer/candidates: players in one lobby, or a spectator and its source
         to = int(msg.get("to") or 0)
         if (lb and to in lb["players"]) or hub.watching.get(uid) == to or hub.watching.get(to) == uid:
-            await hub.to_user(to, {"t": "signal", "from": uid, "data": msg.get("data")}, kind="play")
+            if not await hub.to_user(to, {"t": "signal", "from": uid, "data": msg.get("data")}, kind="play"):
+                log.info("signal from %s to %s dropped: they have no game page connected", uid, to)
+        else:
+            # the sender left the lobby (another tab, a kick): their game would knock for ever.
+            # It hears that the other side is gone, as when they leave (sync.js "bye").
+            if not lb and to:
+                await conn.send({"t": "signal", "from": to, "data": {"bye": True}})
+            key = (uid, to)
+            if time.time() - _signal_drop_logged.get(key, 0) > 60:   # (knocks come every 2 s)
+                _signal_drop_logged[key] = time.time()
+                log.info("signal from %s to %s dropped: %s", uid, to, "no lobby" if not lb else "not in the sender's lobby")
         return
 
     if t == "invite-decline":
@@ -545,8 +762,11 @@ async def handle(conn: Conn, msg: dict):
         to = int(msg.get("user_id") or 0)
         if to == uid or to in lb["players"]:
             return
-        if not any(c.user["id"] == to and c.kind == "ui" for c in hub.conns):
+        tst = (db.q1("SELECT status FROM users WHERE id=?", (to,)) or {}).get("status")
+        if tst == "invisible" or not any(c.user["id"] == to and c.kind == "ui" for c in hub.conns):
             return await conn.send({"t": "error", "msg": "They're not online right now."})
+        if tst == "dnd":
+            return await conn.send({"t": "error", "msg": "They've asked not to be disturbed right now."})
         if len(lb["players"]) >= lb["max"]:
             return await conn.send({"t": "error", "msg": "Your lobby is full."})
         now = time.time()
@@ -606,6 +826,8 @@ async def handle(conn: Conn, msg: dict):
         return await hub.broadcast_list()
     if t == "game" and is_host:
         game = _game_summary(int(msg.get("game_id") or 0))
+        if game and lb["mode"] == "lan" and base_id(game["system_id"]) not in LAN_SYSTEMS:
+            return await conn.send({"t": "error", "msg": "LAN Play works with PSP, DS, Xbox, GameCube, PS2, PS3, Wii U and Switch games for now."})
         if game:
             lb["game"] = game
             for p in lb["players"].values():
@@ -627,6 +849,43 @@ async def handle(conn: Conn, msg: dict):
             return await conn.send({"t": "error", "msg": "A link cable needs a second player."})
         if lb["mode"] == "link" and len({link_family(p["game"]["system_id"]) for p in lb["players"].values()}) > 1:
             return await conn.send({"t": "error", "msg": "Both games need the same link cable (Game Boy Advance games link only with each other, and so do Game Gear and Neo Geo Pocket games)."})
+        # the desktop app and the browser run these cores slightly differently (cores.STATE_PORTABLE):
+        # in a game where everyone runs it, everyone uses the same one
+        games = [p["game"] for p in lb["players"].values()] if lb["mode"] == "link" else [lb["game"]]
+        if lockstep_game(lb["game"]["id"]):
+            web = [p["name"] for p in lb["players"].values() if not p.get("app")]
+            if web:
+                return await conn.send({"t": "error", "msg": f"{lb['game']['system']} games play in the RcadeStation desktop app only:"
+                                        f" {', '.join(web)} needs to join from the app."})
+            old = [p["name"] for p in lb["players"].values() if not p.get("lockstep")]
+            if old:
+                return await conn.send({"t": "error", "msg": f"{', '.join(old)} needs a newer RcadeStation app to play"
+                                        f" {lb['game']['system']} games online: it updates by itself when started again."})
+        if rollback_game(lb["game"]["id"]) and len({bool(p.get("app")) for p in lb["players"].values()}) > 1:
+            # (NATIVE_SYNC_TODO cores: the app plays them online with the browser's core too)
+            odd = [BY_ID[g["system_id"]].name for g in games
+                   if not state_portable(BY_ID[g["system_id"]].core) and BY_ID[g["system_id"]].core not in NATIVE_SYNC_TODO]
+            if odd:
+                apps = [p["name"] for p in lb["players"].values() if p.get("app")]
+                return await conn.send({"t": "error", "msg": f"{odd[0]} games can't be played online between the RcadeStation desktop app"
+                                        f" ({', '.join(apps)}) and a web browser yet. Everyone needs to play in the app, or everyone in a browser."})
+        if lb["mode"] == "lan":
+            # each player runs their own copy, with their own save; only the console's wireless
+            # traffic travels, through the server (adhoc.py), so everyone needs the app
+            web = [p["name"] for p in lb["players"].values() if not p.get("app")]
+            if web:
+                return await conn.send({"t": "error", "msg": f"LAN Play needs the RcadeStation desktop app: {', '.join(web)} needs to join from the app."})
+            lan_sys = base_id(lb["game"]["system_id"]) if lb.get("game") else ""
+            old = [p["name"] for p in lb["players"].values() if lan_sys not in (p.get("lan") or [])]
+            if old:
+                return await conn.send({"t": "error", "msg": f"{', '.join(old)} needs a newer RcadeStation app for LAN Play: it updates by itself when started again."})
+        # (Saturn, cores.APP_LOCKSTEP: lockstep when everyone plays in an app that runs it,
+        # else the host streams the game, as before)
+        lb["lockstep"] = lockstep_game(lb["game"]["id"]) or (
+            app_lockstep_game(lb["game"]["id"]) and all(p.get("lockstep") for p in lb["players"].values()))
+        lb["sync"] = lb["lockstep"] or rollback_game(lb["game"]["id"])
+        if lb["mode"] == "lan":
+            lb["sync"] = lb["lockstep"] = False
         lb["status"] = "playing"
         if lb["mode"] == "link":
             lb["link_run"] = _link_start(lb)

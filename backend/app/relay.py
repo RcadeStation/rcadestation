@@ -48,8 +48,10 @@ MODES = ("timed", "manual")
 NEXT_RULES = ("queue", "grab")
 MAX_CHAT = 2000      # messages kept per relay
 KEEP_STATES = 12     # per relay: older turns keep their screenshot, not their state
-KINDS = {"state": "state", "save": "save", "shot": "png"}
-MAX_BYTES = {"state": 256 * 1024 * 1024, "save": 64 * 1024 * 1024, "shot": 8 * 1024 * 1024}
+# ("engine": which engine made the state, written with it: the desktop app's native cores and the
+# browser's differ for some systems, cores.STATE_PORTABLE)
+KINDS = {"state": "state", "save": "save", "shot": "png", "engine": "engine"}
+MAX_BYTES = {"state": 256 * 1024 * 1024, "save": 64 * 1024 * 1024, "shot": 8 * 1024 * 1024, "engine": 16}
 
 
 def init_tables(c) -> None:
@@ -343,6 +345,8 @@ async def create_relay(body: NewRelay, user=Depends(require_user)):
     g = _game(body.game_id)
     if not g or g["system_id"] not in (db.get_setting("enabled_systems", []) or []) or not BY_ID[g["system_id"]].available:
         raise HTTPException(400, "Pick a game to play together.")
+    if BY_ID[g["system_id"]].desktop:
+        raise HTTPException(400, f"{BY_ID[g['system_id']].name} games play in the desktop app, so they can't be passed around in the browser.")
     if body.turn_min not in TURN_MINUTES or body.window_min not in WINDOW_MINUTES or body.mode not in MODES or body.next_rule not in NEXT_RULES:
         raise HTTPException(400, "Pick the session's options from the lists.")
     now = int(time.time())
@@ -468,6 +472,7 @@ async def start_turn(rid: int, user=Depends(require_user)):
             "mode": r["mode"], "next_rule": r["next_rule"], "elapsed": max(0, now - t["started_at"]),
             "remaining": max(0, t["deadline"] - now) if r["mode"] == "timed" else None, "turn_min": r["turn_min"],
             "has_state": src("state").exists(), "has_save": src("save").exists(), "save_name": r["save_name"],
+            "state_engine": "native" if src("engine").exists() and src("engine").read_bytes() == b"native" else "web",
             "core": r["core"], "core_changed": bool(g and BY_ID[g["system_id"]].core != r["core"]),
             "next": None if r["next_rule"] == "grab" else nxt["name"] if nxt and nxt["id"] != user["id"] else None}
 
@@ -505,6 +510,8 @@ async def put_checkpoint(rid: int, tid: int, kind: str, request: Request, user=D
     await run_in_threadpool(tmp.replace, p)
     if kind == "state":
         db.run("UPDATE relay_turns SET ckpt_at=? WHERE id=?", (int(time.time()), t["id"]))
+        engine = b"native" if request.headers.get("X-State-Engine") == "native" else b"web"
+        await run_in_threadpool(_turn_file(rid, tid, "engine").write_bytes, engine)
     elif kind == "shot":
         db.run("UPDATE relay_turns SET has_shot=1 WHERE id=?", (t["id"],))
     elif kind == "save":

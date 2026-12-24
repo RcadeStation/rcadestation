@@ -16,9 +16,10 @@ export const relays = $state({
 
 export const TURN_MINUTES = [5, 10, 15, 20, 30, 45, 60];
 export const GAME_MODES = [
-  { id: "multiplayer", icon: "users", title: "Multiplayer", text: "Play together at the same time, up to 4 players." },
+  { id: "multiplayer", icon: "users", title: "Multiplayer", text: "Play together at the same time on one game, up to 4 players: co-op, versus or party games, like sharing one console from anywhere." },
   { id: "link", icon: "link", title: "Link cable", text: "Two Game Boys, Game Boy Advances, Game Gears or Neo Geo Pockets joined by a cable: each player picks their own game, then battle or trade.", link: true },
-  { id: "relay", icon: "pad", title: "Pass the controller", text: "Couch gaming like you did as a kid: play your turn, then pass the controller to the next friend, live or over days. Stays open with its chat until you finish." },
+  { id: "lan", icon: "wifi", title: "LAN Play", text: "Everyone on their own console and screen, linked like a LAN party: PSP, DS, Xbox, GameCube, PS2, PS3, Wii U and Switch, in the desktop app.", lan: true },
+  { id: "relay", icon: "pad", title: "Couch Mode", text: "The couch with friends, beating a game together: one plays while the rest cheer or make sandwiches, then pass the controller." },
   { id: "ghost", icon: "bolt", title: "Ghost race", text: "Race a friend's recorded run side by side.", soon: true },
 ];
 export const WINDOWS = [

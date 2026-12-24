@@ -7,3 +7,4 @@ smbprotocol==1.15.*
 python-multipart==0.0.*
 rapidocr==3.10.*
 onnxruntime==1.*
+cryptography==46.*

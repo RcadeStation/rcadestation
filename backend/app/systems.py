@@ -49,10 +49,20 @@ class System:
     experimental: bool = False     # playable, but too slow in browsers for most games: kept off menus and home shelves
     shelved: bool = False          # being worked on: listed grayed out with the note (even with no games), never playable
     variant_of: str = ""           # Japan's own version of this western system (see above)
+    desktop: str = ""              # only plays in the RcadeStation desktop app, with this native emulator (see below)
+    engine_core: str = ""          # desktop systems the app's own engine runs: its libretro core (else an emulator program)
 
     def to_dict(self) -> dict:
         d = asdict(self)
         return d
+
+
+# Desktop-only systems (desktop="PCSX2", ...): too big for any browser emulator.
+# They're listed, scanned and scraped like any other system, but their games
+# only start in the RcadeStation desktop app (Windows / Linux), which runs the
+# established open-source emulator natively. core is "" for them: nothing that
+# runs in the browser (player, lobbies, pass the controller, boot tests) takes them.
+DESKTOP_NOTE = "Needs the RcadeStation desktop app"
 
 
 DISC = ["cue", "chd", "iso", "pbp", "m3u", "ccd", "img", "bin", "toc"]
@@ -102,6 +112,22 @@ SYSTEMS: list[System] = [
     System("vb", "Virtual Boy", "VB", "Nintendo", 1995, "beetle_vb",
            ["vb", "vboy", "zip"], "Nintendo - Virtual Boy",
            ["virtual boy", "virtualboy"]),
+    System("gc", "GameCube", "GameCube", "Nintendo", 2001, "",
+           ["iso", "gcm", "gcz", "rvz", "ciso", "m3u"], "Nintendo - GameCube", ["gamecube", "game cube", "ngc", "gcn"],
+           disc=True, desktop="Dolphin", engine_core="dolphin"),
+    System("wii", "Wii", "Wii", "Nintendo", 2006, "",
+           ["iso", "wbfs", "rvz", "gcz", "ciso", "wad", "m3u"], "Nintendo - Wii", ["wii"],
+           disc=True, desktop="Dolphin", engine_core="dolphin"),
+    System("wiiu", "Wii U", "Wii U", "Nintendo", 2012, "",
+           ["wua", "wux", "wud"], "Nintendo - Wii U", ["wii u", "wiiu"],
+           disc=True, desktop="Cemu", note="Encrypted disc dumps also need your console's keys in Cemu."),
+    System("switch", "Nintendo Switch", "Switch", "Nintendo", 2017, "",
+           # (a game's updates and DLC, .nsp beside it, travel with it: scanner._switch_groups)
+           ["nsp", "xci", "nsz", "xcz"], "Nintendo - Switch", ["nintendo switch", "switch"],
+           [Bios("prod.keys", required=True, note="your Switch's keys, dumped from your own console (Lockpick_RCM)"),
+            Bios("title.keys", note="your Switch's title keys, dumped with prod.keys (Lockpick_RCM)"),
+            Bios("firmware.zip", note="your Switch's system firmware, dumped from your own console (a few games need it)")],
+           desktop="Eden", note="Needs your own Switch's keys (prod.keys)."),
     # ---- Sega
     System("sg1000", "SG-1000", "SG-1000", "Sega", 1983, "genesis_plus_gx",
            ["sg", "zip"], "Sega - SG-1000", ["sg-1000", "sg1000"]),
@@ -138,6 +164,10 @@ SYSTEMS: list[System] = [
            ["cue", "chd", "iso", "m3u"], "Sega - Saturn", ["saturn"],
            [Bios("saturn_bios.bin", ["sega_101.bin", "mpr-17933.bin"], required=True)],
            disc=True, simd=True, note="Demanding in a browser; a fast CPU is recommended."),
+    System("dc", "Dreamcast", "Dreamcast", "Sega", 1998, "",
+           ["chd", "gdi", "cdi", "cue", "m3u"], "Sega - Dreamcast", ["dreamcast"],
+           [Bios("dc_boot.bin", note="Optional; Flycast has a built-in replacement"), Bios("dc_flash.bin", note="Optional")],
+           disc=True, desktop="Flycast", engine_core="flycast"),
     # ---- Sony
     System("psx", "PlayStation", "PS1", "Sony", 1994, "pcsx_rearmed",
            ["cue", "chd", "pbp", "m3u", "iso", "ccd"], "Sony - PlayStation",
@@ -150,8 +180,17 @@ SYSTEMS: list[System] = [
            ["playstation portable", "psp"], threads=True, simd=True,
            note="Needs HTTPS (e.g. a Cloudflare tunnel) for multithreading."),
     System("ps2", "PlayStation 2", "PS2", "Sony", 2000, "",
-           ["iso", "chd", "cso"], "Sony - PlayStation 2", ["playstation 2", "ps2"],
-           available=False, shelved=True, note="No browser PS2 emulator is stable enough yet."),
+           ["iso", "chd", "cso", "zso", "gz", "bin", "cue", "m3u"], "Sony - PlayStation 2", ["playstation 2", "ps2"],
+           [Bios("scph39001.bin", ["SCPH-39001.bin", "SCPH39001.BIN"]), Bios("scph70012.bin", ["SCPH-70012.bin", "SCPH70012.BIN"]),
+            Bios("scph10000.bin", ["SCPH-10000.bin", "SCPH10000.BIN"]), Bios("scph30004r.bin", ["SCPH-30004R.bin"]),
+            Bios("scph77001.bin", ["SCPH-77001.bin"]), Bios("scph90001.bin", ["SCPH-90001.bin"])],
+           disc=True, desktop="PCSX2", engine_core="pcsx2", note="Your own console's BIOS dump, any region."),
+    System("ps3", "PlayStation 3", "PS3", "Sony", 2006, "",
+           # (decrypted .iso dumps boot straight in RPCS3; folder copies of discs are games too;
+           # a digital game is its .pkg with its .rap licence beside it, installed by RPCS3)
+           ["iso", "pkg"], "Sony - PlayStation 3", ["playstation 3", "ps3"],
+           [Bios("PS3UPDAT.PUP", required=True, note="the PS3 system software (Sony's official update file)")],
+           disc=True, desktop="RPCS3", note="RPCS3 installs the PS3 system software (the official PS3UPDAT.PUP from Sony) once."),
     # ---- NEC
     # PC Engine (Japan) and TurboGrafx (North America) are listed separately:
     # different names, cases and HuCards, and different game libraries.
@@ -234,6 +273,11 @@ SYSTEMS: list[System] = [
     System("cpc", "Amstrad CPC", "CPC", "Amstrad", 1984, "cap32",
            ["dsk", "sna", "cdt", "tap", "voc", "cpr", "m3u", "zip"], "Amstrad - CPC",
            ["amstrad cpc", "amstrad", "cpc 464", "cpc 6128", "cpc464", "cpc6128"]),
+    # ---- Microsoft
+    System("xbox", "Xbox", "Xbox", "Microsoft", 2001, "",
+           ["iso", "xiso"], "Microsoft - Xbox", ["xbox", "microsoft xbox"],
+           [Bios("mcpx_1.0.bin", required=True), Bios("Complex_4627.bin", ["complex_4627v1.03.bin"], required=True)],
+           disc=True, desktop="xemu", note="Needs your console's MCPX boot ROM and BIOS dumps."),
     # ---- PC
     System("dos", "MS-DOS PC", "DOS", "PC", 1981, "dosbox_pure",
            ["zip", "dosz", "exe", "com", "bat", "iso", "cue", "img", "ima", "vhd", "m3u"], "DOS",
@@ -273,8 +317,13 @@ ARCADE_BIOS_SETS = {
 
 # Folder names containing these are never auto-matched (systems we can't run
 # that would otherwise hit a shorter alias, e.g. "PlayStation 3" -> "playstation").
-NOT_SUPPORTED = ["playstation 3", "ps3", "playstation vita", "ps vita", "e-cards", "e cards",
-                 "wii u", "switch", "3ds", "gamecube", "dreamcast"]
+NOT_SUPPORTED = ["playstation vita", "ps vita", "e-cards", "e cards", "3ds", "xbox 360", "xbox one"]
+
+
+def desktop_only(sid: str) -> bool:
+    """Its games only play in the desktop app."""
+    s = BY_ID.get(sid)
+    return bool(s and s.desktop)
 
 
 def _norm(s: str) -> str:

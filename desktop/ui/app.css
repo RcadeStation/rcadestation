@@ -1,0 +1,25 @@
+:root { color-scheme: dark; --bg: #0d0b1a; --card: #17142b; --line: rgba(255,255,255,.09); --text: #eeeaff; --muted: #a49cc4;
+  --accent: #7a5cff; --pink: #ff4fd8; --sky: #33d1ff; --bad: #ff8a8a; --ok: #6ee7a8; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: radial-gradient(1200px 600px at 20% -10%, #2a1650 0%, transparent 60%), var(--bg);
+  color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 48px 24px; }
+h1 { font-size: 1.7rem; margin: .4rem 0 .2rem; } h2 { font-size: 1.05rem; margin: 2rem 0 .6rem; color: var(--sky); letter-spacing: .02em; }
+p { color: var(--muted); margin: .4rem 0; }
+.logo { width: 72px; height: 72px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin: 10px 0; }
+input[type=text], input[type=number] { width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--line); background: #0f0c20; color: var(--text); font: inherit; }
+input:focus, button:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: #241f42; color: var(--text); font: inherit; cursor: pointer; }
+button.primary { background: linear-gradient(90deg, var(--pink), var(--accent)); border: 0; font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+.row { display: flex; gap: 10px; align-items: center; }
+.row > .grow { flex: 1; }
+.err { color: var(--bad); min-height: 1.4em; margin-top: 8px; }
+.ok { color: var(--ok); }
+.small { font-size: .85rem; color: var(--muted); }
+label.check { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; cursor: pointer; }
+label.check input { margin-top: 4px; }
+.emu { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; }
+.emu .name { font-weight: 600; } .emu .where { font-size: .82rem; color: var(--muted); word-break: break-all; }
+a { color: var(--sky); }

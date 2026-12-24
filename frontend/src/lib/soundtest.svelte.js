@@ -42,6 +42,38 @@ let loadId = 0;
 
 export const current = () => snd.queue[snd.index] || null;
 
+// Recorded audio (a disc's CD audio tracks, ripped to MP3) isn't for the chip engine: an <audio>
+// element streams it into the same volume control, so a 5-minute song isn't held decoded in memory.
+const isStream = (t) => /\.mp3$/i.test(t?.file || "");
+let el = null, elOn = false, analyser = null, levelBuf = null;
+function streamEl() {
+  if (el) return el;
+  el = new Audio();
+  el.preload = "auto";
+  const srcNode = ctx.createMediaElementSource(el);
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  levelBuf = new Float32Array(analyser.fftSize);
+  srcNode.connect(analyser);
+  analyser.connect(gain);
+  el.addEventListener("timeupdate", () => {
+    if (!elOn) return;
+    snd.pos = el.currentTime * 1000;
+    analyser.getFloatTimeDomainData(levelBuf);
+    let peak = 0;
+    for (let i = 0; i < levelBuf.length; i += 4) peak = Math.max(peak, Math.abs(levelBuf[i]));
+    snd.level = peak;
+  });
+  el.addEventListener("loadedmetadata", () => { if (elOn && isFinite(el.duration)) snd.dur = el.duration * 1000; });
+  el.addEventListener("ended", () => { if (elOn) next(true); });
+  el.addEventListener("error", () => { if (elOn) { snd.loading = false; snd.playing = false; snd.error = "This track couldn't be played."; } });
+  return el;
+}
+function streamOff() {
+  elOn = false;
+  if (el) { el.pause(); el.removeAttribute("src"); el.load(); }
+}
+
 function fileUrl(t) {
   return `/api/soundtest/games/${t.gid}/files/${encodeURIComponent(t.file)}`;
 }
@@ -154,6 +186,20 @@ async function loadCurrent(autoplay = true, endedNaturally = false) {
   try {
     await boot();
     if (ctx.state === "suspended") await ctx.resume();
+    if (isStream(t)) {
+      node.port.postMessage({ cmd: "stop" });
+      const a = streamEl();
+      elOn = true;
+      a.src = fileUrl(t);
+      snd.voices = 0; snd.names = []; snd.multi = false;
+      if (autoplay) await a.play();
+      if (id !== loadId) return;
+      snd.loading = false; snd.playing = autoplay;
+      mediaSession(t);
+      refillRadio();
+      return;
+    }
+    streamOff();
     const data = await fetchFile(t);
     if (id !== loadId) return;
     // a track without its own length plays its loop twice, then fades (libgme's default)
@@ -163,7 +209,7 @@ async function loadCurrent(autoplay = true, endedNaturally = false) {
     refillRadio();
     // the next one is fetched while this one plays
     const nx = snd.queue[snd.index + 1];
-    if (nx) fetchFile(nx).catch(() => {});
+    if (nx && !isStream(nx)) fetchFile(nx).catch(() => {});
   } catch (e) {
     if (id === loadId) { snd.loading = false; snd.error = e.message || "This track couldn't be played."; }
   }
@@ -229,13 +275,16 @@ export function enqueue(tracks) {
 
 export function toggle() {
   if (!node || snd.index < 0) return;
-  if (snd.playing) { node.port.postMessage({ cmd: "pause" }); snd.playing = false; }
+  if (elOn) {
+    if (snd.playing) { el.pause(); snd.playing = false; }
+    else { ctx.resume(); el.play().catch(() => {}); snd.playing = true; }
+  } else if (snd.playing) { node.port.postMessage({ cmd: "pause" }); snd.playing = false; }
   else { ctx.resume(); node.port.postMessage({ cmd: "play" }); snd.playing = true; }
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = snd.playing ? "playing" : "paused";
 }
 
 export function pause() {
-  if (node && snd.playing) { node.port.postMessage({ cmd: "pause" }); snd.playing = false; }
+  if (node && snd.playing) { if (elOn) el.pause(); else node.port.postMessage({ cmd: "pause" }); snd.playing = false; }
 }
 
 export function next(auto = false) {
@@ -257,13 +306,15 @@ export function prev() {
 export function seek(ms) {
   if (!node) return;
   snd.pos = Math.max(0, ms);
-  node.port.postMessage({ cmd: "seek", ms: snd.pos });
+  if (elOn) el.currentTime = snd.pos / 1000;
+  else node.port.postMessage({ cmd: "seek", ms: snd.pos });
 }
 
 export function stop() {
   report(false);
   snd.radio = null;
   if (node) node.port.postMessage({ cmd: "stop" });
+  streamOff();
   snd.playing = false; snd.queue = []; snd.index = -1; snd.pos = 0; snd.dur = 0; snd.voices = 0;
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
 }

@@ -7,17 +7,19 @@ import json
 import posixpath
 import re
 import time
+
+from starlette.concurrency import run_in_threadpool
 import urllib.parse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .cores import certified, rollback_core, rollback_game, version as cores_version, link_family
+from .cores import NATIVE_SYNC_TODO, certified, lockstep_game, lockstep_system, rollback_core, rollback_game, version as cores_version, link_family, state_portable, state_shared
 from .completeness import completeness
-from . import bios, db, psp, ra, saves, zipstream
+from . import bios, db, psp, ra, saves, trees, zipstream
 from .auth import require_user
-from .config import USER_DIR
+from .config import DATA_DIR, USER_DIR
 from .storage import LocalSource, get_source
 from .systems import BY_ID, SYSTEMS, base_id
 from .completeness import SKIP as COMPLETENESS_SKIP
@@ -123,8 +125,12 @@ def systems(user=Depends(require_user)):
                         "threads": s.threads, "simd": s.simd, "experimental": s.experimental, "disc": s.disc,
                         # tested, patched core installed: rollback multiplayer + hardcore-safe settings
                         "certified": certified(s.core, s.id),
+                        # online in lockstep in the desktop app (cores.LOCKSTEP): a star of its own
+                        "lockstep": lockstep_system(s.id),
                         "link": link_family(s.id),              # which link cable its games plug into ("gb", "gba"), if any
                         "bios_missing": bios.missing_required(s.id),
+                        # plays only in the desktop app, with this native emulator
+                        "desktop": s.desktop, "note": s.note if s.desktop else "",
                         "cover_ar": ars.get(sid, 0.75)})
     # systems being worked on: listed grayed out with the reason, never playable
     for s in SYSTEMS:
@@ -182,9 +188,10 @@ def games(user=Depends(require_user), system: str | None = None, q: str | None =
 
 
 @router.get("/home")
-def home(user=Depends(require_user), shuffle: int = 0):
+def home(user=Depends(require_user), shuffle: int = 0, desktop: bool = False):
     """Everything the home page shows. Picks are seeded by user and day, so they
-    stay put for the day; `shuffle` gives another featured game."""
+    stay put for the day; `shuffle` gives another featured game. `desktop`: the
+    page runs in the desktop app, so desktop-only systems join the shelves."""
     en = _enabled()
     if not en:
         return {"recent": [], "favorites": [], "stats": {}, "featured": None, "rows": []}
@@ -195,8 +202,8 @@ def home(user=Depends(require_user), shuffle: int = 0):
     # deterministic shuffle: mix the seed in before multiplying, so each user/day gets a different order
     order = f"ORDER BY ((g.id + {seed}) * 1103515245 + 12345) % 2147483647"
     base = f"g.system_id IN ({ph})" + (" AND g.dup_of IS NULL" if _hide_dups() else "")
-    # experimental systems stay out of the featured game and discovery shelves
-    exp = [sid for sid in en if BY_ID.get(sid) and BY_ID[sid].experimental]
+    # experimental systems stay out of the featured game and discovery shelves (desktop-only ones outside the app)
+    exp = [sid for sid in en if BY_ID.get(sid) and (BY_ID[sid].experimental or (BY_ID[sid].desktop and not desktop))]
     if exp:
         base += " AND g.system_id NOT IN (" + ",".join(f"'{sid}'" for sid in exp) + ")"
     played = (f"g.id NOT IN (SELECT game_id FROM play_stats WHERE user_id={uid})"
@@ -248,7 +255,7 @@ def home(user=Depends(require_user), shuffle: int = 0):
         games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE {base} AND ({gq}) AND {played} AND g.cover IS NOT NULL {order} LIMIT 24",
                       (*en, *top))
         if len(games_) >= 6:
-            rows.append({"id": "gems", "title": "Hidden gems", "subtitle": "Unplayed, in genres you enjoy", "games": games_})
+            rows.append({"id": "genre_picks", "title": "More of what you play", "subtitle": "Unplayed, in genres you enjoy", "games": games_})
     games_ = db.q(f"SELECT {LIST_COLS} FROM games g WHERE {base} AND g.added_at > ? ORDER BY g.added_at DESC LIMIT 24",
                   (*en, int(time.time()) - 30 * 86400))
     if len(games_) >= 4:
@@ -262,6 +269,11 @@ def home(user=Depends(require_user), shuffle: int = 0):
     if len(rows) > 3:                     # rotate which three appear
         k = today % len(rows)
         rows = [rows[(k + i) % len(rows)] for i in range(3)]
+    # Hidden gems: always on the shelf, and its first tab (not one of the rotating three)
+    gems = _hidden_gems(uid, en, seed)
+    if len(gems) >= 6:
+        rows.insert(0, {"id": "gems", "title": "Hidden gems",
+                        "subtitle": "Rated highly on IGDB, played by few: new picks every day", "games": gems})
     # Japanese games, playable in English with live translation: always on the shelf while a
     # translator is set up (not one of the rotating three)
     from . import translate
@@ -286,14 +298,12 @@ def home(user=Depends(require_user), shuffle: int = 0):
 
 def _story_rows(base: str, en: list[str], order: str, played: str) -> list[dict]:
     """Shelves from the IGDB cache (filled in the background): ports nobody
-    knew about, arcade games that came home, and highly rated games few
-    people here have played."""
+    knew about and arcade games that came home."""
     from . import gameinfo
     cand = db.q(f"SELECT {LIST_COLS} FROM games g JOIN beat_times b ON b.game_id=g.id JOIN igdb_games i ON i.igdb_id=b.igdb_id"
                 f" WHERE {base} AND g.cover IS NOT NULL {order} LIMIT 600", tuple(en))
     info = gameinfo.cached_info_for([c["id"] for c in cand])
-    ports, home, gems = [], [], []
-    plays = {r["game_id"]: r["n"] for r in db.q("SELECT game_id, COUNT(*) n FROM play_stats GROUP BY game_id")}
+    ports, home = [], []
     for c in cand:
         i = info.get(c["id"])
         if not i:
@@ -305,15 +315,58 @@ def _story_rows(base: str, en: list[str], order: str, played: str) -> list[dict]
             home.append(c)
         elif o and gameinfo.origin_note(c, i):
             ports.append({**c, "note": gameinfo.origin_note(c, i)})
-        if (i.get("rating") or 0) >= 80 and 3 <= (i.get("rating_count") or 0) <= 60 and plays.get(c["id"], 0) <= 1:
-            gems.append(c)
     out = []
     if len(ports) >= 6:
         out.append({"id": "ports", "title": "Ports you might not know existed", "subtitle": "Games that started life on another system", "games": ports[:24]})
     if len(home) >= 6:
         out.append({"id": "arcade_home", "title": "Arcade games that came home", "subtitle": "Coin-op hits, ported to the consoles", "games": home[:24]})
-    if len(gems) >= 6:
-        out.append({"id": "rated_gems", "title": "Highly rated, rarely played", "subtitle": "Critics loved them; hardly anyone here has tried them", "games": gems[:24]})
+    return out
+
+
+# Hidden gems: games IGDB players rate highly but few have rated (a sign few
+# played them), from the whole IGDB cache. The pool is worked out at most once
+# an hour; each person gets their own order each day.
+GEM_RATING, GEM_COUNT = 78, (3, 40)   # rating out of 100; how many IGDB ratings
+_gem_pool: dict = {"at": 0.0, "ids": []}
+
+
+def _gem_ids() -> list[int]:
+    if time.time() - _gem_pool["at"] > 3600:
+        best: dict[int, tuple] = {}    # one game per IGDB entry (regional copies share one)
+        for r in db.q("SELECT b.game_id, b.igdb_id, i.data FROM beat_times b JOIN igdb_games i ON i.igdb_id=b.igdb_id"):
+            try:
+                d = json.loads(r["data"])
+            except (TypeError, ValueError):
+                continue
+            rating, n = d.get("rating") or 0, d.get("rating_count") or 0
+            if rating >= GEM_RATING and GEM_COUNT[0] <= n <= GEM_COUNT[1]:
+                best.setdefault(r["igdb_id"], (r["game_id"],))
+        _gem_pool.update(at=time.time(), ids=[v[0] for v in best.values()])
+    return _gem_pool["ids"]
+
+
+def _hidden_gems(uid: int, en: list[str], seed: int, limit: int = 24) -> list[dict]:
+    ids = _gem_ids()
+    if not ids:
+        return []
+    ph = ",".join("?" * len(en))
+    hide = " AND g.dup_of IS NULL" if _hide_dups() else ""
+    exp = [sid for sid in en if BY_ID.get(sid) and BY_ID[sid].experimental]
+    if exp:
+        hide += " AND g.system_id NOT IN (" + ",".join(f"'{sid}'" for sid in exp) + ")"
+    rows = db.q(f"SELECT {LIST_COLS} FROM games g JOIN json_each(?) t ON t.value=g.id"
+                f" WHERE g.system_id IN ({ph}){hide} AND g.cover IS NOT NULL"
+                f" AND g.id NOT IN (SELECT game_id FROM play_stats WHERE user_id={uid})"
+                f" AND g.id NOT IN (SELECT game_id FROM game_marks WHERE user_id={uid})"
+                f" AND (SELECT COUNT(*) FROM play_stats p WHERE p.game_id=g.id) <= 2"
+                f" ORDER BY ((g.id + {seed}) * 1103515245 + 12345) % 2147483647 LIMIT 400", (json.dumps(ids), *en))
+    out, per = [], {}
+    for g in rows:                     # at most 3 a system, so one big library doesn't fill the row
+        if per.get(g["system_id"], 0) < 3:
+            per[g["system_id"]] = per.get(g["system_id"], 0) + 1
+            out.append(g)
+            if len(out) >= limit:
+                break
     return out
 
 
@@ -406,7 +459,7 @@ def game(gid: int, user=Depends(require_user)):
                              "snap", "title_img", "genre", "year", "developer", "publisher", "players", "description")},
         "aka": [n for n in (g["aka"] or "").split("\n") if n],     # the names it had elsewhere (Wikidata)
         "discs": len(extra.get("multi") or []) or None,
-        "system": {"id": s.id, "name": s.name, "short": s.short, "core": s.core, "threads": s.threads, "simd": s.simd},
+        "system": {"id": s.id, "name": s.name, "short": s.short, "core": s.core, "desktop": s.desktop, "threads": s.threads, "simd": s.simd},
         "fav": bool(fav),
         "stats": stats or {"seconds": 0, "launches": 0, "last_played": None},
         "states": _states(user["id"], gid),
@@ -551,6 +604,15 @@ def _layout(g: dict) -> dict:
     if multi and main_ext != "m3u":
         kind, main = "generated", f"{gid}.m3u"
         rels = [g["rel_path"]] + files
+    elif main_ext == "pkg" and files:
+        # a PS3 package's licence (.rap): RPCS3 finds it by its own name (the content id)
+        return {"main": g["file_name"], "kind": "single", "names": {},
+                "extern": [(posixpath.basename(r), r) for r in files]}
+    elif g["system_id"] == "switch" and files:
+        # a Switch game's updates and DLC: Eden reads them from the game's folder, by what is
+        # inside them (their own names are kept, they're what the player recognises)
+        return {"main": g["file_name"], "kind": "single", "names": {},
+                "extern": [(posixpath.basename(r), r) for r in files]}
     elif main_ext in TEXT_MAIN and files:
         kind, main = "text", f"{gid}.{main_ext}"
         rels = files
@@ -599,11 +661,12 @@ def _full(folder: dict, rel: str) -> str:
     return posixpath.join(folder["path"], rel) if folder["path"] else rel
 
 
-def _stream_file(src, rel: str, request: Request):
+def _stream_file(src, rel: str, request: Request, part: tuple[int, int] | None = None):
+    """A file, with byte ranges. `part`: (offset, size) of a piece of it, served as a file of its own."""
     headers = {"Cache-Control": "private, max-age=0", "Cross-Origin-Resource-Policy": "same-origin"}
-    if isinstance(src, LocalSource):
+    if isinstance(src, LocalSource) and part is None:
         return FileResponse(src.local_path(rel), headers=headers, media_type="application/octet-stream")
-    size = src.size(rel)
+    base, size = part if part else (0, src.size(rel))
     headers["Accept-Ranges"] = "bytes"
     if request.method == "HEAD":
         return Response(headers={**headers, "Content-Length": str(size)})
@@ -618,8 +681,8 @@ def _stream_file(src, rel: str, request: Request):
 
     def gen():
         with src.open(rel) as f:
-            if start:
-                f.seek(start)
+            if start or base:
+                f.seek(base + start)
             left = end - start + 1
             while left > 0 and (chunk := f.read(min(1 << 20, left))):
                 left -= len(chunk)
@@ -660,6 +723,69 @@ def game_file(gid: int, idx: int, name: str, request: Request, user=Depends(requ
     return _stream_file(src, _full(folder, rel), request)
 
 
+def _switch_title_id(g: dict) -> str | None:
+    """A Switch game's title id (16 hex digits), from its name or its ticket."""
+    from . import scanner
+    from .storage import Entry
+    m = scanner.SWITCH_TID_RE.search(g["file_name"])
+    if m:
+        return f"{int(m.group(1), 16) & ~0x1FFF:016X}"
+    try:
+        folder, src = _folder_src(g)
+        path = _full(folder, g["rel_path"])
+        tid = scanner._switch_tid(src, Entry(name=g["file_name"], path=path, size=g["size"], mtime=g["mtime"], is_dir=False))
+    except Exception:
+        return None
+    return f"{tid & ~0x1FFF:016X}" if tid else None
+
+
+# ---- folder games (trees.py): the desktop app gets the folder as one tar stream
+def _tree_root(g: dict, part: str) -> tuple[object, str, list]:
+    """(source, the folder's path in it, its files as the scan listed them)."""
+    extra = json.loads(g["extra_files"] or "{}")
+    rel = extra.get("tree") if part == "game" else extra.get("update") if part == "update" else None
+    if rel is None:
+        raise HTTPException(404, "Not a folder game")
+    folder, src = _folder_src(g)
+    root = _full(folder, rel) if rel else folder["path"]
+    if part == "game" and extra.get("pkg"):     # a PS3 package: its files decrypted as they are read
+        from . import pkgtree
+        src = pkgtree.Source(src, root, extra["pkg"])
+    return src, root, trees.game_list(folder["id"], rel, src, root)
+
+
+@router.get("/games/{gid}/tree/{part}")
+def tree_files(gid: int, part: str, user=Depends(require_user)):
+    """The files of a folder game (part "game") or of its update ("update"): [[path, size]...]."""
+    _src, _root, files = _tree_root(_game(gid), part)
+    # (a game inside a plain ISO also knows where each file sits in it: not the app's business)
+    return {"files": [[f[0], f[1]] for f in files], "size": sum(f[1] for f in files)}
+
+
+@router.get("/games/{gid}/tar/{part}")
+def tree_tar(gid: int, part: str, start: int = 0, user=Depends(require_user)):
+    """Those files as a tar, from file number `start` (an interrupted download goes on from there)."""
+    src, root, files = _tree_root(_game(gid), part)
+    files = files[max(0, start):]
+    size = sum(len(trees.tar_entry_header(f[0], f[1])) + f[1] + (-f[1] % 512) for f in files) + 1024
+    return StreamingResponse(trees.tar_stream(src, root, files), media_type="application/x-tar",
+                             headers={"Content-Length": str(size), "Cache-Control": "no-store"})
+
+
+@router.get("/games/{gid}/treefile/{part}/{idx}")
+def tree_file(gid: int, part: str, idx: int, request: Request, user=Depends(require_user)):
+    """One file of a folder game (number `idx` in its /tree list), with byte ranges: the
+    desktop app streams a folder game file by file as the emulator reads it."""
+    src, root, files = _tree_root(_game(gid), part)
+    if not 0 <= idx < len(files):
+        raise HTTPException(404)
+    f = files[idx]
+    if len(f) > 2:          # a file inside a plain ISO (isotree.py): its bytes there
+        return _stream_file(src, root, request, part=(f[2], f[1]))
+    return _stream_file(src, posixpath.join(root, f[0]) if root else f[0], request)
+
+
+router.add_api_route("/games/{gid}/treefile/{part}/{idx}", tree_file, methods=["HEAD"], include_in_schema=False)
 router.add_api_route("/games/{gid}/file/{idx}/{name}", game_file, methods=["HEAD"], include_in_schema=False)
 router.add_api_route("/games/{gid}/rom/{name}", rom, methods=["HEAD"], include_in_schema=False)
 
@@ -694,15 +820,23 @@ def play(gid: int, installed: bool = False, lobby: str | None = None, user=Depen
         "game": {"id": g["id"], "title": g["title"], "system_id": s.id, "cover": g["cover"], "snap": g["snap"], "genre": g["genre"],
                  "region": g["region"],
                  "fav": bool(db.q1("SELECT 1 FROM favorites WHERE user_id=? AND game_id=?", (user["id"], gid)))},
-        "system": {"id": s.id, "name": s.name, "short": s.short, "disc": s.disc},
+        "system": {"id": s.id, "name": s.name, "short": s.short, "disc": s.disc, "variant_of": s.variant_of},
         "core": s.core,
+        "desktop": s.desktop,          # native emulator the desktop app runs ("" = the browser player's core)
+        "engine_core": s.engine_core,  # (a desktop system the app's engine runs: its core)
         "threads": s.threads,
         "simd": s.simd,
         "rollback": rollback_game(g["id"]),
+        "lockstep": lockstep_game(g["id"]),       # online in lockstep, in the app's engine (cores.LOCKSTEP)
+        "state_portable": state_portable(s.core),   # the app's and the browser's states are the same
+        "state_shared": state_shared(s.core),       # ... or at least load in each other (save states)
+        "native_sync": s.core not in NATIVE_SYNC_TODO,   # online, the app's engine stays in step (else: the browser's core)
         "ejs_path": _ejs_path(user, s.core, installed),
         "rom_url": f"/api/games/{gid}/rom/{urllib.parse.quote(name)}",
         "rom_name": name,
         "external_files": _external_files(g),
+        "tree": _tree_info(g),
+        "title_id": _switch_title_id(g) if s.id == "switch" else None,   # (where Eden keeps its save)
         "ice_servers": ice_servers(),
         "user_id": user["id"],
         "user_name": user["username"],
@@ -714,6 +848,23 @@ def play(gid: int, installed: bool = False, lobby: str | None = None, user=Depen
         "psp_disc_id": _psp_disc_id(g) if s.id == "psp" else None,
         "host_core_options": _host_core_options(lobby, user["id"], s.id),
     }
+
+
+def _tree_info(g: dict) -> dict | None:
+    """A folder game: the file the emulator boots inside its folder, and its update's folder if any."""
+    extra = json.loads(g["extra_files"] or "{}")
+    if extra.get("tree") is None:
+        return None
+    root = extra["tree"]
+    if extra.get("pkg"):                  # a PS3 package, as the folder RPCS3 installs it to (pkgtree.py)
+        return {"main": f"{extra['iso']}/USRDIR/EBOOT.BIN", "name": posixpath.splitext(posixpath.basename(root))[0] or str(g["id"]),
+                "update": False, "serial": extra.get("serial")}
+    if extra.get("iso") is not None:      # the folder inside a plain ISO (isotree.py)
+        return {"main": "PS3_GAME/USRDIR/EBOOT.BIN", "name": posixpath.splitext(posixpath.basename(root))[0] or str(g["id"]),
+                "update": False, "serial": extra.get("serial")}
+    return {"main": posixpath.relpath(g["rel_path"], root) if root else g["rel_path"],
+            "name": posixpath.basename(root) or str(g["id"]), "update": extra.get("update") is not None,
+            "serial": extra.get("serial")}
 
 
 def _host_core_options(lobby: str | None, uid: int, system_id: str) -> dict | None:
@@ -755,10 +906,19 @@ def _psp_disc_id(g: dict) -> str | None:
 class Playtime(BaseModel):
     seconds: int = 0
     launch: bool = False
+    # the desktop app's emulators: still playing (launch, heartbeats) or closed. (Apps before
+    # 0.2.0-alpha.11 don't say: their heartbeats count as playing, which lapses when they stop.)
+    playing: bool | None = None
 
 
 @router.post("/games/{gid}/playtime")
-def playtime(gid: int, body: Playtime, user=Depends(require_user)):
+async def playtime(gid: int, body: Playtime, user=Depends(require_user)):
+    from .lobby import hub
+    hub.app_playing(user["id"], gid, True if body.playing is None else body.playing)
+    return await run_in_threadpool(_playtime, gid, body, user)
+
+
+def _playtime(gid: int, body: Playtime, user):
     _game(gid)
     secs = max(0, min(body.seconds, 600))  # heartbeats are small; cap abuse
     now = int(time.time())
@@ -850,7 +1010,7 @@ def save_resolve(gid: int, user=Depends(require_user)):
 
 # ---------------------------------------------------------------- save states
 def _states(uid: int, gid: int) -> list[dict]:
-    return db.q("SELECT slot, core, size, created_at FROM states WHERE user_id=? AND game_id=? ORDER BY slot", (uid, gid))
+    return db.q("SELECT slot, core, size, created_at, engine FROM states WHERE user_id=? AND game_id=? ORDER BY slot", (uid, gid))
 
 
 @router.get("/games/{gid}/states")
@@ -884,10 +1044,13 @@ async def put_state(gid: int, slot: int, request: Request, user=Depends(require_
         raise HTTPException(400, "Bad state size")
     d = _udir(user["id"], gid)
     (d / f"state{slot}.bin").write_bytes(data)
-    db.run("INSERT INTO states(user_id, game_id, slot, core, size, created_at) VALUES(?,?,?,?,?,?)"
+    # which engine made it: the desktop app's native core says so (only matters where the two
+    # engines' states differ, cores.STATE_PORTABLE)
+    engine = "native" if request.headers.get("X-State-Engine") == "native" else None
+    db.run("INSERT INTO states(user_id, game_id, slot, core, size, created_at, engine) VALUES(?,?,?,?,?,?,?)"
            " ON CONFLICT(user_id, game_id, slot) DO UPDATE SET core=excluded.core, size=excluded.size,"
-           " created_at=excluded.created_at",
-           (user["id"], gid, slot, BY_ID[g["system_id"]].core, len(data), int(time.time())))
+           " created_at=excluded.created_at, engine=excluded.engine",
+           (user["id"], gid, slot, BY_ID[g["system_id"]].core, len(data), int(time.time()), engine))
     return _states(user["id"], gid)
 
 
@@ -913,6 +1076,163 @@ def del_state(gid: int, slot: int, user=Depends(require_user)):
 
 
 # ---------------------------------------------------------------- me
+# ---------------------------------------------------------------- desktop app
+@router.post("/desktop/token")
+def desktop_token(request: Request, user=Depends(require_user)):
+    """The desktop app's own sign-in, asked for by this site running in the app
+    (signed in with its cookie, never with another app token)."""
+    from .auth import COOKIE, desktop_token as mint
+    if not request.cookies.get(COOKIE):
+        raise HTTPException(403, "Sign in on the site first")
+    return {"token": mint(user["id"]), "user": user["username"]}
+
+
+@router.get("/desktop/hello")
+def desktop_hello(user=Depends(require_user)):
+    """What the desktop app checks its token with: who it is, and the systems here."""
+    # pages: what this server's pages offer the app (guide_menu: player/DesktopMenu.svelte,
+    # the Guide menu over a game in an emulator program of the app's)
+    return {"user": user["username"], "desktop_systems": {s.id: s.desktop for s in SYSTEMS if s.desktop},
+            "pages": {"guide_menu": True}}
+
+
+# The desktop app's downloads. A copy kept on this server (data/desktop/) is served from
+# here, so a server can hand out the app without anyone visiting GitHub; otherwise the
+# link goes straight to the file in the latest GitHub release.
+DESKTOP_DIR = DATA_DIR / "desktop"
+# The app isn't offered for download until a solid, stable version is ready
+# (frontend/src/lib/desktop.js DESKTOP_AVAILABLE): no list, no files.
+DESKTOP_DOWNLOADS = True
+RELEASES = "https://github.com/RcadeStation/rcadestation/releases"
+DESKTOP_FILES = [   # (os, kind, how a local copy's name ends, its name in a release)
+    ("windows", "installer", "-setup.exe", "RcadeStation-Setup-windows-x64.exe"),
+    ("windows", "portable", "-windows-x64.zip", "RcadeStation-windows-x64.zip"),
+    ("linux", "appimage", ".appimage", "RcadeStation-linux-x86_64.AppImage"),
+    ("linux", "deb", ".deb", "RcadeStation-linux-amd64.deb"),
+    ("linux", "rpm", ".rpm", "RcadeStation-linux-x86_64.rpm"),
+]
+_VER = re.compile(r"(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)")
+
+
+def _vkey(name: str):
+    """0.2.0-alpha.2 < 0.2.0-alpha.10 < 0.2.0-beta.1 < 0.2.0 (as the app compares, update.rs)."""
+    m = _VER.search(name)
+    if not m:
+        return ()
+    core, _, pre = m.group(1).partition("-")
+    nums = tuple(int(x) for x in core.split("."))
+    if not pre:
+        return (nums, 1, ())
+    word, _, n = pre.partition(".")
+    return (nums, 0, ((word, int(n or 0)),))
+
+
+@router.get("/desktop/downloads")
+def desktop_downloads(user=Depends(require_user)):
+    if not DESKTOP_DOWNLOADS:
+        raise HTTPException(404, "The desktop app isn't available yet")
+    local = [p for p in DESKTOP_DIR.iterdir() if p.is_file() and not p.name.startswith(".")] if DESKTOP_DIR.is_dir() else []
+    out = []
+    for os_, kind, end, asset in DESKTOP_FILES:
+        mine = sorted((p for p in local if p.name.lower().endswith(end)), key=lambda p: _vkey(p.name))
+        if mine:
+            f = mine[-1]
+            m = _VER.search(f.name)
+            out.append({"os": os_, "kind": kind, "name": f.name, "size": f.stat().st_size, "version": m.group(1) if m else None,
+                        "url": f"/api/desktop/file/{urllib.parse.quote(f.name)}", "here": True, "save_as": download_name(f.name),
+                        "sha256": _core_sha(f)})   # (the app checks an update against it)
+        else:
+            out.append({"os": os_, "kind": kind, "name": asset, "size": None, "version": None,
+                        "url": f"{RELEASES}/latest/download/{asset}", "here": False})
+    return {"files": out, "releases": RELEASES}
+
+
+@router.get("/desktop/file/{name}")
+def desktop_file(name: str, user=Depends(require_user)):
+    if not DESKTOP_DOWNLOADS:
+        raise HTTPException(404, "The desktop app isn't available yet")
+    p = DESKTOP_DIR / name
+    if "/" in name or "\\" in name or name.startswith(".") or not p.is_file():
+        raise HTTPException(404, "No such download")
+    return FileResponse(p, filename=download_name(name), media_type="application/octet-stream")
+
+
+def download_name(name: str) -> str:
+    """The name a download is saved under: without the version (RcadeStation.AppImage), so an
+    install, a shortcut or a launcher pointing at it keeps working through updates (the app
+    shows its version in a corner, and updates write over the same file)."""
+    if name.lower().endswith(".appimage"):
+        return "RcadeStation.AppImage"
+    out = _VER.sub("", name).replace("--", "-")
+    return out
+
+
+# Native builds of this server's patched cores for the desktop app's engine, one folder per
+# platform (data/desktop-cores/linux, .../windows): the same source commits and patches as
+# the browser's builds (cores/build_native.sh), so saves and save states are the same in
+# both. sources.json beside them records each one's commit. The app lists them, downloads
+# the one a game needs and checks it against the hash given here before it loads it.
+DESKTOP_CORES = DATA_DIR / "desktop-cores"
+_CORE_EXT = {"linux": ".so", "windows": ".dll"}
+_core_hashes: dict[str, tuple[float, int, str]] = {}
+
+
+def _core_sha(p: Path) -> str:
+    st = p.stat()
+    hit = _core_hashes.get(str(p))
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    _core_hashes[str(p)] = (st.st_mtime, st.st_size, h.hexdigest())
+    return h.hexdigest()
+
+
+@router.get("/desktop/cores/{platform}")
+def desktop_cores(platform: str, user=Depends(require_user)):
+    ext = _CORE_EXT.get(platform)
+    d = DESKTOP_CORES / platform
+    if not ext or not d.is_dir():
+        return {"cores": {}}
+    try:
+        sources = json.loads((d / "sources.json").read_text())
+    except (OSError, ValueError):
+        sources = {}
+    out = {}
+    for p in sorted(d.glob(f"*_libretro{ext}")):
+        core = p.name[: -len(f"_libretro{ext}")]
+        out[core] = {"sha256": _core_sha(p), "size": p.stat().st_size, "source": sources.get(core)}
+        # data files a core reads beside its BIOS (Dolphin's Sys folder): one zip, unpacked
+        # by the app into the system's folder
+        a = d / f"{core}_libretro.assets.zip"
+        if a.is_file():
+            out[core]["assets"] = {"sha256": _core_sha(a), "size": a.stat().st_size}
+    return {"cores": out}
+
+
+@router.get("/desktop/cores/{platform}/{core}")
+def desktop_core_file(platform: str, core: str, user=Depends(require_user)):
+    ext = _CORE_EXT.get(platform)
+    if not ext or not re.fullmatch(r"[a-z0-9_]+", core):
+        raise HTTPException(404, "No such core")
+    p = DESKTOP_CORES / platform / f"{core}_libretro{ext}"
+    if not p.is_file():
+        raise HTTPException(404, "No such core")
+    return FileResponse(p, filename=p.name, media_type="application/octet-stream")
+
+
+@router.get("/desktop/cores/{platform}/{core}/assets")
+def desktop_core_assets(platform: str, core: str, user=Depends(require_user)):
+    if platform not in _CORE_EXT or not re.fullmatch(r"[a-z0-9_]+", core):
+        raise HTTPException(404, "No such core")
+    p = DESKTOP_CORES / platform / f"{core}_libretro.assets.zip"
+    if not p.is_file():
+        raise HTTPException(404, "That core has no data files")
+    return FileResponse(p, filename=p.name, media_type="application/zip")
+
+
 @router.get("/me/prefs")
 def get_prefs(user=Depends(require_user)):
     return json.loads(user["prefs"] or "{}")

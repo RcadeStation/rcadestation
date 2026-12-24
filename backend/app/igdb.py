@@ -37,6 +37,7 @@ PLATFORMS = {
     "pcfx": [274], "ngp": [119], "ngpc": [120], "ws": [57], "wsc": [123], "a2600": [59], "a5200": [66], "a7800": [60],
     "lynx": [61], "jaguar": [62], "coleco": [68], "3do": [50], "arcade": [52, 79, 80], "c64": [15], "vic20": [71],
     "plus4": [94], "amiga": [16], "dos": [13], "c128": [15], "pet": [90], "zxs": [26], "zx81": [373], "cpc": [25],
+    "gc": [21], "wii": [5], "wiiu": [41], "dc": [23], "ps3": [9], "xbox": [11], "switch": [130],
 }
 
 
@@ -171,6 +172,26 @@ def lookup(system_id: str, title: str) -> dict | None:
     return {"igdb_id": game["id"], "igdb_name": game.get("name"), "igdb_slug": game.get("slug"),
             "main": (t or {}).get("hastily"), "extra": (t or {}).get("normally"),
             "complete": (t or {}).get("completely"), "count": (t or {}).get("count")}
+
+
+def cover(system_id: str, title: str) -> bytes | None:
+    """A game's cover from IGDB (for games the libretro thumbnails have no box for), or None.
+    Matched as lookup() matches: this system's platforms first, then exact names anywhere."""
+    if not creds():
+        return None
+    q = _search_title(title)
+    fields = "fields id,name,first_release_date,alternative_names.name,cover.image_id;"
+    plats = platforms(system_id)
+    game = None
+    if plats:
+        game = _match(title, _query("games", f'search "{q}"; {fields} where platforms = ({",".join(map(str, plats))}); limit 25;'))
+    if not game:
+        game = _match(title, _query("games", f'search "{q}"; {fields} limit 25;'))
+    image = ((game or {}).get("cover") or {}).get("image_id")
+    if not image:
+        return None
+    r = _client().get(f"https://images.igdb.com/igdb/image/upload/t_cover_big_2x/{image}.jpg")
+    return r.content if r.status_code == 200 and r.content else None
 
 
 def hltb_url(title: str) -> str:

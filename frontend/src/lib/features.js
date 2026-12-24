@@ -10,7 +10,7 @@ export const FEATURES = {
   highlights: [
     { icon: "pad", title: "Plug in and play", text: "Any controller, a guide that shows what each button does, and touch controls on phones." },
     { icon: "users", title: "Online multiplayer", text: "Host a lobby and play together, with rollback netcode on certified systems." },
-    { icon: "link", title: "Link cable over the internet", text: "Trade Pokémon or battle a friend in another browser.", systems: ["gb", "gbc", "gba", "gg", "ngp", "ngpc"] },
+    { icon: "link", title: "Link cable over the internet", text: "Trade Pokémon or battle a friend in another browser.", systems: ["gb", "gbc", "gba", "gg", "ngp", "ngpc", "ws", "wsc"] },
     { icon: "eye", title: "Watch friends live", text: "Spectate on a glossy CRT that reflects the game, and chat while they play." },
     { icon: "monitor", title: "CRT & LCD looks", text: "CRT – Hyllian, Easymode and more, plus authentic handheld screens." },
     { icon: "save", title: "Saves you can't lose", text: "Every save backed up as you play, with a history to restore from." },
@@ -25,7 +25,7 @@ export const FEATURES = {
     { version: "0.4.0", date: "2026-12-14", title: "All of Neo Geo plays in sync", text: "436 more arcade games play online with rollback instead of streaming.", systems: ["arcade"] },
     { version: "0.4.0", date: "2026-12-14", title: "3D view for NES games (alpha)", text: "Press F4 to see a NES game as a diorama you can turn.", systems: ["nes", "famicom", "fds"] },
     { version: "0.3.1", date: "2026-12-12", title: "Rewind & a tidier menu", text: "Hold a button to rewind on cartridge and handheld games, and find everything in a shorter game menu." },
-    { version: "0.3.0", date: "2026-12-08", title: "Pass the controller", text: "Couch gaming like in the 80s and 90s: take turns on the same game while everyone else watches." },
+    { version: "0.3.0", date: "2026-12-08", title: "Couch Mode", text: "Couch gaming like in the 80s and 90s: take turns on the same game while everyone else watches." },
     { version: "0.3.0", date: "2026-12-08", title: "Controller guide", text: "See the original controller with your own buttons on it, lighting up as you press them." },
   ],
   upcoming: [

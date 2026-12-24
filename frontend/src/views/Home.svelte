@@ -1,4 +1,5 @@
 <script>
+  import { inApp } from "../lib/desktop.js";
   // Home, built to be read at a glance: pictures first, very little text.
   // Today's pick, live rooms, your recent games, what everyone's playing (a
   // wall of covers with who played them), one discovery shelf, and a single
@@ -25,7 +26,7 @@
     window.addEventListener("rcade:fav", reload);
     return () => { window.removeEventListener("rcade:played", reload); window.removeEventListener("rcade:fav", reload); };
   });
-  async function load() { data = await api.get(`/api/home?shuffle=${shuffle}`); }
+  async function load() { data = await api.get(`/api/home?shuffle=${shuffle}${inApp() ? "&desktop=1" : ""}`); }
   async function another() {
     swapping = true;
     shuffle++;

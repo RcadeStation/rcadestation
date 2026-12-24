@@ -67,7 +67,13 @@ elseif ram >= 0 then
   end)
 end
 
-local function park()
+-- Parking: the frame notifier runs while an interrupt is under way, often in the middle of the music
+-- driver; moving PC there drops the rest of that frame's update and leaves channels out of step with each
+-- other (Phantasy Star on the Master System). So at the next interrupt's vector fetch (return address and
+-- P already pushed, on the stack page at $2100 = RAM page F8; the main program's pages still mapped) the
+-- return address becomes a loop: the handler finishes and RTI lands in it. (No interrupt in 10 frames:
+-- the old way)
+local function find_loop()
   -- a loop in a ROM page as mapped now: JMP to itself (4C lo hi) or BRA to itself (80 FE)
   for page = 2, 7 do
     local mpr = cpu.state["MPR" .. page].value
@@ -78,10 +84,7 @@ local function park()
         local b0 = prog:read_u8(base + i)
         if (b0 == 0x4c and prog:read_u8(base + i + 1) == (a & 0xff) and prog:read_u8(base + i + 2) == (a >> 8))
             or (b0 == 0x80 and prog:read_u8(base + i + 1) == 0xfe) then
-          cpu.state["PC"].value = a
-          cpu.state["P"].value = cpu.state["P"].value & ~0x04
-          out:write(string.format("%.9f Z %x 1\n", now(), a))
-          return
+          return a, 1
         end
       end
     end
@@ -90,12 +93,39 @@ local function park()
   -- down from the top, interrupts push only a few bytes)
   if cpu.state["MPR1"].value == 0xf8 then
     prog:write_u8(0x1f0100, 0x80); prog:write_u8(0x1f0101, 0xfe)
-    cpu.state["PC"].value = 0x2100
-    cpu.state["P"].value = cpu.state["P"].value & ~0x04
-    out:write(string.format("%.9f Z 2100 2\n", now()))
-    return
+    return 0x2100, 2
   end
-  out:write(string.format("%.9f Z 0 0\n", now()))
+end
+park_want, park_frames = false, 0
+local function on_vector()
+  if not park_want then return end
+  park_want = false
+  local a, how = find_loop()
+  if not a then out:write(string.format("%.9f Z 0 0\n", now())); return end
+  local sp = cpu.state["S"].value & 0xff
+  prog:write_u8(0x1f0100 + ((sp + 2) & 0xff), a & 0xff)
+  prog:write_u8(0x1f0100 + ((sp + 3) & 0xff), a >> 8)
+  out:write(string.format("%.9f Z %x %d\n", now(), a, how))
+end
+local function park()
+  park_want = true
+  -- (vectors FFF6-FFFD: IRQ2, VDC, timer, NMI; logical page 7, the same in every handler)
+  local base = (cpu.state["MPR7"].value << 13) | 0x1ff6
+  tvec = prog:install_read_tap(base, base + 7, "rip_vec", function(off, data)
+    if (off & 1) == 0 then on_vector() end
+    return data
+  end)
+end
+local function park_late()
+  if not park_want then return end
+  park_frames = park_frames + 1
+  if park_frames < 10 then return end
+  park_want = false
+  local a, how = find_loop()
+  if not a then out:write(string.format("%.9f Z 0 0\n", now())); return end
+  cpu.state["PC"].value = a
+  cpu.state["P"].value = cpu.state["P"].value & ~0x04
+  out:write(string.format("%.9f Z %x %d\n", now(), a, how + 2))
 end
 
 sub = emu.add_machine_frame_notifier(function()
@@ -104,7 +134,7 @@ sub = emu.add_machine_frame_notifier(function()
     if t > maxs then out:write(string.format("%.9f E 0 0\n", t)); out:close(); m:exit() end
     return
   end
-  if firstkey and not parked then parked = true; park() end
+  if firstkey and not parked then parked = true; park() else park_late() end
   if not swapped and t > swapat + 5 then
     out:write(string.format("%.9f E 0 0\n", t)); out:close(); m:exit()
   elseif swapped and (t - t0 > maxs or (firstkey and t - last > 4) or (not firstkey and t - t0 > 10)) then

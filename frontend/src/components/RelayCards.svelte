@@ -17,7 +17,7 @@
     <div class="card rc" class:grab={o.grab} role="alertdialog" aria-label={o.grab ? "Take the controller" : "Your turn to play"}>
       {#if o.relay.game?.cover}<img src={media(o.relay.game.cover)} alt="" />{/if}
       <div class="body">
-        <div class="eyebrow">{o.grab ? "Pass the controller · up for grabs!" : "Pass the controller · your turn!"}</div>
+        <div class="eyebrow">{o.grab ? "Couch Mode · controller up for grabs!" : "Couch Mode · your turn!"}</div>
         <div class="game">{o.relay.game?.title || o.relay.title}</div>
         <div class="muted small">{o.relay.title} · {o.relay.mode === "manual" ? "hand off when you're ready" : `${o.relay.turn_min} min turn`}</div>
         <div class="muted small">{o.grab ? `First to take it plays next. After ${fmtLeft(left(o))} it goes to the next in line.` : `Start within ${fmtLeft(left(o))} or you'll be skipped this round.`}</div>

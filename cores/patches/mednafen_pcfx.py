@@ -111,3 +111,13 @@ edit(OWL, """      if (!handled)
 #endif
       if (!handled)
          DoMAC(wave, coeffs, coeff_count, I32Out);;""")
+
+# CD audio timer: loading a state turned a saved 0 into 1 ("<= 0 → 1"). The run loop keeps
+# it at 0 while CD audio is stopped, so after every rollback the CD's next event moved by a
+# cycle, and the replay drifted from the other player's machine. Load it as saved (the run
+# loop handles 0 and below itself); only a value from older states is still fixed up.
+edit("mednafen/cdrom/scsicd.cpp", """  if(cdda.CDDADiv <= 0)
+   cdda.CDDADiv = 1;
+""", """  if(cdda.CDDADiv < 0 && load < 0x0935)   /* """ + TAG + """: as saved */
+   cdda.CDDADiv = 1;
+""")

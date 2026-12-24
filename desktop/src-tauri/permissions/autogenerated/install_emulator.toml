@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-emulator"
+description = "Enables the install_emulator command without any pre-configured scope."
+commands.allow = ["install_emulator"]
+
+[[permission]]
+identifier = "deny-install-emulator"
+description = "Denies the install_emulator command without any pre-configured scope."
+commands.deny = ["install_emulator"]

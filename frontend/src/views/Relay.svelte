@@ -70,7 +70,7 @@
 </script>
 
 {#if missing}
-  <div class="page"><div class="empty">This relay doesn't exist any more. <button class="btn small" onclick={() => navigate("/multiplayer")}>Back to Multiplayer</button></div></div>
+  <div class="page"><div class="empty">This Couch Mode session doesn't exist any more. <button class="btn small" onclick={() => navigate("/multiplayer")}>Back to Multiplayer</button></div></div>
 {:else if !r}
   <div class="page"><div class="empty"><div class="spinner" style="margin:auto"></div></div></div>
 {:else}
@@ -79,7 +79,7 @@
       <div class="hero-in">
         {#if r.game?.cover}<img class="cover" src={media(r.game.cover)} alt="" />{/if}
         <div class="grow">
-          <div class="eyebrow">Pass the controller</div>
+          <div class="eyebrow">Couch Mode</div>
           <h1>{r.title}</h1>
           <div class="muted">{r.game?.title} · {r.game?.system} · {manual ? "hand off when ready" : `${r.turn_min} min turns`} · {r.next_rule === "grab" ? "whoever grabs it goes next" : "turns in queue order"}</div>
           <div class="facts">

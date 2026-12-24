@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>RcadeStation test</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; color: #eef0ff; font: 16px system-ui, sans-serif; }
+    .card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 360px; padding: 22px; border-radius: 20px;
+      background: rgba(18, 17, 58, .85); border: 1px solid rgba(255,255,255,.12); box-shadow: 0 30px 80px -20px #000; }
+    .card b { display: block; font-size: 1.2rem; margin-bottom: 10px; }
+    .row { margin: 6px 0; padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,.06); }
+    .row.on { background: linear-gradient(135deg, #2b4bff, #9a5cff); }
+    .tag { position: absolute; left: 16px; top: 16px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,.55); }
+    .dot { position: absolute; right: 30px; top: 30px; width: 30px; height: 30px; border-radius: 50%; background: #3ee6a0; animation: b 1s ease-in-out infinite alternate; }
+    @keyframes b { from { transform: translateY(0) } to { transform: translateY(40px) } }
+  </style>
+</head>
+<body>
+  <div class="tag">Web page layer (transparent) · <span id="fps">waiting for the game layer…</span></div>
+  <div class="dot"></div>
+  <div class="card"><b>Paused</b><div class="row on">Resume</div><div class="row">Save state</div><div class="row">Display</div><div class="row">Exit game</div></div>
+  <script>if (location.search.includes("game")) document.querySelector(".card").style.display = "none";</script>
+  <script>window.spikeFps = (m) => { document.getElementById("fps").textContent = "Game layer: " + m; };</script>
+</body>
+</html>

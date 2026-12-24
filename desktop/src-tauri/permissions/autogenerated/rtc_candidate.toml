@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rtc-candidate"
+description = "Enables the rtc_candidate command without any pre-configured scope."
+commands.allow = ["rtc_candidate"]
+
+[[permission]]
+identifier = "deny-rtc-candidate"
+description = "Denies the rtc_candidate command without any pre-configured scope."
+commands.deny = ["rtc_candidate"]

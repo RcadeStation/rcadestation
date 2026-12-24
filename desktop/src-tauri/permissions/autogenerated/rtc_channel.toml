@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rtc-channel"
+description = "Enables the rtc_channel command without any pre-configured scope."
+commands.allow = ["rtc_channel"]
+
+[[permission]]
+identifier = "deny-rtc-channel"
+description = "Denies the rtc_channel command without any pre-configured scope."
+commands.deny = ["rtc_channel"]

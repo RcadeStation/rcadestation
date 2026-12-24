@@ -39,7 +39,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import db, soundtest
+from . import db, ripcd, soundtest, tracknames
 from .auth import require_user
 from .config import DATA_DIR
 from .ripper import build_vgm
@@ -118,6 +118,11 @@ PROFILES = {
     # NES: the same, on the 6502's RAM; the CPU parks on a JMP to itself in the cartridge (rip_nes.lua)
     "nes": {"name": "Nintendo Entertainment System", "lua": "rip_nes.lua", "systems": {"nes", "famicom"},
             "cart": {"": "nes"}, "exts": (".nes",),
+            # (a silent title screen, Super Mario Bros. and 3: Start begins a game, and its music)
+            # (retry_env: the world stands still while a song plays, should the first rip fail: Super
+            # Mario Bros. 3 runs whole in its NMI)
+            "env": {"RIP_PRESS": ":ctrl1:joypad:JOYPAD|P1 Start", "RIP_PRESS_FROM": "10"},
+            "retry_env": {"RIP_FREEZE": "1"},
             "system": "Nintendo Entertainment System", "chip": "nes", "baseline": True, "pick": "blocks", "min_chans": 3, "first_s": 3.0,
             "cmds": list(range(0x01, 0x100)), "discover": 60, "capture_s": 330, "loop_blocks": True},
     # PC Engine / TurboGrafx-16 HuCards: the same, on the 8 KB of RAM (rip_pce.lua)
@@ -151,6 +156,17 @@ PROFILES = {
             "bios_zip": {"fds.zip": {"rp2c33a-01a.bin": "disksys.rom"}},
             "system": "Famicom Disk System", "chip": "nes", "baseline": True, "pick": "blocks", "min_chans": 3, "first_s": 3.0,
             "cmds": list(range(0x01, 0x100)), "discover": 75, "capture_s": 330, "loop_blocks": True},
+    # Game Boy (and Color): the DMG's APU (rip_gb.lua); the request byte in WRAM or HRAM, the driver in an
+    # interrupt. MAME runs the boot ROM first (the user's dmg_boot.bin); a Color-only cartridge runs on the
+    # Color, whose boot ROM MAME takes in two parts of the user's cgb_boot.bin
+    "gb": {"name": "Game Boy", "lua": "rip_gb.lua", "systems": {"gb", "gbc"},
+           "cart": {"": "gameboy"}, "exts": (".gb", ".gbc"),
+           "bios_zip": {"gameboy.zip": {"dmg_boot.bin": "dmg_boot.bin"}},
+           "cgb_only": ("gbcolor", {"gbcolor.zip": {"gbc_boot.1": "cgb_boot.bin@0:100", "gbc_boot.2": "cgb_boot.bin@200:900"}}),
+           # (a silent title screen: Start begins a game, and its music)
+           "env": {"RIP_PRESS": ":INPUTS|Start", "RIP_PRESS_FROM": "10"}, "cand_after": 0.5, "mailbox_zero": True,
+           "system": "Game Boy", "chip": "gb", "baseline": True, "pick": "blocks", "min_chans": 3, "first_s": 3.0,
+           "cmds": list(range(0x01, 0x100)), "discover": 60, "capture_s": 330, "loop_blocks": True},
     "gg": {"name": "Sega Game Gear", "lua": "rip_sms.lua", "systems": {"gg"},
            "cart": {"(Japan)": "gamegeaj", "": "gamegear"}, "exts": (".gg",), "env": {"RIP_GG": "1"},
            "system": "Sega Game Gear", "chip": "sn", "baseline": True, "pick": "blocks", "min_chans": 3, "first_s": 3.0,
@@ -219,6 +235,8 @@ def _profile_for(g: dict) -> tuple[str, dict] | None:
 
 
 def support(g: dict) -> dict:
+    if ripcd.is_cd(g):
+        return ripcd.support(g)
     if not Path(MAME).exists():
         return {"ok": False, "why": "This server has no MAME to rip with."}
     pr = _profile_for(g)
@@ -229,6 +247,11 @@ def support(g: dict) -> dict:
     bios = pr[1].get("bios")
     if bios and not (DATA_DIR / "bios" / bios).exists():
         return {"ok": False, "why": f"Ripping {pr[1]['name']} games needs {bios} in the server's BIOS folder."}
+    for files in (pr[1].get("bios_zip") or {}).values():
+        for mine in files.values():
+            fn = mine.partition("@")[0]
+            if not (DATA_DIR / "bios" / fn).exists():
+                return {"ok": False, "why": f"Ripping {pr[1]['name']} games needs {fn} in the server's BIOS folder."}
     return {"ok": True, "board": pr[1]["name"]}
 
 
@@ -360,6 +383,8 @@ def _mame(work: Path, setname: str, lua: Path, cmd: int, out: Path, max_s: int, 
             machine = [*head.split(), "-flop" if cart_f.lower().endswith(".fds") else "-cart", cart_f]
         else:
             machine = [setname]
+        if (extra or {}).get("RIP_CALLPC") or (extra or {}).get("RIP_TRACE"):
+            machine += ["-debug", "-debugger", "none"]      # (breakpoints, a trace: rip_nes.lua's call mode)
         subprocess.run(["nice", "-n", "10", MAME, *machine, "-rompath", str(work / "roms"), "-noplugins", "-video", "none", "-sound", "none",
                         "-nothrottle", "-skip_gameinfo", "-nomouse", "-seconds_to_run", str(max_s + boot_s),
                         "-nvram_directory", str(run / "nvram"), "-cfg_directory", str(run / "cfg"),
@@ -376,7 +401,7 @@ def _sweep_score(log_path: Path, chip: str = "ym2151") -> dict:
     rhythm = []         # (channel, frame) of the first notes: the same tune at another pitch or speed setting matches
     frames = set()      # (frame, note) of the first 400 notes: to see a command only carrying on the game's tune
     pitches, tone = [], [0, 0, 0, 0]    # (channel, tone) of the first notes, whenever they come: the same tune at another tempo matches
-    nesreg = {}
+    nesreg, gbreg = {}, {}
     pce_sel, pce_on, pce_f, pce_at = 0, [False] * 8, [0] * 8, [0] * 8
     fm_key, fm_f = [False] * 9, [0] * 9     # the Mark III FM unit's YM2413
     if not log_path.exists():
@@ -429,6 +454,30 @@ def _sweep_score(log_path: Path, chip: str = "ym2151") -> dict:
                 sig.append((pce_sel, pce_f[pce_sel]))
             if len(frames) < 400:
                 frames.add((round(float(p[0]) * 60), pce_sel, pce_f[pce_sel]))
+            last = t
+            if first is None:
+                first = t
+            continue
+        if chip == "gb":
+            if k != "B":
+                continue
+            gbreg[a] = d
+            if a not in (0x04, 0x09, 0x0E, 0x13) or not d & 0x80:
+                continue
+            ch = {0x04: 0, 0x09: 1, 0x0E: 2, 0x13: 3}[a]
+            if not build_vgm._gb_audible(gbreg, ch):
+                continue
+            f = gbreg.get(0x12, 0) if ch == 3 else (d & 7) << 8 | gbreg.get(a - 1, 0)
+            t = float(p[0]) - tC
+            notes += 1
+            chans.add(ch)
+            if len(rhythm) < 120:
+                rhythm.append((ch, round(t * 60)))
+                pitches.append((ch, f))
+            if len(sig) < 200:
+                sig.append((ch, f))
+            if len(frames) < 400:
+                frames.add((round(float(p[0]) * 60), ch, f))
             last = t
             if first is None:
                 first = t
@@ -616,6 +665,23 @@ def _file_sums(path: Path) -> dict:
     return {"crc32": f"{crc:08x}", "sha1": sha.hexdigest(), "size": path.stat().st_size}
 
 
+def _bios_zips(zips: dict, roms: Path) -> None:
+    """MAME's zips of the user's BIOS files: {zip: {MAME's name: the user's file, or "file@start:end" (hex)
+    for a part of it}}."""
+    import zipfile
+    for zname, files in zips.items():
+        with zipfile.ZipFile(roms / zname, "w") as z:
+            for inner, mine in files.items():
+                fn, _, part = mine.partition("@")
+                if not (DATA_DIR / "bios" / fn).exists():
+                    raise RuntimeError(f"This system needs its BIOS ({fn}) in the BIOS folder")
+                data = (DATA_DIR / "bios" / fn).read_bytes()
+                if part:
+                    a, b = (int(x, 16) for x in part.split(":"))
+                    data = data[a:b]
+                z.writestr(inner, data)
+
+
 def _copy_rom(g: dict, prof: dict, roms: Path) -> Path | None:
     """The game's files into roms/; for a console, returns the cartridge file (taken out of its zip)."""
     from .api_library import _folder_src, _full
@@ -624,13 +690,7 @@ def _copy_rom(g: dict, prof: dict, roms: Path) -> Path | None:
     if prof.get("cart"):
         if prof.get("bios"):
             shutil.copy(DATA_DIR / "bios" / prof["bios"], roms / prof["bios"])
-        for zname, files in (prof.get("bios_zip") or {}).items():       # MAME's name for the user's BIOS file
-            import zipfile
-            with zipfile.ZipFile(roms / zname, "w") as z:
-                for inner, mine in files.items():
-                    if not (DATA_DIR / "bios" / mine).exists():
-                        raise RuntimeError(f"This system needs its BIOS ({mine}) in the BIOS folder")
-                    z.write(DATA_DIR / "bios" / mine, inner)
+        _bios_zips(prof.get("bios_zip") or {}, roms)
         name = Path(g["file_name"]).name
         with src.open(rel) as fi, (roms / "game.dl").open("wb") as fo:
             shutil.copyfileobj(fi, fo)
@@ -638,14 +698,21 @@ def _copy_rom(g: dict, prof: dict, roms: Path) -> Path | None:
             import zipfile
             with zipfile.ZipFile(roms / "game.dl") as z:
                 inner = next((i for i in z.infolist() if i.filename.lower().endswith(prof["exts"])), None)
+                # (a zip holding one file named otherwise, Super Metroid.bin for the Super Famicom:
+                # it's the cartridge, as the player takes it; MAME is given the system's own extension)
+                files = [i for i in z.infolist() if not i.is_dir() and not i.filename.lower().endswith((".txt", ".nfo", ".diz", ".jpg", ".png"))]
+                ext = None
+                if not inner and len(files) == 1:
+                    inner, ext = files[0], prof["exts"][0]
                 if not inner:
                     raise RuntimeError("No cartridge image in the game's zip")
                 name = Path(inner.filename).name
-                with z.open(inner) as fi, (roms / ("cart" + Path(name).suffix.lower())).open("wb") as fo:
+                with z.open(inner) as fi, (roms / ("cart" + (ext or Path(name).suffix.lower()))).open("wb") as fo:
                     shutil.copyfileobj(fi, fo)
             (roms / "game.dl").unlink()
         else:
-            (roms / "game.dl").rename(roms / ("cart" + Path(name).suffix.lower()))
+            suf = Path(name).suffix.lower()
+            (roms / "game.dl").rename(roms / ("cart" + (suf if suf in prof["exts"] else prof["exts"][0])))
         return next(roms.glob("cart.*"))
     names = [(rel, Path(g["file_name"]).name)]
     setname = Path(g["file_name"]).stem.lower()
@@ -695,6 +762,8 @@ def _build_song(spec: dict) -> dict | None:
             return build_vgm.vgm_sn(ev, tC, tE, *meta, max_s=max_s, ti=spec.get("ti_psg", False))
         if chip == "pce":
             return build_vgm.vgm_pce(ev, tC, tE, *meta, max_s=max_s)
+        if chip == "gb":
+            return build_vgm.vgm_gb(ev, tC, tE, *meta, max_s=max_s)
         if chip == "nes":
             dmc = L / f"c{c:02x}.log.dmc"
             return build_vgm.vgm_nes(ev, tC, tE, dmc.read_bytes() if dmc.exists() else b"", *meta, max_s=max_s)
@@ -730,21 +799,52 @@ def _build_song(spec: dict) -> dict | None:
         starts = [i for i, _, _ in build_vgm._nes_notes(song)]
     if chip == "pce":
         starts = [i for i, _, _ in build_vgm._pce_notes(song)]
+    if chip == "gb":
+        starts = [i for i, _, _ in build_vgm._gb_notes(song)]
     key = hashlib.sha1(repr(song[starts[0] if starts else 0:][:3000]).encode()).hexdigest()
-    if chip in ("sn", "nes", "pce"):
+    seq: dict = {}
+    if chip in ("sn", "nes", "pce", "gb"):
         # the same tune at another pitch (a transpose setting next to the songs): which channel plays when
         notes = (build_vgm._nes_notes(song) if chip == "nes" else build_vgm._pce_notes(song) if chip == "pce"
+                 else build_vgm._gb_notes(song) if chip == "gb"
                  else sorted(build_vgm._psg_tones(song) + build_vgm._opll_notes(song)))
         tt = [e[0] for e in ev if e[0] >= tC and not (e[1] == "A" and e[2] == 0x2A)]
         if notes:
             t0 = tt[notes[0][0]]
-            ch = [n[1][1] if chip in ("nes", "pce") else n[1] for n in notes[:400]]
-            pt = [n[1][2] if chip in ("nes", "pce") else n[2] for n in notes[:400]]
+            ch = [n[1][1] if chip in ("nes", "pce", "gb") else n[1] for n in notes[:400]]
+            pt = [n[1][2] if chip in ("nes", "pce", "gb") else n[2] for n in notes[:400]]
             rkey = hashlib.sha1(repr([(c, round((tt[n[0]] - t0) * 60)) for c, n in zip(ch, notes)]).encode()).hexdigest()
             pkey = hashlib.sha1(repr(list(zip(ch, pt))).encode()).hexdigest()
             # (or at another tempo: the same notes in the same order)
             key = rkey + " " + pkey
-    return {"cmd": c, "info": info, "cut": cut, "key": key}
+            # each channel's pitches, to spot the same tune started further in (see _later_start)
+            for n in notes[:4000]:
+                seq.setdefault(n[1][1] if chip in ("nes", "pce", "gb") else n[1], []).append(n[1][2] if chip in ("nes", "pce", "gb") else n[2])
+    return {"cmd": c, "info": info, "cut": cut, "key": key, "seq": seq}
+
+
+def _later_start(t: dict, kept: list) -> bool:
+    """The same tune as a longer one, started further in: its busiest channel's first 32 notes sit
+    in that channel of a kept song, past its start (Super Mario Bros. 2 by the wrong byte: a song's
+    position, so every command played one tune from later and later on)."""
+    seq = t.get("seq") or {}
+    if not seq:
+        return False
+    ch = max(seq, key=lambda k: len(seq[k]))
+    # (all of it, up to 200 notes: a song sharing a phrase with another isn't it; Super Mario
+    # Bros. 3's 05 and 0b share 32 notes with others and are songs of their own)
+    head = seq[ch][:200]
+    if len(head) < 32:
+        return False
+    n = len(head)
+    for k in kept:
+        other = (k.get("seq") or {}).get(ch) or []
+        if k["info"]["length_s"] <= t["info"]["length_s"] - 1:
+            continue
+        for i in range(1, len(other) - n + 1):
+            if other[i:i + n] == head:
+                return True
+    return False
 
 
 def _bra_self(cart: Path) -> int | None:
@@ -1049,7 +1149,7 @@ def _discover_sms(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: 
     _mame(work, machine, lua, 0, L / "disc.log", prof["discover"], {"RIP_DISCOVER": "1", **(prof.get("env") or {})}, 5)
     if not (L / "disc.log").exists():
         raise RuntimeError("MAME couldn't run this game")
-    M, K, R = {}, [], 0.0
+    M, K, R, S = {}, [], 0.0, None
     for line in (L / "disc.log").read_text(errors="replace").splitlines():
         p = line.split()
         try:
@@ -1057,6 +1157,8 @@ def _discover_sms(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: 
                 R = float(p[0]); M = {}
             elif len(p) == 4 and p[1] == "M":
                 M.setdefault(int(p[2], 16), []).append((float(p[0]), int(p[3], 16)))
+            elif len(p) == 4 and p[1] == "S":         # (Game Boy: the stack, deepest and top seen at frame time)
+                S = (int(p[2], 16), int(p[3], 16))
             elif len(p) >= 3 and p[1] == "K":
                 K.append((float(p[0]), int(p[2], 16)))
         except ValueError:
@@ -1073,28 +1175,46 @@ def _discover_sms(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: 
         if len(set(near)) >= 3 and (len(near) >= 30 or any(tk + 8 < tj <= tk + 12 for tj, _ in K)):
             onsets.append(tk)
     found = {}
+    # (after: a jingle that runs straight into the music: Super Mario Land's start sound, then the
+    # level's tune asked for 0.25 s later)
+    after = prof.get("cand_after", 0.0)
     for o in onsets[:3]:
         for a, ws in M.items():
             if chip == "nes" and 0x100 <= a < 0x200:       # (the 6502's stack)
+                continue
+            if S is not None and S[0] - 0x20 <= a <= S[1] + 0x10:
                 continue
             before = [x for x in ws if x[0] <= o]
             if not before or len(before) > 8:
                 continue
             for i, (t, v) in enumerate(ws):
-                if v and o - 1.0 <= t <= o and (a, v) not in found:
+                if v and o - 1.0 <= t <= o + after and (a, v) not in found:
                     nxt = ws[i + 1][0] - t if i + 1 < len(ws) else 99.0
                     # cleared soon (a mailbox) first, and first of those one the driver takes on its next
                     # frame, a few ms on (not a byte the game's own code rewrites within microseconds)
                     # (and set a few ms before the first note: the driver's channel state is written right at it)
-                    found[(a, v)] = (nxt > 0.1, not 0.002 < nxt, not o - t > 0.005, len(before), t)
+                    # (after the onset: set right at one of the notes then)
+                    at_note = (not o - t > 0.005) if t <= o else any(abs(tk - t) <= 0.005 for tk, _ in K if tk < t + 0.01)
+                    key = (nxt > 0.1, not 0.002 < nxt, at_note, len(before), t)
+                    if prof.get("mailbox_zero"):
+                        # (a request the driver clears back to 0 on taking it, first: a level's start
+                        # changes hundreds of bytes in the same second, Super Mario Land's DFE8 among them)
+                        key = (not (nxt <= 0.1 and i + 1 < len(ws) and ws[i + 1][1] == 0),) + key
+                    found[(a, v)] = key
     # (80: a game that clears its RAM a byte at a time at boot leaves dozens of bytes set once just
     # before the music, ahead of the request byte the game has set before: Wonder Boy on the SG-1000)
+    if os.environ.get("RIP_TEST_ADDR"):        # (testing only: one address, to try a ripper change on a known byte)
+        found = {k: v for k, v in found.items() if k[0] == int(os.environ["RIP_TEST_ADDR"], 16)}
     cands = sorted(found.items(), key=lambda kv: kv[1])[:80]
-    if not cands:
+    if not cands and chip not in ("nes", "gb"):      # (those still have the routine to look for: _calls)
         raise RuntimeError("Couldn't find where this game asks its sound driver for songs")
-    park = _jr_self(Path(machine.split(" -cart ", 1)[1]), prof.get("park_base", 0)) if chip == "sn" else None     # (rip_nes.lua finds its own)
+    park = _jr_self(Path(machine.split(" -cart ", 1)[1]), prof.get("park_base", 0)) if chip in ("sn", "gb") else None     # (rip_nes.lua finds its own)
 
     def values(a, v):
+        if v & (v - 1) == 0:
+            # one bit set: a request where each bit is a song (The Legend of Zelda's 600, Super Mario
+            # Bros.' FB): the other bits
+            return [1 << b for b in range(8) if 1 << b != v][:7]
         own = [x for _, x in M.get(a, ()) if x not in (0, v)]
         return list(dict.fromkeys(x for x in own + [v ^ 1, (v + 1) & 0xFF, (v + 2) & 0xFF, 0x81, 0x85, 0x01] if x and x != v))[:7]
 
@@ -1132,12 +1252,87 @@ def _discover_sms(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: 
     def mailbox(k):
         return not found.get((k[0], k[1]), (True,))[0]
     ranked = sorted(score, key=lambda k: (min(len(score[k]), 3), mailbox(k), len(score[k]), -len(M.get(k[0], ())), -k[2]), reverse=True)
-    if not ranked or len(score[ranked[0]]) < 2:
+    opts = []
+    if ranked and len(score[ranked[0]]) >= 2:
+        # runners-up: the bytes the game changes least first (a request byte, not a channel's state)
+        rest = sorted((k for k in ranked[1:] if len(score[k]) >= 2), key=lambda k: (len(M.get(k[0], ())), -len(score[k])))
+        # (a byte where each bit is a song: only those 8 values, not their mixtures)
+        # (when the game itself put 2+ different single bits there: Metroid's 642 takes other numbers too)
+        def bits_only(k):
+            own = {x for _, x in M.get(k[0], ()) if x}
+            return len(own) >= 2 and all(x & (x - 1) == 0 for x in own)
+        opts = [({**env_of(*k), "boot": int(k[2]) + 5, **({"cmds": [1 << b for b in range(8)]} if bits_only(k) else {})},
+                 len(score[k])) for k in [ranked[0], *rest[:4]]]
+        # bytes where each bit is a song cost 8 commands to try, not 255: all of those that picked
+        # 3+ tunes go on the list too (The Legend of Zelda's 600, behind bytes that scored higher)
+        shown = {(o["RIP_RAM"], o["RIP_RVAL"]) for o, _ in opts}
+        opts += [({**env_of(*k), "boot": int(k[2]) + 5, "cmds": [1 << b for b in range(8)]}, len(score[k])) for k in ranked
+                 if k[1] & (k[1] - 1) == 0 and len(score[k]) >= 3 and (f"{k[0]:x}", f"{k[1]:x}") not in shown][:12]
+    if chip in ("nes", "gb") and not os.environ.get("RIP_TEST_ADDR"):
+        # games that ask by calling a routine with the song in A (Castlevania's C187, Mega Man 2,
+        # Kirby's Dream Land): their songs from the routine; the better of the two ways first
+        calls = _calls(gid, work, machine, lua, L, prof, workers, onsets[:2], {"RIP_PARK": f"{park:x}"} if park is not None else {})
+        opts = sorted(opts + calls, key=lambda o: -o[1])
+    if not opts:
         raise RuntimeError("Couldn't find where this game asks its sound driver for songs")
-    # runners-up: the bytes the game changes least first (a request byte, not a channel's state)
-    rest = sorted((k for k in ranked[1:] if len(score[k]) >= 2), key=lambda k: (len(M.get(k[0], ())), -len(score[k])))
-    opts = [{**env_of(*k), "boot": int(k[2]) + 5} for k in [ranked[0], *rest[:4]]]
+    # (the costly ones: 6 at most; the 8-command ones besides)
+    full = [o for o, _ in opts if "cmds" not in o][:6]
+    opts = [o for o, _ in opts if "cmds" in o or o in full]
     return {**opts[0], "alts": opts[1:]}
+
+
+def _calls(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: dict, workers: int, onsets: list, more: dict) -> list:
+    """[(env, tunes)]: the routines the game calls in the second before its music starts, each with the
+    song it passed in A swapped for others; one where different values play different music is
+    how this game asks for songs (rip_nes.lua's call mode)."""
+    import collections
+    pairs = {}
+    for o in onsets:
+        tf = L / f"trace{o:.0f}.log"
+        _mame(work, machine, lua, 0, L / "tdisc.log", int(o) + 2,
+              {"RIP_DISCOVER": "1", **(prof.get("env") or {}), "RIP_TRACE": str(tf), "RIP_T0": f"{max(0.0, o - 0.6):.3f}", "RIP_T1": f"{o + 0.02:.3f}"}, 5)
+        if not tf.exists():
+            continue
+        n, vals = collections.Counter(), collections.defaultdict(list)
+        with open(tf, errors="replace") as f:
+            for line in f:
+                # (the 6502's jsr; the Game Boy's call, conditional ones too)
+                mt = re.match(r"([0-9A-F]{2}) ([0-9A-F]{4}): (?:jsr|call) (?:\w+,\s*)?\$([0-9a-fA-F]{4})$", line.strip())
+                if mt:
+                    n[mt[3].lower()] += 1
+                    vals[mt[3].lower()].append(int(mt[1], 16))
+        tf.unlink(missing_ok=True)
+        for t, k in n.items():
+            if k <= 40:              # (not the frame's own routines, called every frame)
+                for v in list(dict.fromkeys(reversed(vals[t])))[:3]:
+                    pairs.setdefault((int(t, 16), v), o)
+    if not pairs:
+        return []
+
+    def env_of(t, v, o):
+        return {**(prof.get("env") or {}), **more, "RIP_CALLPC": f"{t:x}", "RIP_CALLV": f"{v:x}", "RIP_SWAPAT": f"{max(0.0, o - 1.0):.6f}"}
+
+    def one(job):
+        (t, v), c = job
+        o = pairs[(t, v)]
+        p = L / f"c{t:x}_{v:02x}_{c:02x}.log"
+        _mame(work, machine, lua, c, p, 12, env_of(t, v, o), int(o) + 5)
+        sc = _sweep_score(p, prof["chip"]) if p.exists() else None
+        p.unlink(missing_ok=True)
+        Path(str(p) + ".dmc").unlink(missing_ok=True)
+        return (t, v), bool(sc) and sc["notes"] >= MIN_YM_NOTES and sc["chans"] >= 3 and sc["last"] >= 9.0, sc and (sc["rsig"], sc["psig"])
+
+    jobs = [(k, (k[1] + d) & 0xFF) for k in pairs for d in (1, 2, 3, -1, -2, 5)]
+    with ThreadPoolExecutor(workers) as ex:
+        res = list(ex.map(one, jobs))
+    both: dict = {}
+    for k, ok, sig in res:
+        if ok:
+            both.setdefault(k, []).append(sig)
+    score = {k: min(len({r for r, _ in v}), len({p for _, p in v})) for k, v in both.items()}
+    log.info("rip %s: call candidates %s", gid, {f"{k[0]:x}({k[1]:02x})": v for k, v in sorted(score.items(), key=lambda kv: -kv[1])[:8]})
+    best = sorted((k for k in score if score[k] >= 2), key=lambda k: -score[k])[:3]
+    return [({**env_of(*k, pairs[k]), "boot": int(pairs[k]) + 5}, score[k]) for k in best]
 
 
 def _discover_os7(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: dict, workers: int) -> dict:
@@ -1179,14 +1374,83 @@ def _discover_os7(gid: int, work: Path, machine: str, lua: Path, L: Path, prof: 
             "RIP_SWAPAT": f"{t0:.6f}", "RIP_OWN": f"{own:x}", "boot": int(t0) + 5, "cmds": list(range(1, len(groups) + 1))}
 
 
+def _rip_cd(gid: int, g: dict):
+    """A disc's CD audio tracks (ripcd.py)."""
+    from .systems import BY_ID
+    with tempfile.TemporaryDirectory(dir=DATA_DIR, prefix="rip-") as td:
+        _set(gid, state="running", step="Copying the disc", pct=2, started=time.time())
+        files, tracks, image = ripcd.rip(gid, g, _set, Path(td))
+        _set(gid, step="Adding it to Sound Test", pct=92)
+        soundtest.add_pack(gid, files, "RcadeStation ripper", "", status(gid).get("by", ""))
+        VERSION = getattr(sys.modules.get(__package__ + ".main"), "VERSION", "")
+        started = (status(gid) or {}).get("started") or time.time()
+        _set(gid, step="Checking the disc", pct=94)
+        rip = {"board": BY_ID[g["system_id"]].name if g["system_id"] in BY_ID else "CD", "set": Path(g["file_name"]).stem,
+               "ripped": int(time.time()), "file": Path(g["file_name"]).name, "took_s": int(time.time() - started),
+               "format": "CD audio", "ripper": VERSION, "rom": _file_sums(image), "title_file": None, "tracks": tracks}
+        soundtest.update_pack_meta(gid, {"rip": rip, "names": {"status": "none"},
+                                         "aside": {t["file"]: t["aside"] for t in tracks if t.get("aside")}})
+    _set(gid, step="Looking up the track names", pct=96)
+    failed = False
+    try:
+        # (only the music: a cutscene's length would match some album song by chance)
+        sug = names_for(g["title"], {**rip, "tracks": [t for t in tracks if not t.get("aside")]}, gid)
+    except Exception as e:
+        log.warning("track name lookup for %s: %s", gid, e)
+        sug, failed = None, True
+    if sug:
+        soundtest.update_pack_meta(gid, {"names": {"status": "suggested", **sug}})
+    elif failed:
+        soundtest.update_pack_meta(gid, {"names": {"status": "lookup_failed"}})
+    music = sum(1 for t in tracks if not t.get("aside"))
+    msg = (f"{music} songs added" + (f", {len(tracks) - music} voice or sound tracks set aside" if music < len(tracks) else "")
+           + (" — track names found, waiting for a curator" if sug else ""))
+    _set(gid, state="done", step=msg, pct=100, tracks=music)
+    log.info("rip %s done: %s", gid, msg)
+
+
 def _rip(gid: int):
     g = db.q1("SELECT * FROM games WHERE id=?", (gid,))
     if not g:
         raise RuntimeError("That game is no longer in the library")
+    if ripcd.is_cd(g):
+        return _rip_cd(gid, g)
     pr = _profile_for(g)
     if not pr:
         raise RuntimeError(support(g)["why"])
     _, prof = pr
+    try:
+        return _rip_next(gid, g, prof)
+    except RuntimeError as e:
+        # a second way, for the games the first doesn't suit (the NES: the world stood still while
+        # a song plays, for Super Mario Bros. 3, which runs whole in its NMI; Metroid rips without)
+        if not prof.get("retry_env"):
+            raise
+        log.info("rip %s: %s; trying again with %s", gid, e, prof["retry_env"])
+        _set(gid, step="Trying another way", pct=3)
+        return _rip_next(gid, g, {**prof, "env": {**(prof.get("env") or {}), **prof["retry_env"]}})
+
+
+def _rip_next(gid: int, g: dict, prof: dict):
+    """_rip_cart, going on to the discovery's next candidate when one's songs are no soundtrack."""
+    start, found = 0, None
+    while True:
+        try:
+            return _rip_cart(gid, g, prof, start, found)
+        except _NextCandidate as n:
+            log.info("rip %s: %s; the next candidate (%d)", gid, n, n.start)
+            start, found = n.start, n.found
+
+
+class _NextCandidate(Exception):
+    """The songs one way of asking gave turned out to be no soundtrack: the next way, with what the
+    discovery found kept (it takes minutes)."""
+    def __init__(self, start: int, found: dict, why: str):
+        super().__init__(why)
+        self.start, self.found = start, found
+
+
+def _rip_cart(gid: int, g: dict, prof: dict, start: int = 0, found: dict | None = None):
     lua = HERE / prof["lua"]
     setname = Path(g["file_name"]).stem.lower()
     workers = max(1, min(6, (os.cpu_count() or 2) // 2))
@@ -1205,13 +1469,17 @@ def _rip(gid: int):
             # (by system first: a TurboGrafx-16 HuCard needs the US machine, its zip may carry no region)
             drv = ((prof.get("cart_sys") or {}).get(g["system_id"])
                    or next(d for tag, d in prof["cart"].items() if tag in g["file_name"]))
+            if prof.get("cgb_only") and cart.read_bytes()[0x143:0x144] == b"\xc0":     # a Color-only cartridge
+                drv, zips = prof["cgb_only"]
+                _bios_zips(zips, work / "roms")
             setname = f"{drv} -cart {cart}"
             if " -sgexp fm" in drv:
                 _ym2413_instruments(work / "roms")
             _set(gid, step="Finding where the game asks for its songs", pct=3)
             env0 = dict(env)
-            disc = _discover_os7 if prof.get("os7") else {"spc": _discover_snes, "sn": _discover_sms, "nes": _discover_sms, "pce": _discover_sms}.get(chip, _discover_md)
-            env.update(disc(gid, work, setname, lua, L, prof, workers))
+            disc = _discover_os7 if prof.get("os7") else {"spc": _discover_snes, "sn": _discover_sms, "nes": _discover_sms, "pce": _discover_sms, "gb": _discover_sms}.get(chip, _discover_md)
+            found = found or disc(gid, work, setname, lua, L, prof, workers)
+            env.update({k: (list(v) if isinstance(v, list) else v) for k, v in found.items()})
             boot = int(env.pop("boot"))
             cmds = env.pop("cmds", cmds)
             nobase = env.pop("nobase", None)
@@ -1244,10 +1512,11 @@ def _rip(gid: int):
                 log.info("rip %s: driver calibration %s -> %s", gid, hits, env)
 
         # 1. sweep: try every sound command briefly
-        for attempt in range(len(alts) + 1):
+        for attempt in range(start, len(alts) + 1):
           if attempt:
             alt = dict(alts[attempt - 1])
             boot = int(alt.pop("boot"))
+            cmds = alt.pop("cmds", prof.get("cmds", list(range(256))))
             nobase = alt.pop("nobase", None)
             env = {**env0, **alt}
             log.info("rip %s: one tune under every command, trying the next candidate %s", gid, env)
@@ -1336,7 +1605,7 @@ def _rip(gid: int):
                       own = best if best is not None and overlap(scores[best]) >= 0.9 else own
                   scores = {c: s for c, s in scores.items() if c == own or c not in gone}
                   log.info("rip %s: %d commands only carry on the game's own tune", gid, len(cmds) - len(scores))
-          if chip in ("spc", "sn", "nes", "pce"):
+          if chip in ("spc", "sn", "nes", "pce", "gb"):
               # one tune, note for note, under more than half the commands: the game's own carrying on
               # (Final Fantasy III's title song, once the request at full volume is ours): not a song
               played = [str(sc["sig"]) for sc in scores.values() if sc["notes"] >= MIN_YM_NOTES]
@@ -1353,13 +1622,13 @@ def _rip(gid: int):
               raise RuntimeError("No music found among the game's sound commands")
           # music under (nearly) every command: the game's own tune never stopped, or the wrong byte. A
           # console soundtrack can be big (Final Fantasy III: 84 songs of 255 numbers)
-          too_many = len(music) > (len(cmds) // 2 if chip in ("spc", "sn", "nes", "pce") else 64)
-          if too_many and chip in ("spc", "sn", "nes", "pce") and attempt < len(alts):
+          too_many = len(music) > (len(cmds) // 2 if chip in ("spc", "sn", "nes", "pce", "gb") else 64)
+          if too_many and chip in ("spc", "sn", "nes", "pce", "gb") and attempt < len(alts):
               continue          # the wrong byte: try the next
           if too_many:
               raise RuntimeError("The game kept playing its own music, so its songs couldn't be told apart (its board profile needs adjusting)")
           # one tune under every command (the wrong byte): the runner-up, if there is one
-          if chip in ("spc", "sn", "nes", "pce") and attempt < len(alts):
+          if chip in ("spc", "sn", "nes", "pce", "gb") and attempt < len(alts):
               tunes = {scores[c].get("rsig") or scores[c]["sig"] for c in music}
               played = [str(sc["sig"]) for sc in scores.values() if sc["notes"] >= MIN_YM_NOTES]
               common = max((played.count(x) for x in set(played)), default=0)     # (after the drop above)
@@ -1403,7 +1672,7 @@ def _rip(gid: int):
                 if t["cut"]:
                     log.info("rip %s: %02x never looped, kept as a %d s excerpt", gid, t["cmd"], EXCERPT_S)
                 ks = t["key"].split()
-                if chip in ("sn", "nes", "pce"):
+                if chip in ("sn", "nes", "pce", "gb"):
                     # the same tune with a setting changed (pitch, tempo, instrument: Golden Axe Warrior,
                     # Mega Man 2): the same length, loop and number of notes
                     i = t["info"]
@@ -1412,6 +1681,15 @@ def _rip(gid: int):
                     continue
                 seen.update(ks)
                 tracks.append(t)
+            # longest first: a tune started further in is a piece of a longer one already kept
+            if chip in ("sn", "nes", "pce", "gb"):
+                kept = []
+                for t in sorted(tracks, key=lambda t: -t["info"]["length_s"]):
+                    if _later_start(t, kept):
+                        log.info("rip %s: %02x is another song started further in, left out", gid, t["cmd"])
+                    else:
+                        kept.append(t)
+                tracks = [t for t in tracks if t in kept]
             if prof.get("loop_blocks") and any(t["info"]["loop_s"] for t in tracks):
                 # a run of neighbouring commands where nothing loops is the sound effects (Shinobi III's C8-D6
                 # use 3+ channels for 4-7 s); jingles sit among the songs, which loop
@@ -1426,12 +1704,29 @@ def _rip(gid: int):
                 raise RuntimeError("The music commands didn't give any songs")
             # (ColecoVision: the game restarts a tune itself when it ends, and the rip keeps the game's
             # calls out, so its songs play once)
-            if cart and not prof.get("os7") and sum(1 for t in tracks if t["info"]["loop_s"]) < 2 and len(tracks) >= 3:
+            nloop = sum(1 for t in tracks if t["info"]["loop_s"])
+            # (or half of it plays on and on without looping or ending, on the 8-bit consoles: Mega Man 2 by the
+            # wrong routine, 5 of 9. Tetris's jingles end, so they count; ToeJam & Earl's funk on the Mega
+            # Drive rarely loops)
+            if cart and not prof.get("os7") and len(tracks) >= 3 and (nloop < 2 or (len(tracks) >= 4 and sum(1 for t in tracks if t["cut"]) >= len(tracks) / 2 and chip in ("nes", "gb", "pce", "sn"))):
                 # game music loops: commands that only give short pieces are something else
+                if found and attempt < len(alts):
+                    raise _NextCandidate(attempt + 1, found, "None of what was found loops like music: this game's sound driver isn't supported yet")
                 raise RuntimeError("None of what was found loops like music: this game's sound driver isn't supported yet")
+            loops = [round(t["info"]["loop_s"]) for t in tracks if t["info"]["loop_s"]]
+            same = max((sum(1 for x in loops if abs(x - y) <= 1) for y in set(loops)), default=0)
+            if cart and ((same >= 4 and same >= 0.75 * len(tracks)) or (len(tracks) >= 2 and same == len(tracks))):
+                # most "songs" loop at one length: the game's own tune under every command, sound effects
+                # over it (Mega Man 2: eight of them at 94 s; Super Mario Bros. by the wrong byte: 23 at
+                # 86 s). Not published: a soundtrack of one tune is no soundtrack
+                if found and attempt < len(alts):
+                    raise _NextCandidate(attempt + 1, found, "The game kept playing its own music under every command: this game's sound driver isn't supported yet")
+                raise RuntimeError("The game kept playing its own music under every command: this game's sound driver isn't supported yet")
             if cart and len(tracks) < prof.get("min_songs", 3):
                 # a console game has more songs than that: the request found was something else
                 # (Thunder Force II, Sonic 3D Blast's old duplicate check, Contra III)
+                if found and attempt < len(alts):
+                    raise _NextCandidate(attempt + 1, found, f"Only {len(tracks)} song{'s' if len(tracks) > 1 else ''} found: this game's sound driver isn't supported yet")
                 raise RuntimeError(f"Only {len(tracks)} song{'s' if len(tracks) > 1 else ''} found: this game's sound driver isn't supported yet")
 
             # the song the game asked for itself first: its title song, as a soundtrack album starts
@@ -1456,6 +1751,8 @@ def _rip(gid: int):
                "file": Path(g["file_name"]).name, "took_s": int(time.time() - started), "tried": len(sc) or None,
                "format": "SPC" if chip == "spc" else "VGM", "ripper": VERSION, "mame": _mame_version(),
                "rom": _file_sums(cart) if cart else None,
+               # (where the game takes its song number: the name list checks it's the same numbering)
+               "request": env.get("RIP_RAM") or env.get("RIP_RAMQ") or env.get("RIP_QUEUE") or None,
                # the song the game asked for by itself in its attract mode: its title song
                "title_file": tracks[0]["file"] if cart and own is not None and tracks and tracks[0]["cmd"] == own else None,
                "tracks": [{"file": t["file"], "cmd": t["cmd"], "length_s": round(t["info"]["length_s"], 2),
@@ -1467,7 +1764,7 @@ def _rip(gid: int):
     _set(gid, step="Looking up the track names", pct=96)
     failed = False
     try:
-        sug = suggest_names(g["title"], rip["tracks"], _pack_chips(gid), rip.get("title_file"))
+        sug = names_for(g["title"], rip, gid)
     except Exception as e:
         log.warning("MusicBrainz lookup for %s: %s", gid, e)
         sug, failed = None, True
@@ -1518,6 +1815,31 @@ VERSION_NOTE = re.compile(r"\b(extended|arrange[d]?|remix|mix|version|edit|live|
 NOT_SONG = re.compile(r"\b(arrange[d]?|remix|voice|s e|sound effects?|se collection|sfx|karaoke|drama)\b")
 
 
+# words an album's title may put before the game's name ("Game Sound Museum Famicom Edition ND Super
+# Mario Bros. 3", "Music of Chrono Trigger", "Discogs: Koji Kondo - Super Mario Bros.")
+ALBUM_WORDS = set("""original game sound soundtrack soundtracks ost music musics of from the a museum famicom edition nd
+nintendo disk system collection complete vol volume best selection video gsm music s official records
+pc engine mega drive genesis master arcade gb gameboy boy nes snes super""".split())
+
+
+def _names_game(g: str, title: str) -> bool:
+    """The album is this game's: its name as whole words, after nothing but album words (not "New
+    Super Mario Bros. 2" for Super Mario Bros. 2). An artist's name before " - " doesn't count."""
+    t = _norm(title.split(" - ", 1)[1] if " - " in title else title)
+    m = re.search(rf"(?:^| ){re.escape(g)}(?: |$)", t)
+    if not m:
+        m = re.search(rf"(?:^| ){re.escape(g)}(?: |$)", _norm(title))
+        t = _norm(title)
+    if not m:
+        return False
+    before = t[:m.start()].split()
+    after = t[m.end():].split()
+    if after and re.fullmatch(r"\d{1,2}|ii|iii|iv|v|vi|vii|viii|ix|x", after[0]):
+        return False                  # a sequel's (Sonic the Hedgehog 2 for Sonic the Hedgehog)
+    # (a word of the game's name itself may repeat: "Super" in "Super Mario Bros.")
+    return all(w in ALBUM_WORDS for w in before) and not (before and before[-1] == "super" and not g.startswith("super"))
+
+
 def _album_len(t: dict) -> float:
     """How long a song usually runs on a soundtrack album: the intro, the loop twice, a fade."""
     if t.get("loop_s"):
@@ -1528,7 +1850,7 @@ def _album_len(t: dict) -> float:
 def _mb_albums(g: str) -> list[dict]:
     """MusicBrainz soundtrack releases named after the game: their songs, with lengths."""
     res = _mb("release/", query=f'release:"{g}" AND secondarytype:soundtrack', limit=15)
-    cands = [r for r in res.get("releases", []) if g in _norm(r.get("title", "")) and r.get("score", 0) >= 60]
+    cands = [r for r in res.get("releases", []) if _names_game(g, r.get("title", "")) and r.get("score", 0) >= 60]
     out = []
     for r in cands[:6]:
         rel = _mb(f"release/{r['id']}", inc="recordings")
@@ -1576,7 +1898,7 @@ def _wiki_text(s: str) -> str:
 
 def _wiki_albums(g: str, game: str) -> list[dict]:
     hits = _wiki(action="query", list="search", srsearch=f'"{game}" soundtrack', srlimit=6).get("query", {}).get("search", [])
-    pages = [h["title"] for h in hits if g in _norm(h["title"])][:3]
+    pages = [h["title"] for h in hits if _names_game(g, h["title"])][:3]
     out = []
     for page in pages:
         try:
@@ -1619,6 +1941,64 @@ def _wiki_albums(g: str, game: str) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ Discogs
+# Opt-in: Discogs' database search needs a personal access token (discogs.com › Settings › Developers),
+# which the server's owner pastes in Settings; without one this source is skipped. Its API terms give
+# a personal licence to the data and ask for no tricks around the rate limit (60 a minute signed in):
+# one request a second here. Only song titles and lengths are read (no images); names taken from it
+# carry the release as their source, "Data provided by Discogs", with a link back.
+_dc_last = 0.0
+
+
+def _dc(path: str, **params) -> dict:
+    global _dc_last
+    tok = (db.get_setting("discogs_token") or "").strip()
+    for attempt in range(3):
+        wait = 1.05 - (time.time() - _dc_last)
+        if wait > 0:
+            time.sleep(wait)
+        _dc_last = time.time()
+        r = httpx.get(f"https://api.discogs.com/{path}", params=params, timeout=20,
+                      headers={"User-Agent": UA, "Authorization": f"Discogs token={tok}"})
+        if r.status_code == 429 and attempt < 2:      # over the limit: wait out the minute's window
+            time.sleep(20 * (attempt + 1))
+            continue
+        r.raise_for_status()
+        return r.json()
+
+
+def _dc_len(d: str) -> float:
+    m = re.match(r"(?:(\d+):)?(\d+):(\d\d)$", (d or "").strip())
+    return int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) if m else 0
+
+
+def _discogs_albums(g: str, game: str) -> list[dict]:
+    if not (db.get_setting("discogs_token") or "").strip():
+        return []
+    res = _dc("database/search", q=game, type="release", style="Video Game Music", per_page=15)
+    cands = [r for r in res.get("results", []) if _names_game(g, r.get("title", ""))]
+    out = []
+    for r in cands[:4]:
+        rel = _dc(f"releases/{r['id']}")
+        album = []
+        def add(t):
+            title = t.get("title", "")
+            if not title or NOT_SONG.search(_norm(title)):
+                return
+            album.append({"title": title, "length": _dc_len(t.get("duration", ""))})
+        for t in rel.get("tracklist", []):
+            if t.get("type_") == "index":
+                for st in t.get("sub_tracks", []):
+                    add(st)
+            elif t.get("type_", "track") == "track":
+                add(t)
+        if album:
+            out.append({"source": "Discogs", "release": rel.get("title", r.get("title", "")),
+                        "url": rel.get("uri") or f"https://www.discogs.com/release/{r['id']}",
+                        "album": album, "tagged": False, "licence": "Data provided by Discogs"})
+    return out
+
+
 FM_CHIPS = {"YM2413", "YM2612", "YM2151", "YM2203", "YM2608", "YM2610", "YM2610B", "YM3812", "YM3526", "Y8950", "YMF262"}
 _VER = re.compile(r"\s*[\(\[]([^)\]]*)[\)\]]\s*$")
 
@@ -1636,9 +2016,33 @@ def _pack_chips(gid: int) -> set:
     return {c for t in idx.get("tracks", []) for c in t.get("chips", [])}
 
 
+def names_for(game: str, rip: dict, gid: int) -> dict | None:
+    """Names for a rip: the name list's (approved before for this very cartridge: exact) over the
+    album match's guesses."""
+    known = tracknames.lookup(rip)
+    try:
+        sug = suggest_names(game, rip["tracks"], _pack_chips(gid), rip.get("title_file"))
+    except Exception:
+        if not known:
+            raise
+        sug = None
+    if not known:
+        return sug
+    sug = dict(sug or {"source": "RcadeStation name list"})
+    s = dict(sug.get("suggest") or {})
+    # (the list's order is the approved one; an album's positions are another scale: not mixed)
+    if any("pos" in k for k in known.values()):
+        s = {f: {kk: vv for kk, vv in v.items() if kk != "pos"} for f, v in s.items()}
+    for f, k in known.items():
+        s[f] = {"title": k["title"], "sure": 1.0, **({"pos": k["pos"]} if "pos" in k else {})}
+    sug["suggest"] = s
+    sug["known"] = len(known)
+    return sug
+
+
 def suggest_names(game: str, tracks: list[dict], chips: set | None = None, title_file: str | None = None) -> dict | None:
     """Real song names for a rip ("Track 1"...): the soundtrack album whose songs best fit the ripped
-    songs' lengths, from MusicBrainz and then Wikipedia's soundtrack articles.
+    songs' lengths, from MusicBrainz, Wikipedia's soundtrack articles and (with a token) Discogs.
     A length only names a song when nothing else could fit it: songs of the same length (a sound driver
     often loops every song on the same bar grid) can't be told apart, so those stay unnamed for a
     curator to pick from the album's list. The song the game played by itself is its title song."""
@@ -1646,7 +2050,8 @@ def suggest_names(game: str, tracks: list[dict], chips: set | None = None, title
     if not g:
         return None
     albums = []
-    for fetch in (lambda: _mb_albums(g), lambda: _wiki_albums(g, re.sub(r"\s*\(.*?\)|\s*\[.*?\]", "", game).strip())):
+    plain = re.sub(r"\s*\(.*?\)|\s*\[.*?\]", "", game).strip()
+    for fetch in (lambda: _mb_albums(g), lambda: _wiki_albums(g, plain), lambda: _discogs_albums(g, plain)):
         try:
             albums += fetch()
         except Exception as e:      # one source down: the other may still have it
@@ -1683,7 +2088,16 @@ def suggest_names(game: str, tracks: list[dict], chips: set | None = None, title
         if not best or score > best[0]:
             best = (score, alb, match, cost)
     if not best:
-        return None
+        # no album with lengths that fit (Discogs often lists none): the first one named after the game
+        # still gives a curator its song names to pick from by ear
+        # (only an album with no lengths at all: one whose lengths didn't fit is another game's)
+        alb = next((a for a in albums if a["album"] and not any(t["length"] for t in a["album"])), None)
+        if not alb:
+            return None
+        out = {k: alb[k] for k in ("source", "release", "url", "licence") if k in alb}
+        out["suggest"] = {}
+        out["album"] = list(dict.fromkeys(a["title"] for a in alb["album"]))
+        return out
     _, alb, match, cost = best
     album = alb["album"]
     # only a clear fit names a song: no other album song nearly as close, and no other ripped song
@@ -1748,6 +2162,28 @@ class NamesIn(BaseModel):
     titles: dict[str, str]
 
 
+class AsideIn(BaseModel):
+    file: str
+    aside: bool
+
+
+@router.post("/games/{gid}/aside")
+def set_aside(gid: int, body: AsideIn, user=Depends(require_user)):
+    """A curator's call on one track: not music (set aside, not played), or music after all."""
+    if not soundtest._can_manage(user):
+        raise HTTPException(403, "Only curators and admins can do that")
+    idx = soundtest.index_for(gid)
+    if not idx or body.file not in {t["file"] for t in idx["tracks"] + idx.get("aside", [])}:
+        raise HTTPException(404, "No such track")
+    aside = dict((idx.get("pack") or {}).get("aside") or {})
+    if body.aside:
+        aside[body.file] = "Set aside by a curator: not music"
+    else:
+        aside.pop(body.file, None)
+    soundtest.update_pack_meta(gid, {"aside": aside})
+    return {"ok": True}
+
+
 @router.post("/games/{gid}/names")
 def approve_names(gid: int, body: NamesIn, user=Depends(require_user)):
     """A curator's final track names (from the suggestions or typed in)."""
@@ -1770,7 +2206,19 @@ def approve_names(gid: int, body: NamesIn, user=Depends(require_user)):
             key[t["file"]] = prev
         ch["order"] = sorted(key, key=key.get)
     soundtest.update_pack_meta(gid, ch)
+    # (the name list learns them: the next rip of this cartridge, here or wherever the list goes, is named)
+    rip = (idx.get("pack") or {}).get("rip")
+    if rip:
+        tracknames.learn(rip, titles, ch.get("order") or [t["file"] for t in idx["tracks"]])
     return {"ok": True, "named": len(titles)}
+
+
+@router.get("/tracknames/export")
+def tracknames_export(user=Depends(require_user)):
+    """This server's learned names, to contribute to the list RcadeStation ships with."""
+    if not user.get("is_admin"):
+        raise HTTPException(403, "Admins only")
+    return tracknames.export_local()
 
 
 @router.post("/games/{gid}/names/lookup")
@@ -1783,8 +2231,9 @@ def lookup_names(gid: int, user=Depends(require_user)):
     if not rip:
         raise HTTPException(404, "This soundtrack wasn't ripped here")
     g = db.q1("SELECT title FROM games WHERE id=?", (gid,))
+    aside = idx["pack"].get("aside") or {}
     try:
-        sug = suggest_names(g["title"], rip["tracks"], _pack_chips(gid), rip.get("title_file"))
+        sug = names_for(g["title"], {**rip, "tracks": [t for t in rip["tracks"] if t["file"] not in aside]}, gid)
     except Exception:
         raise HTTPException(503, "MusicBrainz is busy right now, try again in a few minutes")
     if not sug:

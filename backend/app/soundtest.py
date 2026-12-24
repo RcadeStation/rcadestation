@@ -36,7 +36,9 @@ log = logging.getLogger("rcade.soundtest")
 router = APIRouter(prefix="/api/soundtest")
 
 ROOT = DATA_DIR / "soundtest"
-MUSIC_EXT = {".vgm", ".vgz", ".nsf", ".nsfe", ".spc", ".gbs", ".hes", ".kss", ".ay", ".sap"}
+MUSIC_EXT = {".vgm", ".vgz", ".nsf", ".nsfe", ".spc", ".gbs", ".hes", ".kss", ".ay", ".sap", ".mp3"}
+# (recorded audio: a disc's CD audio tracks, ripped by ripcd.py; played by the browser itself)
+STREAM_EXT = {".mp3"}
 TEXT_EXT = {".txt", ".m3u", ".nfo"}
 MAX_FILE = 16 * 1024 * 1024
 INDEX_VERSION = 2
@@ -72,7 +74,7 @@ PLAYABLE_CHIPS = {"SN76489", "YM2413", "YM2612", "YM2151", "SegaPCM", "YM2203", 
 
 # the chips of formats that name none in their header
 EXT_CHIPS = {".spc": ["SPC700"], ".nsf": ["NES APU"], ".nsfe": ["NES APU"], ".gbs": ["GB DMG"], ".hes": ["HuC6280"],
-             ".kss": ["AY8910"], ".ay": ["AY8910"], ".sap": ["Pokey"]}
+             ".kss": ["AY8910"], ".ay": ["AY8910"], ".sap": ["Pokey"], ".mp3": ["CD Audio"]}
 
 
 def track_chips(t: dict) -> list[str]:
@@ -209,6 +211,8 @@ def read_tags(path: Path) -> list[dict]:
             return _nsfe(data)
         if ext == ".gbs":
             return _gbs(data)
+        if ext in STREAM_EXT:
+            return [{"track": 0}]
         return _other(data, ext)
     except Exception as e:  # a broken tag never hides the file
         log.warning("tags of %s: %s", path, e)
@@ -242,9 +246,17 @@ def build_index(folder: Path) -> dict:
             if not t.get("song"):
                 t["song"] = re.sub(r"^\d+\s*[-.]?\s*", "", p.stem) or p.stem
             tracks.append(t)
+    rip_len = {t["file"]: t.get("length_s") for t in (meta.get("rip") or {}).get("tracks", [])}
+    for t in tracks:   # (recorded audio: its length as ripped)
+        if not t.get("length") and rip_len.get(t["file"]):
+            t["length"] = round(rip_len[t["file"]] * 1000)
     for t in tracks:   # names a curator gave (ripped soundtracks start as "Track 1"...)
         if t["file"] in (meta.get("titles") or {}):
             t["song"] = meta["titles"][t["file"]]
+    # tracks set aside as not music (a disc's cutscene voices, its rain and hoofbeats): kept, not played
+    aside_why = meta.get("aside") or {}
+    aside = [{**t, "why": aside_why[t["file"]]} for t in tracks if t["file"] in aside_why]
+    tracks = [t for t in tracks if t["file"] not in aside_why]
     credits = ""
     for txt in sorted(folder.glob("*.txt")):
         credits = txt.read_text("utf-8", "replace")[:20_000]
@@ -254,7 +266,7 @@ def build_index(folder: Path) -> dict:
         for a in re.split(r"\s*[,;&/]\s*", t.get("author", "")):
             if a and a not in authors:
                 authors.append(a)
-    idx = {"v": INDEX_VERSION, "tracks": tracks, "composers": authors, "credits": credits, "pack": meta,
+    idx = {"v": INDEX_VERSION, "tracks": tracks, "aside": aside, "composers": authors, "credits": credits, "pack": meta,
            "built": int(time.time())}
     (folder / "index.json").write_text(json.dumps(idx, ensure_ascii=False))
     return idx

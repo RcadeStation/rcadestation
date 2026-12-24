@@ -1277,3 +1277,113 @@ def vgm_pce(ev, tC, tE, title, game="", system="PC Engine", year="", max_s=None,
     info = {"length_s": now / RATE, "notes": len(syms),
             "loop_s": (now - times[i0]) / RATE if i0 is not None else None, "intro_s": times[i0] / RATE if i0 is not None else None}
     return f, info
+
+
+# ------------------------------------------------------------------ Game Boy (DMG APU)
+_GB_TRIG = {0x04: 0, 0x09: 1, 0x0E: 2, 0x13: 3}      # NRx4 (trigger, frequency high bits) -> channel
+_GB_LO = {0x03: 0, 0x08: 1, 0x0D: 2}                 # NRx3: frequency low bits
+
+
+def _gb_audible(reg, ch):
+    """The channel's DAC is on with a volume (the wave channel: NR30 bit 7 and an output level)."""
+    if ch == 2:
+        return bool(reg.get(0x0A, 0) & 0x80) and bool(reg.get(0x0C, 0) & 0x60)
+    return bool(reg.get((0x02, 0x07, None, 0x11)[ch], 0) & 0xF8)
+
+
+def _gb_notes(seq):
+    """A trigger the channel can be heard with, or a new pitch on a sounding channel (more than 2%: not
+    vibrato). The noise channel's "pitch" is its polynomial register."""
+    reg, freq, at, out = {}, [0] * 4, [0] * 4, []
+    for i, (k, a, d) in enumerate(seq):
+        if k != "B":
+            continue
+        reg[a] = d
+        if a in _GB_LO:
+            ch = _GB_LO[a]
+            freq[ch] = (freq[ch] & 0x700) | d
+        elif a in _GB_TRIG:
+            ch = _GB_TRIG[a]
+            if ch < 3:
+                freq[ch] = (freq[ch] & 0xFF) | (d & 7) << 8
+            else:
+                freq[ch] = reg.get(0x12, 0)
+            if d & 0x80:
+                if _gb_audible(reg, ch):
+                    at[ch] = freq[ch]
+                    out.append((i, ("B", ch, freq[ch]), ()))
+                continue
+        else:
+            continue
+        ch = _GB_LO.get(a, _GB_TRIG.get(a))
+        # (a pitch change without a trigger: 2048 - f is the period; compare those)
+        if ch < 3 and _gb_audible(reg, ch) and abs((2048 - freq[ch]) - (2048 - at[ch])) > 0.02 * max(2048 - at[ch], 1):
+            at[ch] = freq[ch]
+            out.append((i, ("B", ch, freq[ch]), ()))
+    return out
+
+
+def vgm_gb(ev, tC, tE, title, game="", system="Game Boy", year="", max_s=None, clock=4194304):
+    """The APU's writes (FF10-FF3F) from the song's first note on; before it the APU powered on, the
+    master volume and panning, each channel's registers as the song found them (no trigger) and the
+    wave channel's 32 samples."""
+    ev = [e for e in ev if e[1] == "B"]
+    pre = [e for e in ev if e[0] < tC]
+    song = [e for e in ev if e[0] >= tC]
+    state = {}
+    for _, _, a, d in pre:
+        state[a] = d
+    notes = _gb_notes([e[1:] for e in song])
+    if not notes:
+        return None, "no notes"
+    first = notes[0][0]
+    t_start = song[first][0]
+    body, setup = song[first:], song[:first]
+    seq = [e[1:] for e in body]
+    times = [round((e[0] - t_start) * RATE) for e in body]
+    syms = _gb_notes(seq)
+    loop = find_loop_notes(seq, times, syms)
+    if loop:
+        i0, end_i = loop
+        end_t = times[end_i] if end_i < len(times) else times[-1]
+    else:
+        last = max(i for i, _, _ in syms)
+        end_i = len(body); end_t = min(round((tE - t_start) * RATE), times[last] + 3 * RATE)
+        if max_s and end_t > max_s * RATE:
+            end_t = max_s * RATE
+            end_i = next((i for i, t in enumerate(times) if t > end_t), len(body))
+        i0 = None
+    out = bytearray()
+    def w(a, d):
+        out.extend((0xB3, a, d))
+    w(0x16, 0x80)                                               # NR52: power on
+    for a in (0x14, 0x15):                                      # NR50, NR51
+        if a in state: w(a, state[a])
+    for a in (0x00, 0x01, 0x02, 0x03, 0x06, 0x07, 0x08, 0x0B, 0x0C, 0x0D, 0x10, 0x11, 0x12):
+        if a in state: w(a, state[a])
+    for a in (0x04, 0x09, 0x0E, 0x13):                          # frequency high bits and length enable, no trigger
+        if a in state: w(a, state[a] & 0x7F)
+    w(0x0A, 0x00)                                               # the wave channel's DAC off while its RAM is written
+    for a in range(0x20, 0x30):
+        if a in state: w(a, state[a])
+    if 0x0A in state: w(0x0A, state[0x0A])
+    for _, _, a, d in setup:
+        w(a, d)
+    now = 0; loop_off = None
+    def wait(n):
+        while n > 0:
+            k = min(n, 65535); out.extend((0x61, k & 255, k >> 8)); n -= k
+    for i in range(end_i):
+        wait(times[i] - now); now = times[i]
+        if i == i0: loop_off = len(out)
+        w(*body[i][2:])
+    if i0 is not None and loop_off is None: loop_off = len(out)
+    wait(end_t - now); now = end_t
+    out.append(0x66)
+    h = bytearray(_header(now, loop_off, times[i0] if i0 is not None else None, {0x80: clock}, len(out),
+                          size=0xC0, version=0x161))
+    f = bytes(h) + bytes(out) + _gd3(title, game, system, year)
+    f = f[:4] + struct.pack("<I", len(f) - 4) + f[8:]
+    info = {"length_s": now / RATE, "notes": len(syms),
+            "loop_s": (now - times[i0]) / RATE if i0 is not None else None, "intro_s": times[i0] / RATE if i0 is not None else None}
+    return f, info

@@ -14,3 +14,6 @@ cores/dist/bundle/*
 
 # Sound Test build tree
 soundtest/.build/
+
+# (a worktree's link to the main checkout's packages)
+frontend/node_modules

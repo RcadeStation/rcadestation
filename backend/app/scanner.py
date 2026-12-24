@@ -17,7 +17,7 @@ import threading
 import time
 from collections import defaultdict
 
-from . import db
+from . import db, trees
 from .names import display_title, game_title, region_of, sort_key, with_region
 from . import romregion
 from .storage import Entry, get_source
@@ -116,10 +116,40 @@ def group_files(src, files: list[Entry], exts: set[str], disc: bool, system_id: 
     by_path = {f.path: f for f in files}
     owned: set[str] = set()
     games: list[dict] = []
+    if system_id in ("ps3", "wiiu"):      # whole folders (trees.py); their files aren't games of their own
+        games, owned = trees.find(src, files, by_path)
 
     def add(main: Entry, extra: list[str], title_stem: str | None = None):
         size = main.size + sum(by_path[p].size for p in extra if p in by_path)
         games.append({"main": main, "extra": extra, "size": size, "stem": title_stem or _stem(main.name)})
+
+    if system_id == "ps3":
+        # a digital game: its .pkg, with the licence (.rap, named by the package's content id)
+        raps = {_stem(posixpath.basename(f.path)).upper(): f.path for f in files if _ext(f.name) == "rap"}
+        for f in files:
+            if _ext(f.name) != "pkg" or f.path in owned:
+                continue
+            cid = _pkg_content_id(src, f.path)
+            if not cid:
+                continue
+            extra = [raps[cid.upper()]] if cid.upper() in raps else []
+            owned.add(f.path)
+            owned.update(extra)
+            meta = trees.pkg_info(src, f)
+            if meta:
+                # streamed by the app as the folder RPCS3 would install (pkgtree.py)
+                add(f, extra)
+                games[-1].update(tree=f.path, iso=meta["tid"], iso_files=[tuple(x) for x in meta["files"]], serial=meta["tid"],
+                                 pkg={k: meta[k] for k in ("cid", "key", "klic", "data_offset")})
+            else:
+                add(f, extra)
+
+    if system_id == "switch":
+        for main, extra in _switch_groups(src, files):
+            owned.add(main.path)
+            owned.update(extra)
+            add(main, extra)
+        owned.update(f.path for f in files if _ext(f.name) in SWITCH_EXTS)
 
     if disc:
         # m3u first: it owns everything it lists (and their cue bins)
@@ -200,7 +230,8 @@ def group_files(src, files: list[Entry], exts: set[str], disc: bool, system_id: 
                  "size": sum(by_path[p].size for p in [first.path] + extra if p in by_path)}
             games.append(g)
     else:
-        games = [{"main": f, "extra": [], "size": f.size, "stem": _stem(f.name)} for f in singles]
+        # (grouped above: Switch games with their updates and DLC)
+        games = games + [{"main": f, "extra": [], "size": f.size, "stem": _stem(f.name)} for f in singles]
 
     out = []
     for g in games:
@@ -210,6 +241,82 @@ def group_files(src, files: list[Entry], exts: set[str], disc: bool, system_id: 
         if system_id == "arcade" and stem.lower() in ARCADE_BIOS_SETS:
             continue
         out.append(g)
+    return out
+
+
+def _pkg_content_id(src, rel: str) -> str | None:
+    """A PS3 package's content id (UP0700-NPUB31136_00-TALESOFXILLIA1DC), None if it isn't one."""
+    try:
+        h = src.read_bytes(rel, 0x60)
+    except OSError:
+        return None
+    if len(h) < 0x54 or h[:4] != b"\x7fPKG":
+        return None
+    cid = h[0x30:0x54].split(b"\0")[0].decode("ascii", "replace")
+    return cid if re.fullmatch(r"[A-Z]{2}\d{4}-[A-Z]{4}\d{5}_\d{2}-[A-Z0-9_]{16}", cid) else None
+
+
+SWITCH_EXTS = {"nsp", "xci", "nsz", "xcz"}
+SWITCH_TID_RE = re.compile(r"\[(0100[0-9A-Fa-f]{12})\]")
+SWITCH_NOT_BASE_RE = re.compile(r"\((update|dlc)\)|\[(upd|update|dlc)\]", re.I)
+
+
+def _switch_tid(src, f: Entry) -> int | None:
+    """A Switch file's title id: from its name ([0100...]), else from the ticket inside an
+    .nsp (its name is the rights id, the title id first)."""
+    m = SWITCH_TID_RE.search(f.name)
+    if m:
+        return int(m.group(1), 16)
+    if _ext(f.name) not in ("nsp", "nsz"):
+        return None
+    try:
+        h = src.read_bytes(f.path, 0x4000)
+    except OSError:
+        return None
+    if len(h) < 16 or h[:4] != b"PFS0":
+        return None
+    n, strsize = int.from_bytes(h[4:8], "little"), int.from_bytes(h[8:12], "little")
+    strs = h[16 + 24 * n:16 + 24 * n + strsize]
+    for name in strs.split(b"\0"):
+        if name.lower().endswith(b".tik") and len(name) >= 20:
+            try:
+                return int(name[:16], 16)
+            except ValueError:
+                return None
+    return None
+
+
+def _switch_groups(src, files: list[Entry]) -> list[tuple[Entry, list[str]]]:
+    """Switch games, each with its updates and DLC (by title id: a base game's ends in 000,
+    its update's in 800, its DLC's just above, so all share the id with the low 13 bits
+    cleared). Updates and DLC without their game here aren't games of their own."""
+    bases: list[tuple[Entry, int | None]] = []
+    addons: list[tuple[Entry, int | None]] = []
+    for f in files:
+        if _ext(f.name) not in SWITCH_EXTS:
+            continue
+        tid = _switch_tid(src, f)
+        if (tid is not None and tid & 0x1FFF) or SWITCH_NOT_BASE_RE.search(f.name):
+            addons.append((f, tid))
+        else:
+            bases.append((f, tid))
+    out = []
+    taken: set[str] = set()
+    for b, tid in bases:
+        extra = []
+        stem = re.split(r"[\[(]", _stem(b.name))[0].strip().lower()
+        for a, atid in addons:
+            if a.path in taken:
+                continue
+            if tid is not None and atid is not None:
+                ok = atid & ~0x1FFF == tid
+            else:
+                # (no ids to go by: the same title before any brackets)
+                ok = bool(stem) and re.split(r"[\[(]", _stem(a.name))[0].strip().lower() == stem
+            if ok:
+                extra.append(a.path)
+                taken.add(a.path)
+        out.append((b, extra))
     return out
 
 
@@ -312,6 +419,11 @@ def scan_folder(folder: dict, scan_id: int, run: ScanRun | None = None) -> tuple
                           f" ({', '.join(failed[:3])}); the games in there were kept")
     run.listed[folder["id"]] = failed
     games = group_files(_Rel(src, root), files, exts, system.disc, system.id)
+    if system.id in ("ps3", "wiiu"):
+        trees.store_lists(folder["id"], files, [r for g in games if g.get("iso") is None for r in (g.get("tree"), g.get("update"))])
+        for g in games:
+            if g.get("iso") is not None:
+                trees.store_iso(folder["id"], g["tree"], g["iso_files"])
 
     existing = {r["rel_path"]: r for r in db.q("SELECT id, rel_path, size, title, region FROM games WHERE folder_id=?", (folder["id"],))}
     # a cartridge whose name doesn't say where it's from: its header does (read once: "" after)
@@ -370,7 +482,14 @@ def scan_folder(folder: dict, scan_id: int, run: ScanRun | None = None) -> tuple
                           (folder["id"], system.id, main.path, main.name, row["id"]))
                 run.moved += 1
                 log.info("%s moved to %s: game %d keeps its saves", main.name, root or "/", row["id"])
-            extra = json.dumps({"files": g["extra"], "multi": g.get("multi")})
+            extra = {"files": g["extra"], "multi": g.get("multi")}
+            if g.get("tree") is not None:        # a folder game (trees.py)
+                extra.update(tree=g["tree"], update=g.get("update"), serial=g.get("serial"))
+                if g.get("iso") is not None:      # (the folder is inside that ISO: isotree.py)
+                    extra["iso"] = g["iso"]
+                if g.get("pkg"):                  # (... or inside a PS3 package: pkgtree.py)
+                    extra["pkg"] = g["pkg"]
+            extra = json.dumps(extra)
             hreg = header.get(main.path) if row is None or row["region"] is None else None
             if row:
                 c.execute("UPDATE games SET extra_files=?, size=?, mtime=?, seen_scan=? WHERE id=?",
@@ -405,6 +524,12 @@ class _Rel:
 
     def read_text(self, rel, limit=1 << 20):
         return self.src.read_text(posixpath.join(self.root, rel) if self.root else rel, limit)
+
+    def read_bytes(self, rel, limit=1 << 20):
+        return self.src.read_bytes(posixpath.join(self.root, rel) if self.root else rel, limit)
+
+    def open(self, rel):
+        return self.src.open(posixpath.join(self.root, rel) if self.root else rel)
 
 
 def run_scan(folder_ids: list[int] | None = None, scrape: bool = True) -> bool:
@@ -493,27 +618,41 @@ def run_scrape_only() -> bool:
 
 # ---- duplicates (1G1R) ------------------------------------------------------
 NO_DEDUPE = {"arcade"}   # arcade "duplicates" are parent/clone sets; clones may need their parent
+# File names that say nothing about the game (each game in its own folder: "Ikaruga/game.iso"):
+# such a game is known by its folder's name.
+GENERIC_STEMS = {"game", "disc", "disk", "default", "image", "rom", "boot", "main", "iso", "cd", "dvd", "gdi"}
+
+
+def _dedupe_name(r: dict) -> str:
+    stem = _stem(r["file_name"])
+    folder, _, _ = (r.get("rel_path") or "").replace("\\", "/").rpartition("/")
+    if folder and re.sub(r"[^a-z]", "", stem.lower()) in GENERIC_STEMS:
+        return folder.rpartition("/")[2]
+    return stem
 
 
 def dedupe(system_ids: list[str] | None = None) -> int:
     """Mark every non-preferred version of a game as a duplicate. Returns how many are hidden."""
     from .names import japan_only, norm, variant_rank
     where = "" if not system_ids else f" WHERE system_id IN ({','.join('?' * len(system_ids))})"
-    rows = db.q(f"SELECT id, system_id, file_name, region FROM games{where}", tuple(system_ids or ()))
+    rows = db.q(f"SELECT id, system_id, rel_path, file_name, region, title, extra_files FROM games{where}", tuple(system_ids or ()))
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         if r["system_id"] in NO_DEDUPE:
             continue
-        stem = with_region(DISC_RE.sub("", _stem(r["file_name"])), r["region"])
+        # a folder game is named by its title: its file is the same in every game (PS3_GAME/USRDIR/EBOOT.BIN)
+        name = r["title"] if '"tree"' in (r["extra_files"] or "") and r["title"] else _dedupe_name(r)
+        stem = with_region(DISC_RE.sub("", name), r["region"])
         key = norm(stem)
         if key and japan_only(stem):
             key += "|japan"     # can be played in English (live translation, any system): kept beside the other versions
         if key:
-            groups.setdefault((r["system_id"], key), []).append({**r, "stem": stem})
+            groups.setdefault((r["system_id"], key), []).append({**r, "stem": stem, "name": name})
     updates = []
     hidden = 0
     for members in groups.values():
-        members.sort(key=lambda m: variant_rank(m["stem"]))
+        # (equal versions: by name, so "(Disc 1)" is the one kept, the one Play starts)
+        members.sort(key=lambda m: (variant_rank(m["stem"]), m["name"].lower()))
         keep = members[0]["id"]
         updates.append((None, keep))
         for m in members[1:]:

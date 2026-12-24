@@ -663,3 +663,19 @@ const char *rcade_input_desc(unsigned port, unsigned id)
 
 runloop_state_t *runloop_state_get_ptr(void)
 {""")
+
+# Pads keep working while a core takes the keyboard (Amstrad CPC: "Direct Keyboard Input",
+# EmulatorJS's default for cores whose meta says useKeyboard). EmulatorJS's input driver
+# then dropped every simulate_input, so the joystick was dead in solo play, and the
+# rollback inputs (rcade_apply_inputs calls simulate_input too) were lost in netplay.
+# Keys can't double as pad buttons without this check: EmulatorJS's own key-to-pad
+# mapping (emulator.js keyChange) already stops while direct keyboard input is on, and
+# rwebinput_is_pressed never reads the keyboard.
+edit("input/drivers/emulatorjs_input.c", """void simulate_input(int user, int key, int down)
+{
+    if (keyboard_enabled) return;
+""", """void simulate_input(int user, int key, int down)
+{
+    /* RcadeStation: pads count while the core takes the keyboard (apply_patch.py) */
+""")
+edit("input/drivers/emulatorjs_input.c", """    if (keyboard_enabled || id >=24) return 0;""", """    if (id >=24) return 0;""")

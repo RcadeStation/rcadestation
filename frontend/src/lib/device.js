@@ -3,7 +3,10 @@
 
 function label() {
   const ua = navigator.userAgent;
-  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /SamsungBrowser/.test(ua) ? "Samsung Internet"
+  // the desktop app's web view (WebKitGTK on Linux, WebView2 on Windows) would read as Safari or Edge
+  let app = false;
+  try { app = !!(window.rcadeDesktop || window.parent?.rcadeDesktop); } catch { /* (another site's frame) */ }
+  const browser = app ? "RcadeStation app" : /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /SamsungBrowser/.test(ua) ? "Samsung Internet"
     : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad"
     : /Android/.test(ua) ? (/Mobile/.test(ua) ? "Android phone" : "Android") : /CrOS/.test(ua) ? "Chromebook"

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-step"
+description = "Enables the engine_step command without any pre-configured scope."
+commands.allow = ["engine_step"]
+
+[[permission]]
+identifier = "deny-engine-step"
+description = "Denies the engine_step command without any pre-configured scope."
+commands.deny = ["engine_step"]

@@ -235,7 +235,7 @@ function patchMultiDisc() {
         let at = 0;
         return Promise.resolve(orig.call(this, data, msg, wrapped)).then((r) =>
           Promise.resolve(orig.call(this, new Uint8Array(second), msg, (name, d) => {
-            if (name.endsWith("/") || (name !== "!!notCompressedData" && !/\.(gbc?|dmg|gba|agb|gg|ngp|ngc|ngpc|npc)$/i.test(name)) || at++) return;
+            if (name.endsWith("/") || (name !== "!!notCompressedData" && !/\.(gbc?|dmg|gba|agb|gg|ngp|ngc|ngpc|npc|lnx|lyx|o|ws|wsc|pc2)$/i.test(name)) || at++) return;
             FS.writeFile(LINK_ROM, d instanceof ArrayBuffer ? new Uint8Array(d) : d);
           })).then(() => r));
       };
@@ -350,7 +350,7 @@ export function loadEmulator({ cfg, element, controls, options, volume, color, t
         // boot (arcade clock chips, random seeds, high-score tables) use fixed
         // values instead, so every player's machine starts out identical
         if (netplay) try { FS.writeFile("/rcade_netplay", "1"); } catch (e) { console.warn(e); }
-        // two machines on a cable: what the core reads to set up the second one (cores/patches/gambatte.py, mgba.py, genesis_plus_gx.py, mednafen_ngp.py)
+        // two machines on a cable: what the core reads to set up the second one (cores/patches/gambatte.py, mgba.py, genesis_plus_gx.py, mednafen_ngp.py, handy.py, mednafen_wswan.py)
         if (link) FS.writeFile("/rcade_link", `${LINK_ROM}\n${Math.floor(Date.now() / 1000)}\n`);
         if (!saveBytes || !saveName) return;
         if (saveName.endsWith(PACK_EXT)) {   // PSP: the game's memory-stick folders
@@ -390,14 +390,27 @@ export function writeRtc(FS, savePath, rtc) {
 /** Set it in the running core (the frontend reloads only the save memory from files). */
 export function setRtc(M, rtc) {
   if (!rtc || M._rcade_memory_size?.(1) !== 8) return;
+  if (M.rcadeNative) {      // the desktop app's engine
+    const d = new DataView(new ArrayBuffer(8));
+    d.setUint32(0, rtc >>> 0, true);
+    d.setUint32(4, Math.floor(rtc / 4294967296), true);
+    M.rcadeMemSet(1, 0, new Uint8Array(d.buffer));
+    return;
+  }
   const d = new DataView(M.HEAPU8.buffer, M._rcade_memory_ptr(1), 8);
   d.setUint32(0, rtc >>> 0, true);
   d.setUint32(4, Math.floor(rtc / 4294967296), true);
 }
 
-/** That moment as the running core has it; 0 when the cartridge has no clock. */
+/** That moment as the running core has it; 0 when the cartridge has no clock.
+ *  (A promise in the desktop app, whose engine answers asynchronously.) */
 export function readRtc(M) {
   if (M._rcade_memory_size?.(1) !== 8) return 0;
+  if (M.rcadeNative) return M.rcadeMem(1).then((b) => {
+    if (b?.length !== 8) return 0;
+    const d = new DataView(b.buffer, b.byteOffset, 8);
+    return d.getUint32(4, true) * 4294967296 + d.getUint32(0, true);
+  });
   const d = new DataView(M.HEAPU8.buffer, M._rcade_memory_ptr(1), 8);
   return d.getUint32(4, true) * 4294967296 + d.getUint32(0, true);
 }
@@ -432,7 +445,12 @@ export const BLOCKED_OPTION = /(^desmume_num_cores$|game_?genie|_genie$|cheat|sh
  *  drift apart (each drift check then re-sends the whole state). FCEUmm's High/Very High sound
  *  keeps a 160 KB sample buffer out of its states: in a native rollback test, Contra's states
  *  differed in 2,738 of 3,000 frames with it, none on Low. Hidden from the game menu meanwhile. */
-export const SYNC_OPTIONS = { fceumm_sndquality: "Low" };
+// (lockstep netplay in the desktop app, engine/step.rs: Flycast's threaded rendering and
+// Dolphin's dual core make each run of a game a little different, so neither stays in step)
+export const SYNC_OPTIONS = { fceumm_sndquality: "Low", reicast_threaded_rendering: "disabled", dolphin_main_cpu_thread: "disabled",
+  // (Saturn in lockstep: yabause's auto frame skip goes by the clock, so each machine would skip
+  // different frames)
+  yabause_frameskip: "disabled" };
 
 /** Drop blocked keys from a set of core options (saved prefs, or a host's). */
 export const allowedOptions = (opts) => Object.fromEntries(Object.entries(opts || {}).filter(([k]) => !BLOCKED_OPTION.test(k)));
@@ -479,6 +497,7 @@ export const HIGHLIGHTS = {
   ppsspp_internal_resolution: "Internal resolution",
   ppsspp_frameskip: "Frame skip",
   handy_rot: "Screen rotation",
+  vice_autoloadwarp: "Fast loading (disabled = real tape and disk speed)",
 };
 
 export function optionLabel(key) {

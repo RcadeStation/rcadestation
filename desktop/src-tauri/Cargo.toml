@@ -1,0 +1,87 @@
+[package]
+name = "rcadestation-desktop"
+version = "0.2.0-alpha.19"
+description = "RcadeStation desktop app: play your RcadeStation library natively on this PC"
+authors = ["RcadeStation contributors"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/RcadeStation/rcadestation"
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "rcadestation_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+cc = "1"
+
+[dependencies]
+log = "0.4"
+flate2 = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "time", "io-util", "sync", "net"] }
+futures-util = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sevenz-rust2 = "0.17"
+regex = "1"
+dirs = "6"
+sha1_smol = "1"
+url = "2"
+libloading = "0.9"
+# the game layer's drawing (shaders): OpenGL on both systems
+gl = "0.14"
+png = "0.18"
+sha2 = "0.10"
+cpal = "0.18"
+percent-encoding = "2"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+
+# WebRTC: the page's data channels on Linux (WebKitGTK is built without WebRTC on the major
+# distros), and hosting the emulator programs' games as a stream (hoststream.rs: RTP from ffmpeg)
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+webrtc = "0.21"
+rtc = "0.21"
+async-trait = "0.1"
+bytes = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the exact names and GUIDs SDL gives the player's controllers (RPCS3, Cemu, Eden)
+sdl3-sys = { version = "0.7.4", features = ["build-from-source-static"] }
+# games for the standalone emulators shown as a folder while they download (vdisk.rs)
+fuser = { version = "0.16", default-features = false }
+gilrs = "0.11"
+libc = "0.2"
+# drawing the game under the web page (GtkOverlay: GLArea + WebKitWebView)
+gtk = "0.19"
+gdk = "0.19"
+webkit2gtk = "3.1"
+cairo-rs = { version = "0.22", features = ["png"] }
+# hosting the emulator programs' games as a stream (hoststream.rs): the window by its X11 _NET_WM_PID
+x11 = { version = "2.21", features = ["xlib"] }
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+sdl3-sys = { version = "0.7.4", features = ["build-from-source-static"] }   # (Eden's controllers)
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Storage_CloudFilters", "Win32_Storage_FileSystem", "Win32_System_CorrelationVector", "Win32_UI_Shell", "Win32_System_Registry"] }
+# drawing the game under the web page (DirectComposition behind WebView2)
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_OpenGL", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+webview2-com = "0.39"
+# hosting on Windows: the emulator's sound (WASAPI loopback), guests' controllers (ViGEmBus)
+wasapi = "0.28"
+vigem-client = "0.1"
+windows-numerics = "0.3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

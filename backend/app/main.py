@@ -29,8 +29,16 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.5.1-beta"
+VERSION = "0.5.0-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+
+@app.on_event("startup")
+async def more_workers():
+    """Game files, covers and saves are served by worker threads; the default 40 are too
+    few for a big community (each disc streaming to a player holds one while it reads)."""
+    import anyio.to_thread
+    anyio.to_thread.current_default_thread_limiter().total_tokens = int(os.environ.get("RCADE_WORKERS", "200"))
 
 
 @app.on_event("startup")
@@ -43,6 +51,8 @@ def resume_scraping():
     watch_library()             # new games in the library folders show up by themselves
     from .gameinfo import start_filler
     start_filler()              # platforms and origins for the discovery shelves (IGDB, when set up)
+    from .soundrip_auto import start_background as overnight_rips
+    overnight_rips()            # Sound Test's library fills itself at night, when an admin turns it on
     from .boottest import token as boottest_token
     boottest_token()            # the secret the boot test runner reads from the data folder
     from .cores import seed_bundled
@@ -279,6 +289,12 @@ async def upload_avatar(request: Request):
 
 app.include_router(lobby_router)
 app.include_router(relay_router)
+from . import adhoc  # noqa: E402
+app.include_router(adhoc.router)
+from . import netpacket  # noqa: E402
+app.include_router(netpacket.router)
+from . import edenroom  # noqa: E402
+app.include_router(edenroom.router)
 app.include_router(admin_router)
 app.include_router(library_router)
 app.include_router(contrib_router)
@@ -299,6 +315,8 @@ from . import soundtest  # noqa: E402
 app.include_router(soundtest.router)
 from . import soundrip  # noqa: E402
 app.include_router(soundrip.router)
+from . import soundrip_auto  # noqa: E402
+app.include_router(soundrip_auto.router)
 from . import ocr  # noqa: E402
 app.include_router(ocr.router)
 from . import screenocr  # noqa: E402

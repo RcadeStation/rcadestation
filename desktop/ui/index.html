@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RcadeStation</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <main>
+    <img class="logo" src="logo.png" alt="" />
+    <h1 id="title">Welcome to RcadeStation</h1>
+    <p id="intro">Connect the app to your RcadeStation server: the same address you open in your browser. Your games stay on the server; the app plays them natively on this PC.</p>
+    <form class="card" id="f">
+      <label for="url" class="small">Server address</label>
+      <div class="row" style="margin-top:6px">
+        <input class="grow" type="text" id="url" placeholder="https://retro.example.net or 192.168.1.20:8686" autocomplete="url" autofocus />
+        <button class="primary" id="go" type="submit">Connect</button>
+      </div>
+      <div class="err" id="err"></div>
+      <p class="small" id="back" hidden style="margin:10px 0 0"><a href="#" id="backlink"></a></p>
+    </form>
+    <p class="small">Don't have a server? RcadeStation is self-hosted and open source: see <a href="https://github.com/RcadeStation/rcadestation" target="_blank">github.com/RcadeStation/rcadestation</a>.</p>
+    <p class="small"><a href="#" id="settings">Settings and emulators</a></p>
+  </main>
+  <script>
+    const invoke = (c, a) => window.__TAURI_INTERNALS__.invoke(c, a || {});
+    const openUrl = (url) => invoke("plugin:opener|open_url", { url });
+    // links to other sites open in the browser
+    addEventListener("click", (e) => { const a = e.target.closest("a[target=_blank]"); if (a) { e.preventDefault(); openUrl(a.href); } });
+    const f = document.getElementById("f"), err = document.getElementById("err"), go = document.getElementById("go");
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      err.textContent = ""; go.disabled = true; go.textContent = "Connecting…";
+      try { await invoke("set_server", { url: document.getElementById("url").value }); }
+      catch (x) { err.textContent = String(x); go.disabled = false; go.textContent = "Connect"; }
+    };
+    // "Change server" (or a saved server that couldn't be reached): its address is filled in
+    const q = new URLSearchParams(location.search), saved = q.get("server");
+    if (saved) {
+      const input = document.getElementById("url");
+      input.value = saved;
+      input.select();
+      document.getElementById("title").textContent = "Change server";
+      document.getElementById("intro").textContent = "Enter the address of the RcadeStation server this app should use: the same address you open in your browser.";
+      const back = document.getElementById("backlink");
+      back.textContent = "Back to " + saved.replace(/^https?:\/\//, "");
+      back.onclick = (e) => { e.preventDefault(); input.value = saved; f.requestSubmit(); };
+      document.getElementById("back").hidden = false;
+    }
+    if (q.get("error")) document.getElementById("title").textContent = "Can't reach the server";
+    if (q.get("error")) err.textContent = q.get("error").replace(/: error sending request.*$/, "") + ". Check that the server is running, or enter another address.";
+    document.getElementById("settings").onclick = (e) => { e.preventDefault(); invoke("open_settings"); };
+  </script>
+</body>
+</html>

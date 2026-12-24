@@ -3,6 +3,7 @@
   import { onMount, onDestroy, untrack } from "svelte";
   import { api, media, fmtAgo, setReadOnly } from "../lib/api.js";
   import { wasmSimd, NEEDS_SIMD } from "../lib/wasm.js";
+  import { DESKTOP_AVAILABLE } from "../lib/desktop.js";
   import { installMeter, measure } from "./bench.js";
   import { systemCoreDefaults, SHELLS, resolveVideo, inheritedPrefs } from "../lib/prefs.js";
   import { mergePrefs, buildControls, playerMapping, buttonsFor, SHADERS, ASPECTS, FF_SPEEDS, controlsFor, RW_SPEEDS, rewindSystem, hotkeyHeld, hotkeyOn, shouldersBusy, comboTriggers, labelsOf, remapKey, KEYBOARD } from "../lib/prefs.js";
@@ -35,6 +36,7 @@
   import { TOUCH_LAYOUTS } from "./touchLayouts.js";
   import { baseId, bySystem } from "../lib/japanese.js";     // (Japan's own machines: their western system's entries)
   import { deviceHeaders } from "../lib/device.js";
+  import { loadNative, nativeEngine } from "./native.js";
 
   const gameId = Number(location.pathname.split("/")[2]);
   const qs = new URLSearchParams(location.search);
@@ -62,9 +64,13 @@
   let linkSystems = $state([]);      // both games' systems, player 1's first
   let linkGba = $derived(linkMode && cfg?.system?.id === "gba");
   // one machine's picture (the cores' pictures are 256 pixels a line either way)
-  let LINK_SCREEN = $derived(linkGba ? { w: 240, h: 160 } : linkMode && /^ngpc?$/.test(cfg?.system?.id) ? { w: 160, h: 152 } : { w: 160, h: 144 });
+  let linkGeom = $state(null);       // the core's own screen size, when it says (Lynx: 0x211)
+  let LINK_SCREEN = $derived(linkGeom ? linkGeom : linkGba ? { w: 240, h: 160 } : linkMode && /^ngpc?$/.test(cfg?.system?.id) ? { w: 160, h: 152 } : linkMode && cfg?.system?.id === "lynx" ? { w: 160, h: 102 } : linkMode && /^wsc?$/.test(cfg?.system?.id) ? { w: 224, h: 144 } : { w: 160, h: 144 });
   // video-stream multiplayer host (systems without a rollback core)
-  const netLobby = isLobbyHost && !syncMode ? qs.get("lobby") : null;
+  // LAN Play: every player runs their own copy with their own save, and only the console's
+  // wireless traffic travels, through the server (PSP ad hoc: desktop adhoc.rs, backend adhoc.py)
+  const lanMode = qs.get("lan") === "1" && !!inLobby;
+  const netLobby = isLobbyHost && !syncMode && !lanMode ? qs.get("lobby") : null;
   let hostConn = null;
   let syncConn = null;
   let syncStatus = $state(null);
@@ -271,6 +277,14 @@
   let shellMissing = $state([]);     // shell pictures this server doesn't have
   let portrait = false;      // WonderSwan game held upright
   let shell = $state(null);   // console shell around a handheld game: {src, x, y, w, h, lcd, hole}
+  // the desktop app's engine draws the game in a layer under this page: the LCD margin
+  // there is only painted around the game, so its picture shows through
+  let nativeLayer = $state(false);
+  function lcdCutout(hole, b) {
+    if (b.x == null) return null;
+    const x1 = b.x - hole.x, y1 = b.y - hole.y, x2 = x1 + b.w, y2 = y1 + b.h, W = hole.w, H = hole.h;
+    return `polygon(evenodd, 0 0, ${W}px 0, ${W}px ${H}px, 0 ${H}px, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`;
+  }
   let vw = $state(innerWidth), vh = $state(innerHeight);
   let menuH = $state(0);   // the controls panel beside the menu is as tall as the menu
   // touchscreens: on-screen controls while no controller is connected
@@ -344,6 +358,22 @@
       document.title = `${cfg.game.title} · RcadeStation`;
       post("rcade:title", { title: `Playing ${cfg.game.title} (${cfg.system.short}) · RcadeStation` });
       sysPrefs = prefs.systems[cfg.system.id] || inheritedPrefs(prefs, cfg.system.id);
+      if (cfg.desktop) {
+        // a desktop-only system (PS2, GameCube...): in the app, its engine runs the ones it has a
+        // core for (Dreamcast) here like any game; the others go to the app's emulator programs
+        const nat = nativeEngine();
+        const engineCan = cfg.engine_core && nat && await nat.can(cfg.system.id, cfg.engine_core).catch(() => false);
+        if (!engineCan) {
+          // (hosting online: the app streams the emulator program to the guests; Windows from alpha.17)
+          const bridgeApp = window.rcadeDesktop || window.parent?.rcadeDesktop;
+          if (isLobbyHost && qs.get("stream") === "1" && bridgeApp && !/linux/i.test(bridgeApp.platform || "") && !bridgeApp.winHost)
+            throw new Error(`Hosting ${cfg.system.name} games online from Windows needs the newest app: it updates by itself when started again.`);
+          // (LAN Play: everyone runs their own copy; the app links them, Xbox System Link)
+          post("rcade:native", { id: gameId, lobby: isLobbyHost && qs.get("stream") === "1" ? inLobby : null, lan: lanMode ? inLobby : null, ice: $state.snapshot(cfg.ice_servers) || [] });   // (a plain copy: a state proxy can't be posted)
+          throw new Error(`${cfg.system.name} games play in the RcadeStation desktop app for Windows and Linux, which runs ${cfg.desktop} natively on your PC.`);
+        }
+        cfg.core = cfg.engine_core;
+      }
 
       let saveBytes = null;
       if (relayMode) {
@@ -365,20 +395,25 @@
         saveName = carryOverSave(saveName, cfg.core);
       }
       if (cfg.psp_disc_id) saveName = packName(cfg.psp_disc_id);
+      // a lockstep game online (the app's Dreamcast, GameCube, Wii, PS2): memory cards stay out of
+      // their states, so every player plays from the host's save, in a folder of the app's own
+      // that is emptied first (onlineSave); the host's progress is still stored as usual (syncSave)
+      const onlineSave = syncMode && (!!cfg.lockstep || qs.get("lockstep") === "1");
+      if (onlineSave) {
+        saveBytes = null; saveName = null;
+        const r = await api.get(`/api/lobbies/${inLobby}/host-save`, { raw: true }).catch(() => null);
+        if (r?.ok) { saveBytes = new Uint8Array(await r.arrayBuffer()); saveName = decodeURIComponent(r.headers.get("X-Save-Name") || ""); }
+      }
 
       if (netLobby) tapAudio(); // send game sound to the other players
       const threads = cfg.threads && window.crossOriginIsolated;
-      if (cfg.threads && !threads) throw new Error("This system needs the site to be opened over HTTPS.");
       if (threads) capSharedMemory();          // (iPhone/iPad: a 4 GB shared memory is refused, bug #8)
-      if (cfg.simd && !wasmSimd) throw new Error(NEEDS_SIMD);
       if (cfg.bios_missing.length) status = `Missing BIOS (${cfg.bios_missing.join(", ")}); trying anyway…`;
 
       const video = resolveVideo(prefs.video, cfg.system.id, sysPrefs, ["shader", "aspect", "smooth", "integer"]);
       if (watchMode) video.shader = watchShader;   // spectators see the game through a CRT shader
       cfg.prefs_video = video;
       const options = { ...coreDefaults(), ...allowedOptions(coreChoices()), ...(syncMode ? SYNC_OPTIONS : {}) };
-      const link = linkMode ? await loadLinkGames() : null;
-      if (linkMode) linkCart = { sram: saveBytes, rtc: saveRtc };
       // rewind keeps a state every few frames: only when a button is picked, on light systems, playing alone
       rewindOn = rewindAllowed() && (prefs.input.rwKey || "none") !== "none";
       if (rewindOn) options.rewindEnabled = "enabled";
@@ -390,7 +425,46 @@
       if (linkMode || LCD_SYSTEMS.has(baseId(cfg.system.id))) registerLcdShaders({ smoothGrid: touchDevice });   // handheld LCD shaders (small text)
       await registerCrtHyllian();              // CRT – Hyllian (shader + a 15 KB color LUT)
       readHotkeyUse();
-      emu = await loadEmulator({
+      // in the desktop app, a game its own engine runs (playing alone): under this page, natively
+      const native = nativeEngine();
+      // (online play, watching and the link cable too: the engine runs sync.js's step mode,
+      // engine/step.rs, and fetches a link game's second cartridge itself)
+      // A core whose states differ between the app's engine and the browser's (cores.py
+      // STATE_PORTABLE): the app plays it with its own engine, the browser with its core, and
+      // what one made (a save state, a game to watch) the other can't continue. Online play,
+      // the link cable and passing the controller don't mix the two (the lobby checks).
+      // (engine=web in the address: the browser's core, for comparing and troubleshooting)
+      // (online, a core whose native builds don't yet keep in step, cores.NATIVE_SYNC_TODO: the
+      // browser's core here too, as for everyone else in the game)
+      const useNative = !!native && qs.get("engine") !== "web" && !bench
+        && !(syncMode && cfg.native_sync === false)
+        && await native.can(cfg.system.id, cfg.core).catch(() => false);
+      // (the browser's core needs threads or SIMD for some systems; the app's engine doesn't)
+      if (!useNative && cfg.threads && !threads) throw new Error("This system needs the site to be opened over HTTPS.");
+      if (!useNative && cfg.simd && !wasmSimd) throw new Error(NEEDS_SIMD);
+      // (a core whose states only load across, cores.STATE_LOADABLE: save states and turns
+      // move between the two; watching needs the same engine)
+      if (cfg.state_portable === false && !cfg.desktop && (watchMode || cfg.state_shared !== true)) {
+        const startState = startSlot !== null ? cfg.states?.find((s) => s.slot === startSlot) : null;
+        const madeNative = watchMode ? qs.get("snative") === "1"
+          : relayMode && relay?.has_state ? relay.state_engine === "native"
+          : startState ? startState.engine === "native" : useNative;
+        if (madeNative !== useNative) {
+          const app = "the RcadeStation desktop app", where = madeNative ? app : "a web browser";
+          throw new Error(watchMode
+            ? `${qs.get("wname") || "This player"} is playing in ${where}. ${cfg.system.name} games played there can be watched from ${where} only.`
+            : relayMode ? `This session's last turn was played in ${where}. Take your turn there: ${cfg.system.name} games don't move between the two yet.`
+            : `This save state was made in ${where}. Continue it there, or start the game fresh here.`);
+        }
+      }
+      nativeLayer = useNative;
+      engineKind = useNative ? "native" : "web";
+      const link = linkMode ? await loadLinkGames(!useNative) : null;
+      if (linkMode) linkCart = { sram: saveBytes, rtc: saveRtc };
+      // (a desktop-only system has no browser core to fall back on)
+      if (cfg.desktop && !useNative) throw new Error(`${cfg.system.name} games can't be played this way yet.`);
+      if (lanMode && !useNative) throw new Error("LAN Play needs the RcadeStation desktop app.");
+      emu = await (useNative ? (o) => loadNative({ ...o, engine: native, linkGames, onlineSave, adhoc: lanMode ? { lobby: inLobby, name: qs.get("pname") || "" } : null }) : loadEmulator)({
         pacing,
         cfg: link ? { ...cfg, ...link.main } : cfg, link, element: "#game", controls: buildControls(prefs.input, ctl, playerStyles = readStyles(), cfg.system.id), options,
         // phones and tablets: full level, the device's volume buttons set the loudness
@@ -421,8 +495,9 @@
     timers.push(setInterval(layout, 500));
     window.addEventListener("message", (e) => {
       if (e.origin === location.origin && e.data?.type === "rcade:exit-request") exitGame();
+      if (e.origin === location.origin && e.data?.type === "rcade:menu-toggle") toggleMenu();
       if (e.origin === location.origin && e.data?.type === "rcade:relay-request" && relayMode) {
-        popups?.push({ eyebrow: "Pass the controller", title: `${String(e.data.name || "Someone")} would like a turn`, subtitle: "Hand off from the menu when you're ready", duration: 6000 });
+        popups?.push({ eyebrow: "Couch Mode", title: `${String(e.data.name || "Someone")} would like a turn`, subtitle: "Hand off from the menu when you're ready", duration: 6000 });
       }
       if (e.origin === location.origin && e.data?.type === "rcade:set-volume" && prefs) setVolume(Math.max(0, Math.min(1, Number(e.data.volume) || 0)));
       // the phone's back gesture (PlayerHost): one step back through the menu, or open it
@@ -439,6 +514,7 @@
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("resize", () => { vw = innerWidth; vh = innerHeight; layout(); });
     window.addEventListener("rcade:back", () => menu && (panel === "main" ? closeMenu() : goBack()));
+    window.addEventListener("rcade:guide", () => toggleMenu());     // (the desktop app, with the page on its own)
     window.addEventListener("pagehide", flushPlaytime);
     window.addEventListener("touchstart", () => { if (!touchDevice) { touchDevice = true; } }, { passive: true, once: true });
     document.addEventListener("visibilitychange", () => {
@@ -491,12 +567,12 @@
   const coreDefaults = () => systemCoreDefaults(linkMode ? ({ gbc: "gb", ngp: "ngpc" }[cfg.system.id] || cfg.system.id) : cfg.system.id);
 
   /** Both browsers boot the same thing: player 1's game as the core's game, player 2's beside it. */
-  async function loadLinkGames() {
+  async function loadLinkGames(withRom = true) {
     const [one, two] = await Promise.all(linkGames.map((id) => api.get(`/api/games/${id}/play`)));
     linkSystems = [one.system.id, two.system.id];
     return {
       main: { rom_url: one.rom_url, rom_name: one.rom_name, external_files: one.external_files, bios_url: one.bios_url },
-      rom: await fetchRom(two.rom_url),
+      rom: withRom ? await fetchRom(two.rom_url) : null,
     };
   }
 
@@ -521,7 +597,8 @@
   function startLinkCarts(carts) {
     const gm = emu.gameManager;
     for (const [slot, cart] of carts) if (cart) loadCart(gm.Module, slot, cart);
-    gm.restart();
+    // (the app's engine: the reset goes in order with the writes above)
+    if (gm.Module.rcadeNative) gm.Module.rcadeReset(); else gm.restart();
   }
   function startLinkSaves(M) {
     linkSaves = linkSaver({
@@ -537,11 +614,23 @@
   /** Show and play this player's own Game Boy (LinkControl in cores/patches/gambatte.py
    *  and mgba.py: view, sound, unplugged). Each player's own choice, never part of the shared state. */
   function setLinkView(M) {
+    if (M.rcadeNative) {
+      // the app's engine: written in order with the frames (the third value, unplugged, stays)
+      M.rcadeMemSet(0x210, 0, new Uint8Array(new Int32Array([linkSide ? 2 : mySlot, 1 << mySlot]).buffer));
+      if (M._rcade_memory_size(0x211) === 12) M.rcadeMem(0x211).then((b) => {
+        if (b?.length === 12) { const g = new Int32Array(b.slice().buffer); linkGeom = { w: g[0], h: g[1] }; layout(); }
+      });
+      return;
+    }
     const p = M._rcade_memory_ptr?.(0x210);
     if (!p) throw new Error("this core has no link cable");
     const c = new Int32Array(M.HEAPU8.buffer, p, 3);
     c[0] = linkSide ? 2 : mySlot;      // 2: both, player 1 on the left
     c[1] = 1 << mySlot;
+    if (M._rcade_memory_size?.(0x211) === 12) {
+      const g = new Int32Array(M.HEAPU8.buffer, M._rcade_memory_ptr(0x211), 3);
+      linkGeom = { w: g[0], h: g[1] };
+    }
   }
 
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
@@ -594,18 +683,24 @@
         gm.loadSaveFiles();
       }
       saveName = want;
-      if (isGB && !syncMode) {      // the cartridge's own clock (again once RetroArch has run the
+      if (isGB && !syncMode && !gm.Module.rcadeNative) {      // the cartridge's own clock (again once RetroArch has run the
         setRtc(gm.Module, saveRtc);  // reload above, which it does on a later frame)
         setTimeout(() => emu?.gameManager && setRtc(emu.gameManager.Module, saveRtc), 1000);
       }
     } catch (e) { console.warn(e); }
+    // the desktop app's engine: the cartridge's clock straight in (its save went in before the game)
+    if (gm.Module.rcadeNative && isGB && !syncMode) setRtc(gm.Module, saveRtc);
     applyFFSpeed();
     applyRewindSpeed();
     has3d = can3D(gm.Module);
     // the Famicom reads its letters by tile; any other game from Japan, by reading the screen
-    screenMode = !hasCapture(gm.Module) && JAPANESE.test(`${cfg.game.region || ""} ${cfg.game.title}`);
+    // a game whose region nobody knows (a file named without one, a system whose cartridges
+    // don't say, like the PC Engine's) may be Japanese too: offered, but off until turned on
+    // for that game alone
+    regionUnknown = !String(cfg.game.region || "").trim() && !JAPANESE.test(cfg.game.title);
+    screenMode = !hasCapture(gm.Module) && (JAPANESE.test(`${cfg.game.region || ""} ${cfg.game.title}`) || regionUnknown);
     hasText = (hasCapture(gm.Module) || screenMode) && !watchMode && !bench;
-    if (hasText && sysPrefs.translate) loadTextInfo();
+    if (hasText && textOn) loadTextInfo();
     const allOpts = parseCoreOptions(gm.getCoreOptions());
     coreOpts = allOpts.filter((o) => !BLOCKED_OPTION.test(o.key) && !(syncMode && o.key in SYNC_OPTIONS));
     coreVals = Object.fromEntries(coreOpts.map((o) => [o.key, coreChoices()[o.key] ?? coreDefaults()[o.key] ?? o.def]));
@@ -667,7 +762,7 @@
       if (linkMode) { setLinkView(gm.Module); startLinkSaves(gm.Module); }
       syncConn = syncSession({
         gm, lobbyId: inLobby, isHost: isLobbyHost, hostId: Number(qs.get("host")), name: cfg.user_name || "",
-        mySlot,
+        mySlot, lockstep: qs.get("lockstep") === "1" || !!cfg.lockstep,
         slots: (qs.get("slots") || "").split(",").filter(Boolean).map(Number),
         fps: gameFps(), ice: cfg.ice_servers,
         ...(linkMode ? { cart: linkCart, loadCarts: startLinkCarts, onSettled: (f, p) => linkSaves.settled(f, p) } : {}),
@@ -788,9 +883,12 @@
   let ambientEl = $state();
   let showAmbient = $derived(started && curVideo.ambient !== false && !shell && !watchMode && !show3d && !linkSide
     && curVideo.aspect !== "full" && box.w > 0 && (vw - box.w > 48 || vh - box.h > 48));
+  // (the app's engine draws the game under the page, with no canvas here: the app makes the glow)
+  // (showAmbient read first, so the effect runs again when it changes)
+  $effect(() => { const on = showAmbient; if (nativeLayer) emu?.setAmbient?.(on); });
   $effect(() => {
     const out = ambientEl;
-    if (!showAmbient || !out) return;
+    if (!showAmbient || !out || nativeLayer) return;
     const cv = document.querySelector("#game canvas");
     if (!cv?.captureStream) return;
     let stream, video, alive = true, timer = 0;
@@ -874,14 +972,16 @@
   /** WonderSwan games made to be held upright say so in the cartridge footer
    *  (flags byte, 4th from the end, bit 0). Turn the picture (and, through
    *  the core, the controls) to match, unless the player chose a rotation. */
-  function orientWonderSwan(gm) {
+  async function orientWonderSwan(gm) {
     let vertical = false;
     try {
-      const rom = gm.FS.readFile(emu.fileName.startsWith("/") ? emu.fileName : "/" + emu.fileName);
+      // (the desktop app's engine reads the cartridge's last bytes itself)
+      const rom = emu.readRomTail ? await emu.readRomTail(16)
+        : gm.FS.readFile(emu.fileName.startsWith("/") ? emu.fileName : "/" + emu.fileName);
       vertical = (rom[rom.length - 4] & 1) === 1;
     } catch (e) { console.warn("[wswan] couldn't read the cartridge flags", e); }
     if (!(sysPrefs.coreOptions || {}).wswan_rotate_display) gm.setVariable("wswan_rotate_display", vertical ? "portrait" : "landscape");
-    portrait = vertical;
+    if (portrait !== vertical) { portrait = vertical; layout(); }
   }
 
   /** DS: the border's hinge sits between the two screens, so while it shows
@@ -990,8 +1090,9 @@
     if (e.key === "F4" && has3d && !e.altKey) { e.preventDefault(); if (!e.repeat) toggle3d(); return; }
     if (e.key === "F6" && hasText) { e.preventDefault(); if (!e.repeat) toggleText(); return; }
     if (e.key === "F3" && hasShell && !linkSide) { e.preventDefault(); toggleBorder(); return; }
-    // RetroArch's keys: Space fast forward (toggle or hold, as set), Backspace rewind (hold)
-    if (!menu && started && (e.key === " " || e.key === "Backspace") && !e.target?.closest?.("input, textarea, select")) {
+    // RetroArch's keys: Space fast forward (toggle or hold, as set), Backspace rewind (hold).
+    // Not on a computer that takes the keyboard (Amstrad CPC): there they're its own keys.
+    if (!menu && started && (e.key === " " || e.key === "Backspace") && !emu?.defaultCoreOpts?.useKeyboard && !e.target?.closest?.("input, textarea, select")) {
       e.preventDefault();
       if (e.repeat) return;
       if (e.key === " ") {
@@ -1081,10 +1182,11 @@
     if ((syncMode && !isLobbyHost) || linkMode || watchMode || dropLocalSave || relayMode || bench) return;
     if (!started || !emu?.gameManager) return;
     try {
-      const data = cfg.psp_disc_id ? packSaves(emu.gameManager.FS, cfg.psp_disc_id) : emu.gameManager.getSaveFile(true);
+      // (PSP: memory-stick folders, packed by the page in the browser and by the app's engine natively)
+      const data = cfg.psp_disc_id && engineKind !== "native" ? packSaves(emu.gameManager.FS, cfg.psp_disc_id) : await emu.gameManager.getSaveFile(true);
       if (!data || !data.length) return;
       // the cartridge's clock too, but not from a multiplayer game: that one runs on made-up time
-      const rtc = isGB && !syncMode ? readRtc(emu.gameManager.Module) : 0;
+      const rtc = isGB && !syncMode ? await readRtc(emu.gameManager.Module) : 0;
       const h = fnv(data) + (rtc ? `:${rtc}` : "");
       if (h === lastSaveHash) return;
       const r = await api.put(`/api/games/${gameId}/save`, data, { headers: {
@@ -1151,8 +1253,9 @@
     if (!emu.gameManager.supportsStates()) { flash("This core doesn't support save states"); return false; }
     busy = "Saving…";
     try {
-      const state = emu.gameManager.getState();
-      await api.put(`/api/games/${gameId}/states/${slot}`, new Uint8Array(state), { headers: { "Content-Type": "application/octet-stream" } });
+      const state = await emu.gameManager.getState();
+      await api.put(`/api/games/${gameId}/states/${slot}`, new Uint8Array(state), { headers: { "Content-Type": "application/octet-stream",
+        ...(engineKind === "native" ? { "X-State-Engine": "native" } : {}) } });
       try {
         const shot = menu ? menuShot : await Promise.race([emu.gameManager.screenshot(), new Promise((r) => setTimeout(() => r(null), 800))]);
         if (shot) await api.put(`/api/games/${gameId}/states/${slot}/shot`, await upright(shot), { headers: { "Content-Type": "image/png" } });
@@ -1169,16 +1272,25 @@
   /** A state made by a different core (the system's emulator changed since):
    *  its contents mean nothing to the current one. */
   const oldCore = (st) => !!st?.core && st.core !== cfg.core;
+  /** A state made by the other engine (the desktop app's or the browser's) where their states don't load in each other. */
+  let engineKind = $state("web");
+  const otherEngine = (st) => !!st && cfg.state_portable === false && cfg.state_shared !== true && !cfg.desktop && (st.engine === "native") !== (engineKind === "native");
 
   async function loadState(slot, silent = false) {
     if (oldCore(slotInfo(slot) || cfg.states?.find((s) => s.slot === slot))) {
       flash("This save state is from an earlier emulator for this system and can't be loaded. In-game saves carry over.");
       return;
     }
+    if (otherEngine(slotInfo(slot) || cfg.states?.find((s) => s.slot === slot))) {
+      flash(engineKind === "native"
+        ? "This save state was made in a web browser. Continue it there."
+        : "This save state was made in the RcadeStation desktop app. Continue it there.", 6000);
+      return;
+    }
     busy = "Loading…";
     try {
       const r = await api.get(`/api/games/${gameId}/states/${slot}`, { raw: true });
-      emu.gameManager.loadState(new Uint8Array(await r.arrayBuffer()));
+      await emu.gameManager.loadState(new Uint8Array(await r.arrayBuffer()));
       if (syncConn?.solo) setTimeout(() => syncConn?.resyncSpectators(), 400);
       if (!silent) flash(slot ? `Loaded slot ${slot}` : "Resumed");
       if (menu) closeMenu();
@@ -1212,7 +1324,7 @@
   async function loadRelayState() {
     try {
       const r = await api.get(`/api/relays/${relayId}/turns/${relay.turn}/resume/state`, { raw: true });
-      emu.gameManager.loadState(new Uint8Array(await r.arrayBuffer()));
+      await emu.gameManager.loadState(new Uint8Array(await r.arrayBuffer()));
       if (syncConn?.solo) setTimeout(() => syncConn?.resyncSpectators(), 400);
     } catch (e) {
       flash("Couldn't load the session's progress: " + e.message, 6000);
@@ -1237,9 +1349,10 @@
     const gm = emu.gameManager;
     const base = `/api/relays/${relayId}/turns/${relay.turn}`;
     const bin = { "Content-Type": "application/octet-stream" };
-    await api.put(`${base}/state`, new Uint8Array(gm.getState()), { headers: bin });
+    await api.put(`${base}/state`, new Uint8Array(await gm.getState()), { headers: { ...bin, ...(engineKind === "native" ? { "X-State-Engine": "native" } : {}) } });
     try {
-      const data = cfg.psp_disc_id ? packSaves(gm.FS, cfg.psp_disc_id) : gm.getSaveFile(true);
+      // (await: the desktop app's engine hands its save over asynchronously)
+      const data = cfg.psp_disc_id && engineKind !== "native" ? packSaves(gm.FS, cfg.psp_disc_id) : await gm.getSaveFile(true);
       if (data?.length) await api.put(`${base}/save`, data, { headers: { ...bin, "X-Save-Name": encodeURIComponent(saveName || "save.srm") } });
     } catch {}
     try {
@@ -1348,6 +1461,9 @@
   let hasText = $state(false);
   let screenMode = $state(false);      // not the Famicom: the screen's text is read by the server's OCR (screentext.js)
   const JAPANESE = /japan|\(j\)|\bjp\b/i;
+  let regionUnknown = $state(false);
+  // on for every game of the system, or (region unknown) for this game only
+  let textOn = $derived(regionUnknown && screenMode ? textTrial || !!sysPrefs.translateGames?.[gameId] : !!sysPrefs.translate);
   let textHeld = false;               // the game paused for fast text's English (screentext.js hold)
   let canvasText = $state(null);
   let reader = null;
@@ -1357,7 +1473,7 @@
   let textCaption = $state("");
   let textUnknown = $state(0);         // letters on screen nobody has taught yet
   let teach = $state(null);            // teaching the letters: { drag, rect, tiles, edits }
-  let showText = $derived(hasText && started && !!sysPrefs.translate && !show3d && !hardcoreActive);
+  let showText = $derived(hasText && started && textOn && !show3d && !hardcoreActive);
   async function loadTextInfo() {
     if (textInfo) return textInfo;
     try { textInfo = await api.get(`/api/games/${gameId}/text-table`); } catch (e) { flash(e.message, 4000); }
@@ -1464,10 +1580,14 @@
     // the game's letters, learned from its own font: when nothing is known yet, or a box has letters nobody named
     // Looking for the font scans the emulator's memory (a tenth of a second or more): rarely, and
     // less and less often while it finds nothing, so a game never stutters for it.
-    let wait = 0, gap = 3, busy = false, lastPost = 0, pending = {};
+    const LETTER = /^[\u3041-\u3096\u30a1-\u30f60-9A-Zー、。「」!?・゛゜]$/u;
+    let wait = 0, gap = 3, busy = false, lastPost = 0, pending = {}, ocrRest = 0;
     const keep = (found, ocr) => {                  // what was found joins the table here and on the server
       const t = textInfo?.table || { tiles: {} }, auto = new Set(t.auto || []), tiles = { ...t.tiles };
-      for (const [k, v] of Object.entries(found)) if (!(k in tiles) || (ocr && auto.has(k))) { tiles[k] = v; auto.add(k); }   // a taught letter always wins
+      for (const [k, v] of Object.entries(found)) {
+        if (!LETTER.test(v)) { delete found[k]; continue; }       // (what the server takes: kana, A-Z, 0-9, marks)
+        if (!(k in tiles) || (ocr && auto.has(k))) { tiles[k] = v; auto.add(k); }   // a taught letter always wins
+      }
       textInfo = { ...textInfo, table: { ...t, tiles, auto: [...auto] } };
       Object.assign(pending, found);
     };
@@ -1488,6 +1608,9 @@
         // nothing is searched in the emulator's memory, so the game never stutters for it
         post(true);
         // a quarter second after a line appears, all its box's lines at once (the server reads one in ~0.1 s)
+        // (the server takes so many lines a minute: one it turned away, or that didn't get through,
+        // is asked again after a pause, not given up on; only a line it couldn't read is)
+        if (Date.now() < ocrRest) return;
         const lines = r.ocrLines().slice(0, 6);
         if (!lines.length) return;
         busy = true;
@@ -1495,7 +1618,11 @@
         await Promise.all(lines.map(async (l) => {
           let bin = "";
           for (const v of l.ink) bin += v ? "\x01" : "\x00";
-          const res = await api.post(`/api/games/${gameId}/ocr`, { w: l.w, h: l.h, ink: btoa(bin) }).catch(() => null);
+          let res = null;
+          try { res = await api.post(`/api/games/${gameId}/ocr`, { w: l.w, h: l.h, ink: btoa(bin) }); }
+          catch (e) {
+            if (e?.status === 429 || !e?.status || e.status >= 502) { ocrRest = Date.now() + (e?.status === 429 ? 15000 : 5000); return; }
+          }
           if (res?.readings) Object.assign(found, r.ocrName(l, res.readings));
           else r.ocrAsked.add(l.id);
         }));
@@ -1525,7 +1652,8 @@
   let textRect = $state(null);
   $effect(() => {
     if (!showText) return;
-    const el = document.querySelector("#game canvas");
+    // (the desktop app's engine draws the picture to fill #game exactly, under the page)
+    const el = document.querySelector("#game canvas") || (emu?.native ? document.querySelector("#game") : null);
     if (!el) return;
     const fit = () => { const r = el.getBoundingClientRect(); textRect = { x: r.left, y: r.top, w: r.width, h: r.height }; };
     fit();
@@ -1544,9 +1672,10 @@
   async function toggleText() {
     if (!hasText) return;
     if (hardcoreActive) { flash("Translation is off in hardcore mode"); return; }
-    const on = !sysPrefs.translate;
+    const on = !textOn;
     if (on && !(await loadTextInfo())) return;
-    sysPrefs.translate = on;
+    if (regionUnknown && screenMode) sysPrefs.translateGames = { ...(sysPrefs.translateGames || {}), [gameId]: on };
+    else sysPrefs.translate = on;
     saveSysPrefs();
     if (!on) { flash("Translation off"); return; }
     if (show3d) flash("Translation shows once the 3D view is off (F4)", 4000);
@@ -1655,8 +1784,8 @@
   // quiet seconds (stays while the pointer is on it).
   let volShown = $state(false), volHover = false, volTimer, preMute = 0.6;
   function pokeVol() {
-    // the watch page's CRT covers this player's own bar: it shows its own copy
-    if (watchMode) post("rcade:hud", { volume: prefs?.audio?.volume ?? 1 });
+    // the watch page's CRT (and the CRT View) covers this player's own bar: it shows its own copy
+    if (watchMode || crtCapable) post("rcade:hud", { volume: prefs?.audio?.volume ?? 1 });
     volShown = true;
     clearTimeout(volTimer);
     volTimer = setTimeout(() => { if (!volHover) volShown = false; }, 2500);
@@ -1889,6 +2018,7 @@
     syncConn?.end();
     watchConn?.end();
     try { watchSig?.close(); } catch {}
+    if (emu?.native) await emu.exit();      // the app's engine: end the game (its save is synced above)
     if (relayMode) post("rcade:relay-done", { relay: relayId, msg: relayManual ? "It's still your turn. Come back from the session's page, or hand off the controller from the game menu."
       : relayLeft > 0 ? `Your turn is still running: ${fmtClock(relayLeft)} left. Come back from the session's page.` : "" });
     post("rcade:exit");
@@ -1925,7 +2055,14 @@
   // home consoles, arcade and computers were played on a CRT: those can go on the TV (handhelds
   // have their own screens: the console border instead)
   const HANDHELDS = new Set(["gb", "gbc", "gba", "gg", "ngp", "ngpc", "lynx", "ws", "wsc", "psp", "nds", "vb", "pokemini"]);
-  let crtCapable = $derived(!!cfg?.system?.id && !HANDHELDS.has(cfg.system.id) && !hasShell && !watchMode && !linkMode && window.top !== window);
+  // (not in the app's own engine: the TV is drawn from the game's canvas, and there the game is
+  // drawn under the page, with no canvas; the app's CRT shaders do the picture there)
+  let crtCapable = $derived(!!cfg?.system?.id && !HANDHELDS.has(cfg.system.id) && !hasShell && !watchMode && !linkMode && !nativeLayer && window.top !== window);
+  // The CRT View's TV draws a copy of the game picture over this frame: anything else this
+  // player shows (its menu, loading, questions) would be hidden under it. While one is up the
+  // host lifts this frame above the TV picture.
+  let overlayUp = $derived(!!(menu || error || !started || busy || diskAsk || newerSave || (firstGuide && started)));
+  $effect(() => { if (crtCapable) post("rcade:overlay", { on: overlayUp }); });
   // phones and tablets: no console border unless asked for there (too cramped), the LCD shader stays.
   // Their choice is kept apart (borderTouch), since prefs follow the account to the PC too.
   // A green Game Boy next to a Game Boy Color, side by side: the one filter covers both
@@ -1942,7 +2079,8 @@
   {#if showAmbient}<canvas class="ambient" width={AMB_W} height={AMB_H} bind:this={ambientEl} aria-hidden="true"></canvas>{/if}
   {#if shell}
     <div class="lcd" aria-hidden="true" style:left={`${shell.hole.x}px`} style:top={`${shell.hole.y}px`}
-      style:width={`${shell.hole.w}px`} style:height={`${shell.hole.h}px`} style:background={shell.lcd}></div>
+      style:width={`${shell.hole.w}px`} style:height={`${shell.hole.h}px`} style:background={shell.lcd}
+      style:clip-path={nativeLayer ? lcdCutout(shell.hole, box) : null}></div>
   {/if}
   <div class="box" class:placed={shell || box.x != null} style:width={`${box.w || vw}px`} style:height={`${box.h || vh}px`}
     style:left={box.x != null ? `${box.x}px` : null} style:top={box.y != null ? `${box.y}px` : null}>
@@ -2048,6 +2186,7 @@
       <div class="ld">
         <div class="t">Couldn't start the game</div>
         <div class="muted">{error}</div>
+        {#if cfg?.desktop && DESKTOP_AVAILABLE}<a class="btn" href="/desktop" target="_top">Get the desktop app</a>{/if}
         <button class="btn primary" data-autofocus onclick={() => post("rcade:exit")}>Back to library</button>
       </div>
     </div>
@@ -2134,7 +2273,7 @@
                     <div class="shot">
                       {#if s}<img src={`/api/games/${gameId}/states/${n}/shot?t=${s.created_at}`} alt="" onerror={(e) => (e.currentTarget.style.opacity = 0)} />{/if}
                     </div>
-                    <div class="sl"><b>{n ? `Slot ${n}` : "Auto save"}</b> <span class="muted">{s ? (oldCore(s) ? "Earlier emulator: can't load" : fmtAgo(s.created_at)) : "Empty"}</span></div>
+                    <div class="sl"><b>{n ? `Slot ${n}` : "Auto save"}</b> <span class="muted">{s ? (oldCore(s) ? "Earlier emulator: can't load" : otherEngine(s) ? (s.engine === "native" ? "Made in the desktop app" : "Made in the browser") : fmtAgo(s.created_at)) : "Empty"}</span></div>
                   </button>
                 {/if}
               {/each}
@@ -2167,9 +2306,9 @@
                 <span class="v">{curVideo.integer ? "On" : "Off"}</span></button>
 
               {#if hasText}
-                <div class="div">Translation <span class="dnote">beta · every {cfg.system.short} game</span></div>
-                <button class="o" class:hl={showText} onclick={toggleText}><Icon name="translate" size={18} /><span>Japanese to English <span class="key">F6</span></span><span class="v">{sysPrefs.translate ? "On" : "Off"}</span></button>
-                {#if sysPrefs.translate}
+                <div class="div">Translation <span class="dnote">beta · {regionUnknown && screenMode ? "this game (its region isn't known)" : `every ${cfg.system.short} game`}</span></div>
+                <button class="o" class:hl={showText} onclick={toggleText}><Icon name="translate" size={18} /><span>Japanese to English <span class="key">F6</span></span><span class="v">{textOn ? "On" : "Off"}</span></button>
+                {#if textOn}
                   <!-- (a button that switches, as the other options: the menu's controller focus skips a select) -->
                   <button class="o" onclick={() => setTextStyle((sysPrefs.textStyle || "replace") === "replace" ? "subtitles" : "replace")}><Icon name="subtitles" size={18} /><span>Style</span><span class="v">{(sysPrefs.textStyle || "replace") === "subtitles" ? "Subtitles" : "Replace the Japanese"}</span></button>
                   {#if showText}

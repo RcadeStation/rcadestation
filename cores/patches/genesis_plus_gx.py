@@ -661,3 +661,114 @@ edit_lr("""   if (size != STATE_SIZE)
 # the link code itself (cores/patches/genesis_plus_gx_link.c), before retro_reset
 edit_lr("void retro_reset(void)\n{", Path(__file__).with_name("genesis_plus_gx_link.c").read_text() + "\nvoid retro_reset(void)\n{")
 print("patched", top)
+
+# --- one state layout for the browser and the desktop app ---
+# Two structs went into states as raw memory, addresses included: the YM2612's (each operator's
+# detune table, each channel's output connections) and the Z80's registers (interrupt daisy
+# chain and callback). An address is 4 bytes in the browser's WebAssembly and 8 in the app's
+# 64-bit builds, so the app's states had a different layout and the browser couldn't load them
+# (and a native program's addresses change from run to run besides). Both builds now save
+# these structs in the browser's original layout with the addresses as 0: the browser's states
+# keep their layout (older ones still load), and the app's are the same bytes. Loading already
+# rebuilt every address (a saved detune index, setup_connection, the Z80's own callback).
+edit("sound/ym2612.c", """/* emulated chip */
+static YM2612 ym2612;
+""", """/* emulated chip */
+static YM2612 ym2612;
+
+/* RcadeStation: the chip in states, the same layout in every build (addresses as 4-byte 0s) */
+typedef struct { UINT32 DT; UINT8 KSR; UINT32 ar, d1r, d2r, rr; UINT8 ksr; UINT32 mul; UINT32 phase; INT32 Incr;
+  UINT8 state; UINT32 tl; INT32 volume; UINT32 sl; UINT32 vol_out; UINT8 eg_sh_ar, eg_sel_ar, eg_sh_d1r, eg_sel_d1r,
+  eg_sh_d2r, eg_sel_d2r, eg_sh_rr, eg_sel_rr, ssg, ssgn, key; UINT32 AMmask; } RC_FM_SLOT;
+typedef struct { RC_FM_SLOT SLOT[4]; UINT8 ALGO; UINT8 FB; INT32 op1_out[2]; UINT32 connect1, connect3, connect2, connect4;
+  UINT32 mem_connect; INT32 mem_value; INT32 pms; UINT8 ams; UINT32 fc; UINT8 kcode; UINT32 block_fnum; } RC_FM_CH;
+typedef struct { RC_FM_CH CH[6]; UINT8 dacen; INT32 dacout; FM_OPN OPN; } RC_YM2612;
+#ifdef EMSCRIPTEN
+_Static_assert(sizeof(RC_YM2612) == sizeof(YM2612), "the browser's state layout");
+#endif
+#define RC_SLOT_FIELDS X(KSR) X(ar) X(d1r) X(d2r) X(rr) X(ksr) X(mul) X(phase) X(Incr) X(state) X(tl) X(volume) X(sl) \\
+  X(vol_out) X(eg_sh_ar) X(eg_sel_ar) X(eg_sh_d1r) X(eg_sel_d1r) X(eg_sh_d2r) X(eg_sel_d2r) X(eg_sh_rr) X(eg_sel_rr) X(ssg) X(ssgn) X(key) X(AMmask)
+#define RC_CH_FIELDS X(ALGO) X(FB) X(op1_out[0]) X(op1_out[1]) X(mem_value) X(pms) X(ams) X(fc) X(kcode) X(block_fnum)
+static void rcade_ym_out(RC_YM2612 *d)
+{
+  int c, s;
+  memset(d, 0, sizeof(*d));
+  for (c = 0; c < 6; c++)
+  {
+    for (s = 0; s < 4; s++)
+    {
+#define X(f) d->CH[c].SLOT[s].f = ym2612.CH[c].SLOT[s].f;
+      RC_SLOT_FIELDS
+#undef X
+    }
+#define X(f) d->CH[c].f = ym2612.CH[c].f;
+    RC_CH_FIELDS
+#undef X
+  }
+  d->dacen = ym2612.dacen; d->dacout = ym2612.dacout;
+  memcpy(&d->OPN, &ym2612.OPN, sizeof(FM_OPN));
+}
+static void rcade_ym_in(const RC_YM2612 *d)
+{
+  int c, s;
+  for (c = 0; c < 6; c++)
+  {
+    for (s = 0; s < 4; s++)
+    {
+#define X(f) ym2612.CH[c].SLOT[s].f = d->CH[c].SLOT[s].f;
+      RC_SLOT_FIELDS
+#undef X
+    }
+#define X(f) ym2612.CH[c].f = d->CH[c].f;
+    RC_CH_FIELDS
+#undef X
+  }
+  ym2612.dacen = d->dacen; ym2612.dacout = d->dacout;
+  memcpy(&ym2612.OPN, &d->OPN, sizeof(FM_OPN));
+}
+""")
+edit("sound/ym2612.c", """  /* save YM2612 context */
+  save_param(&ym2612, sizeof(ym2612));
+""", """  /* save YM2612 context */
+  {  /* RcadeStation: the same layout in every build (see RC_YM2612) */
+    static RC_YM2612 rc;
+    rcade_ym_out(&rc);
+    save_param(&rc, sizeof(rc));
+  }
+""")
+edit("sound/ym2612.c", """  /* restore YM2612 context */
+  load_param(&ym2612, sizeof(ym2612));
+""", """  /* restore YM2612 context */
+  {  /* RcadeStation: the same layout in every build (see RC_YM2612) */
+    static RC_YM2612 rc;
+    load_param(&rc, sizeof(rc));
+    rcade_ym_in(&rc);
+  }
+""")
+# The Z80: everything before `daisy` lays out the same everywhere; then two addresses.
+edit("state.c", """#include "shared.h"
+""", """#include "shared.h"
+#include <stddef.h>
+#ifdef EMSCRIPTEN
+_Static_assert(sizeof(Z80_Regs) == offsetof(Z80_Regs, cycles) + 4 + 8, "the browser's Z80 state layout");
+#endif
+""")
+edit("state.c", """  /* Z80 */ 
+  save_param(&Z80, sizeof(Z80_Regs));
+""", """  /* Z80 */ 
+  {  /* RcadeStation: the browser's layout in every build, the two addresses as 4-byte 0s */
+    unsigned char rc[offsetof(Z80_Regs, cycles) + 4 + 8];
+    memset(rc, 0, sizeof(rc));
+    memcpy(rc, &Z80, offsetof(Z80_Regs, cycles) + 4);
+    save_param(rc, sizeof(rc));
+  }
+""")
+edit("state.c", """  load_param(&Z80, sizeof(Z80_Regs));
+  Z80.irq_callback = z80_irq_callback;
+""", """  {  /* RcadeStation: the browser's layout in every build (this run's own daisy chain) */
+    unsigned char rc[offsetof(Z80_Regs, cycles) + 4 + 8];
+    load_param(rc, sizeof(rc));
+    memcpy(&Z80, rc, offsetof(Z80_Regs, cycles) + 4);
+  }
+  Z80.irq_callback = z80_irq_callback;
+""")

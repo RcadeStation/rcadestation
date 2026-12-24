@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rtc-remote"
+description = "Enables the rtc_remote command without any pre-configured scope."
+commands.allow = ["rtc_remote"]
+
+[[permission]]
+identifier = "deny-rtc-remote"
+description = "Denies the rtc_remote command without any pre-configured scope."
+commands.deny = ["rtc_remote"]

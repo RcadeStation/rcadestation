@@ -177,6 +177,18 @@
       author: t.author || "", length: t.length || 0, cover: g.cover, unplayable: t.unplayable || null }));
   }
 
+  // a disc's voice and sound-effect tracks: set aside (kept, not played), or put back as music
+  async function setAside(t, aside) {
+    try {
+      await api.post(`/api/soundtest/games/${t.gid}/aside`, { file: t.file, aside });
+      indexes.delete(t.gid);
+      detail = await gameIndex(t.gid);
+      toast(aside ? "Set aside: it won't play with the soundtrack" : "Back in the soundtrack");
+    } catch (e) { toast(e.message, "error"); }
+  }
+  const asideOf = (idx) => (idx.aside || []).map((t) => ({ gid: idx.game.id, file: t.file, track: t.track, song: t.song, game: idx.game.title,
+    system: idx.game.system_id, author: "", length: t.length || 0, cover: idx.game.cover, why: t.why }));
+
   async function pick(gid, open = true) {
     tab = "library"; sel = gid; detail = null; showResults = false;
     if (open) { mPane = "open"; deckOpen = false; toTop(); }
@@ -557,7 +569,8 @@
           {#if naming}
             <div class="naming">
               <div class="nhead">NAME THE TRACKS
-                {#if ripNames?.release}<span>· suggested from <a href={ripNames.url} target="_blank" rel="noopener">{ripNames.release}</a> on {ripNames.source}{ripNames.licence ? ` (${ripNames.licence})` : ""}, matched by song length. Only clear matches are filled in; pick the rest from the album's list by ear</span>{/if}
+                {#if ripNames?.release}<span>· suggested from <a href={ripNames.url} target="_blank" rel="noopener">{ripNames.release}</a> on {ripNames.source}{ripNames.licence ? ` (${ripNames.licence})` : ""}{#if Object.keys(ripNames.suggest || {}).length}, matched by song length. Only clear matches are filled in; pick the rest from the album's list by ear{:else}. It lists no song lengths to match, so pick the names from the album's list by ear{/if}</span>{/if}
+                {#if ripNames?.known}<span>· {ripNames.known} {ripNames.known === 1 ? "name" : "names"} from the name list: approved before for this exact cartridge</span>{/if}
               </div>
               {#if ripNames?.album}
                 <datalist id="st-album">
@@ -592,12 +605,33 @@
                 </button>
                 <button class="mini" class:fav={favKeys.has(key(t))} onclick={() => toggleFav(t)} aria-label="Favorite">{favKeys.has(key(t)) ? "♥" : "♡"}</button>
                 <button class="mini" onclick={() => (addFor = t)} aria-label="Add to playlist">+</button>
+                {#if canManage && detail.pack?.rip?.format === "CD audio"}
+                  <button class="mini" onclick={() => setAside(t, true)} aria-label="Not music: set aside" title="Not music (a voice or sound effects): set aside">✕</button>
+                {/if}
               </li>
             {/each}
           </ol>
+          {#if detail.aside?.length}
+            <details class="credits aside">
+              <summary>SET ASIDE · {detail.aside.length} voice or sound {detail.aside.length === 1 ? "track" : "tracks"}, not played with the soundtrack</summary>
+              <ol class="tracks">
+                {#each asideOf(detail) as t, i}
+                  <li class:playing={isCur(t)}>
+                    <button class="tr" onclick={() => playTrack([t], 0)} title="Listen">
+                      <span class="no">{t.file.slice(0, 2)}</span>
+                      <span class="song">{isCur(t) ? "▶ " : ""}{t.song} <span class="why">· {t.why}</span></span>
+                      <span class="dots"></span>
+                      <span class="len">{fmt(t.length)}</span>
+                    </button>
+                    {#if canManage}<button class="btn-t small" onclick={() => setAside(t, false)}>IT'S MUSIC</button>{/if}
+                  </li>
+                {/each}
+              </ol>
+            </details>
+          {/if}
           {#if detail.pack?.rip}
             {@const rip = detail.pack.rip}
-            {@const rt = rip.tracks || []}
+            {@const rt = (rip.tracks || []).filter((t) => !(detail.pack.aside || {})[t.file])}
             {@const loops = rt.filter((t) => t.loop_s).length}
             {@const chips = games.find((x) => x.id === detail.game.id)?.chips || []}
             <details class="credits ripinfo" open>
@@ -607,7 +641,8 @@
                 <dt>RIPPED ON</dt><dd>{when(rip.ripped || detail.pack.added)}{rip.took_s ? ` · took ${Math.floor(rip.took_s / 60)} min ${rip.took_s % 60} s` : ""}</dd>
                 <dt>FROM</dt><dd>{rip.file || rip.set} · {rip.board}</dd>
                 {#if chips.length}<dt>SOUND CHIPS</dt><dd>{chips.join(" + ")}</dd>{/if}
-                <dt>FORMAT</dt><dd>{(rip.format || (rt[0]?.file?.endsWith(".spc") ? "SPC" : "VGM")) === "SPC"
+                <dt>FORMAT</dt><dd>{rip.format === "CD audio" ? "CD audio: the disc's own audio tracks, as MP3"
+                  : (rip.format || (rt[0]?.file?.endsWith(".spc") ? "SPC" : "VGM")) === "SPC"
                   ? "SPC: the sound chip's own memory and program, as the game left it"
                   : "VGM: every write the game made to its sound chips, in time"}</dd>
                 <dt>SONGS</dt><dd>{rt.length} · {fmt(rt.reduce((a, t) => a + (t.length_s || 0), 0) * 1000)} in all · {loops} loop{rt.length - loops ? ` · ${rt.length - loops} play once or kept as an excerpt` : ""}</dd>
@@ -911,6 +946,8 @@
   li.nochip .tr { opacity: 0.5; }
   .tr .chip { flex: none; font-size: 0.68rem; letter-spacing: 0.06em; color: var(--ph-dim); border: 1px solid var(--ph-faint); border-radius: 4px; padding: 0 0.35rem; }
   .nochip-note { margin-top: 0.4rem; font-size: 0.78rem; color: var(--gold, #f5c542); max-width: 70ch; line-height: 1.4; }
+  .aside .why { color: var(--ph-dim); font-size: 0.85em; }
+  .aside .btn-t.small { padding: 2px 8px; font-size: 0.8em; }
   .mini { all: unset; cursor: pointer; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 4px; color: var(--ph-dim); font-family: var(--mono); }
   .mini:hover, .mini:focus-visible { color: var(--ph); background: var(--ph-faint); }
   .mini.fav { color: var(--hi); }

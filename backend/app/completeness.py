@@ -27,7 +27,8 @@ from .systems import BY_ID, base_id
 HOME_REGION = {"pce": "Japan", "pcecd": "Japan", "fds": "Japan", "sg1000": "Japan", "sgx": "Japan", "pcfx": "Japan", "ws": "Japan", "wsc": "Japan", "ngp": "Japan"}
 REGION_NAME = {"USA": "North American", "Japan": "Japanese"}
 # no meaningful release list (arcade boards, home computers)
-SKIP = {"arcade", "c64", "vic20", "plus4", "amiga", "ps2", "c128", "pet", "zxs", "zx81", "cpc"}
+SKIP = {"arcade", "c64", "vic20", "plus4", "amiga", "ps2", "c128", "pet", "zxs", "zx81", "cpc",
+        "ps3", "gc", "wii", "wiiu", "dc", "xbox"}   # (desktop-app systems: lists to check first)
 
 _EXCLUDE = re.compile(
     r"\((?:[^)]*\b(?:Beta|Proto|Demo|Sample|Unl|Pirate|Kiosk|Promo|Program|Aftermarket|Homebrew|Test|Debug|Competition|BIOS|"

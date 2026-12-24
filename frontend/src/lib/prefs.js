@@ -147,6 +147,20 @@ export const SYSTEM_BUTTONS = {
   md: GENESIS, segacd: GENESIS, "32x": GENESIS,
   sms: SMS, gg: SMS, sg1000: SMS,
   psx: PS1, psp: PS1.filter((x) => ![12, 13, 14, 15].includes(x.i) && x.i < 20),
+  // the PS2 core and the app's RPCS3 pads (desktop play.rs) take the DualShock's buttons where they sit
+  ps2: PS1, ps3: PS1,
+  // Dolphin's core (DolphinLibretro/Input.cpp): Z on R, the triggers on L2/R2, the C-stick on the right stick
+  gc: [b(8, "A"), b(0, "B"), b(9, "X"), b(1, "Y"), b(11, "Z"), b(12, "L"), b(13, "R"), b(3, "Start"), ...DPAD, ...LSTICK,
+    b(23, "C-Stick Up"), b(22, "C-Stick Down"), b(21, "C-Stick Left"), b(20, "C-Stick Right")],
+  // its Wii Remote, held upright (the core's default)
+  wii: [b(8, "A"), b(0, "B"), b(9, "1"), b(1, "2"), b(3, "+"), b(2, "−"), b(15, "Home"), b(13, "Shake"), ...DPAD],
+  // Flycast's core: the triggers on L2/R2
+  dc: [b(0, "A"), b(8, "B"), b(1, "X"), b(9, "Y"), b(12, "L"), b(13, "R"), b(3, "Start"), ...DPAD, ...LSTICK],
+  // the app's Cemu GamePad (desktop play.rs: by position, Nintendo's way round) and xemu's own pad
+  wiiu: [b(8, "A"), b(0, "B"), b(9, "X"), b(1, "Y"), b(10, "L"), b(11, "R"), b(12, "ZL"), b(13, "ZR"), b(3, "+"), b(2, "−"),
+    b(14, "L stick press"), b(15, "R stick press"), ...DPAD, ...LSTICK, ...RSTICK],
+  xbox: [b(0, "A"), b(8, "B"), b(1, "X"), b(9, "Y"), b(10, "White"), b(11, "Black"), b(12, "Left trigger"), b(13, "Right trigger"),
+    b(2, "Back"), b(3, "Start"), b(14, "Left stick press"), b(15, "Right stick press"), ...DPAD, ...LSTICK, ...RSTICK],
   pce: PCE, tg16: PCE, pcecd: PCE, tgcd: PCE, sgx: PCE,
   n64: [b(0, "A"), b(1, "B"), b(12, "Z"), b(10, "L"), b(11, "R"), b(3, "Start"), ...DPAD, ...LSTICK,
     b(23, "C ↑"), b(22, "C ↓"), b(21, "C ←"), b(20, "C →")],
@@ -239,10 +253,15 @@ export function comboTriggers(input, sysControls, p, style, systemId) {
   return [["lt", "LEFT_BOTTOM_SHOULDER"], ["rt", "RIGHT_BOTTOM_SHOULDER"]].filter(([, l]) => used(l)).map(([id]) => id);
 }
 /** Is this hotkey held on any of these pads? */
+/** A button held down: an analog trigger only past halfway. (Edge's engine, which the
+ *  desktop app uses on Windows, calls a trigger "pressed" at the lightest touch: a finger
+ *  resting on RT kept fast forward on.) */
+export const firm = (b) => !!b?.pressed && (typeof b.value !== "number" || b.value === 0 || b.value > 0.5);
+
 export function hotkeyHeld(id, pads, busy = false, combo = []) {
   return pads.some((p) => {
     const want = hotkeyButtons(hotkeyOn(id, styleOf(p), busy, combo));
-    return !!want && want.every((i) => p.buttons[i]?.pressed);
+    return !!want && want.every((i) => firm(p.buttons[i]));
   });
 }
 
@@ -471,6 +490,13 @@ export const SYSTEM_CORE_DEFAULTS = {
   // (the core's FM option is "auto": on for a Japanese Master System). The region is kept
   // off the game menu (ejs.js BLOCKED_OPTION); RetroAchievements hardcore forbids only PAL.
   mark3: { genesis_plus_gx_region_detect: "ntsc-j" },
+  // Commodore tapes and disks load at real speed, minutes for a tape: run fast while the
+  // tape or drive works and nothing plays (VICE's Automatic Load Warp, off by default)
+  c64: { vice_autoloadwarp: "enabled" },
+  vic20: { vice_autoloadwarp: "enabled" }, plus4: { vice_autoloadwarp: "enabled" },
+  // player 2's pad is the CPC's second joystick (the keys 6 5 R T G F, where two-player games
+  // read it); the core's "auto" puts both pads on joystick 1
+  cpc: { cap32_retrojoy1: "joystick_port2" },
 };
 /** Lighter settings for phones and tablets (touch-only devices, the slowest ones), on top of the
  * above; desktops keep the full ones. Only the sound or picture changes, never the game. */

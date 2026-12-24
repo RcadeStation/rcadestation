@@ -4,6 +4,7 @@
   import { wasmSimd, NEEDS_SIMD } from "../lib/wasm.js";
   import { app, toast, navigate } from "../lib/state.svelte.js";
   import { launch, toggleFav } from "../lib/actions.js";
+  import { bridge, canPlayHere, desktopPitch, DOWNLOAD_URL, DESKTOP_AVAILABLE } from "../lib/desktop.js";
   import { keepPlace, autoFocus } from "../lib/gamepad.js";
   import Icon from "./Icon.svelte";
   import ArtPicker from "./ArtPicker.svelte";
@@ -131,8 +132,19 @@
   let auto = $derived(g?.states?.find((s) => s.slot === 0));
   let manual = $derived(g?.states?.filter((s) => s.slot > 0) || []);
 
+  // desktop-only systems play in the app; in the app, browser systems play natively too (RetroArch),
+  // unless the player turned that off; a browser save state (Resume) still opens the browser player
+  let desktopOnly = $derived(!!g?.system.desktop);
+  // (an app with its own engine plays browser systems in the normal player, which runs them natively)
+  // (an app with its own engine opens desktop-only games in the player too: the player runs them
+  // in the engine and hands only the systems it has no core for to the app's emulator programs)
+  let engineApp = $derived(!!bridge()?.engine);
+  let native = $derived(!!g && !engineApp && (desktopOnly || (!!bridge()?.native && app.prefs.play.native !== false)));
+  let resumeHere = $derived((!desktopOnly || engineApp) && auto && app.prefs.play.autoResume);
+
   function play() {
-    if (auto && app.prefs.play.autoResume) launch(g.id, { slot: 0 });
+    if (native) launch(g.id, { native: true });
+    else if (resumeHere) launch(g.id, { slot: 0 });
     else launch(g.id, { fresh: true });
   }
 
@@ -187,16 +199,22 @@
           {#if g.bios_missing?.length}
             <div class="warn">Missing BIOS: {g.bios_missing.join(", ")}. Ask your admin to add it under Settings → BIOS.</div>
           {/if}
-          {#if g.system.threads && !window.crossOriginIsolated}
+          {#if desktopOnly && !canPlayHere(g.system)}
+            <div class="warn desktop">{desktopPitch(g.system)}
+              {#if DESKTOP_AVAILABLE}Installed it already? Play opens it. <a href={DOWNLOAD_URL} onclick={(e) => { e.preventDefault(); app.sheet = null; navigate(DOWNLOAD_URL); }}>Get the desktop app</a>{/if}</div>
+          {/if}
+          {#if g.system.threads && !window.crossOriginIsolated && !native}
             <div class="warn">This system needs HTTPS (secure connection) to run. Open the site through its https:// address.</div>
           {/if}
-          {#if g.system.simd && !wasmSimd}<div class="warn">{NEEDS_SIMD}</div>{/if}
+          {#if g.system.simd && !wasmSimd && !native}<div class="warn">{NEEDS_SIMD}</div>{/if}
 
           <div class="actions">
-            <button class="btn primary big" data-autofocus onclick={play}>
-              <Icon name="play" /> {auto && app.prefs.play.autoResume ? "Resume" : "Play"}
+            <button class="btn primary big" data-autofocus onclick={play} disabled={desktopOnly && !DESKTOP_AVAILABLE && !bridge()} title={native ? "Runs natively on this PC, in the RcadeStation desktop app" : undefined}>
+              <Icon name="play" /> {native ? (bridge() ? "Play on this PC" : desktopOnly && !DESKTOP_AVAILABLE ? "Desktop app coming soon" : "Play in the desktop app") : resumeHere ? "Resume" : "Play"}
             </button>
-            {#if auto && app.prefs.play.autoResume}
+            {#if native && !desktopOnly && auto}
+              <button class="btn" onclick={() => launch(g.id, { slot: 0 })} title="Your browser save state: it opens in the browser player">Resume in browser</button>
+            {:else if resumeHere}
               <button class="btn" onclick={() => launch(g.id, { fresh: true })}><Icon name="restart" /> Start fresh</button>
             {/if}
             <button class="btn" onclick={() => toggleFav(g)}>
@@ -217,7 +235,7 @@
                   <button class="btn ripping" disabled title={rip.job.step}><Icon name="music" size={16} /> {rip.has_soundtrack ? "Ripping again" : "Rip to Sound Test"}
                     <span class="ripbar" role="progressbar" aria-label="Ripping the soundtrack" aria-valuemin="0" aria-valuemax="100" aria-valuenow={rip.job.pct || 0}><span style:width={`${Math.max(2, rip.job.pct || 0)}%`}></span></span></button>
                 {:else if rip.support.ok}
-                  <button class="btn" onclick={sendToSoundTest} title={`Rip the music from the game itself (${rip.support.board}) as chip instructions`}><Icon name="music" size={16} /> Rip to Sound Test</button>
+                  <button class="btn" onclick={sendToSoundTest} title={rip.support.board === "CD audio" ? "Rip the disc's CD audio tracks" : `Rip the music from the game itself (${rip.support.board}) as chip instructions`}><Icon name="music" size={16} /> Rip to Sound Test</button>
                 {:else}
                   <button class="btn" disabled title={rip.support.why}><Icon name="music" size={16} /> Rip to Sound Test</button>
                 {/if}
@@ -477,6 +495,7 @@ ${a.description}`}>
   .bt b { font-size: 1.15rem; }
   .bsrc { display: flex; flex-direction: column; justify-content: center; gap: 0.35rem; font-size: 0.78rem; margin-left: 0.3rem; }
   .bsrc a.btn { text-decoration: none; }
+  .warn.desktop a { color: inherit; font-weight: 600; text-decoration: underline; }
   .warn { margin-top: 1rem; padding: 0.7rem 1rem; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); font-size: 0.9rem; }
   .states { padding: 0 2rem 2rem; }
   .saves { padding-bottom: 1.5rem; }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-volume"
+description = "Enables the engine_volume command without any pre-configured scope."
+commands.allow = ["engine_volume"]
+
+[[permission]]
+identifier = "deny-engine-volume"
+description = "Denies the engine_volume command without any pre-configured scope."
+commands.deny = ["engine_volume"]

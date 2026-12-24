@@ -55,7 +55,7 @@ COOKIE_PREFIX = "bt."
 KEEP_SHOTS = 30             # runs whose pictures are kept
 KEEP_DAYS = 366             # how long the numbers are kept (the core health charts)
 STATUSES = ("pass", "blank", "nostart", "stalled", "fail", "skipped")
-DEFAULTS = {"enabled": True, "hour": 4, "games": {}, "extra": 2, "translate": 6, "translate_secs": 180,
+DEFAULTS = {"enabled": True, "hour": 4, "games": {}, "extra": 2, "translate": 6, "translate_secs": 180, "translate_always": [],
             "test_llm_url": "", "test_llm_model": ""}
 # games a night with the translator: DeepL's free allowance is shared with the players, so few;
 # with a local model of the admin's own (Ollama...) translating the trials, as many as a night holds
@@ -163,12 +163,13 @@ def settings() -> dict:
     s["test_llm_model"] = str(s.get("test_llm_model") or "").strip()[:100]
     s["translate"] = max(0, min(max_text(s), int(s.get("translate") or 0)))
     s["translate_secs"] = max(60, min(600, int(s.get("translate_secs") or 180)))
+    s["translate_always"] = [int(g) for g in (s.get("translate_always") or []) if str(g).isdigit()][:10]
     return s
 
 
 def _systems() -> list[str]:
     """Systems that get tested: enabled, playable and holding at least one game."""
-    en = [i for i in db.get_setting("enabled_systems", []) or [] if i in BY_ID and BY_ID[i].available]
+    en = [i for i in db.get_setting("enabled_systems", []) or [] if i in BY_ID and BY_ID[i].available and not BY_ID[i].desktop]
     have = {r["system_id"] for r in db.q("SELECT DISTINCT system_id FROM games")}
     return [i for i in en if i in have]
 
@@ -229,13 +230,22 @@ def random_games(system_id: str, n: int, skip: int | None = None) -> list[dict]:
     return got
 
 
-def text_games(n: int, secs: int) -> list[dict]:
+def text_games(n: int, secs: int, always: list[int] = ()) -> list[dict]:
     """Japanese games to play with the translator on tonight: RPGs and adventures first (they're
     the games people want translated, and the ones full of text), every system once before any twice,
-    never tried before first, then the ones tried longest ago. Not the home computers or arcade."""
+    never tried before first, then the ones tried longest ago. Not the home computers or arcade.
+    The admin's own picks (`always`: a game being worked on, whatever its region) come first, each night."""
     ok = [i for i in _systems() if i not in COMPUTERS and i not in ("arcade", "dos", "ps2") and not bios.missing_required(i)]
     if not ok or n <= 0:
         return []
+    first = []
+    for gid in always:
+        g = db.q1("SELECT id, title, system_id FROM games WHERE id=?", (gid,))
+        if g and g["system_id"] in BY_ID and len(first) < n:
+            first.append({**_job(g["system_id"], g), "secs": secs})
+    n -= len(first)
+    if n <= 0:
+        return first
     marks = ",".join("?" * len(ok))
     rows = db.q(f"SELECT g.id, g.title, g.system_id, g.genre, MAX(t.at) last FROM games g LEFT JOIN text_trials t ON t.game_id=g.id"
                 f" WHERE g.system_id IN ({marks}) AND g.dup_of IS NULL AND g.region LIKE '%Japan%' GROUP BY g.id", ok)
@@ -252,10 +262,12 @@ def text_games(n: int, secs: int) -> list[dict]:
                 continue
             systems.add(r["system_id"])
             picked.add(r["id"])
+            if r["id"] in always:
+                continue
             out.append({**_job(r["system_id"], r), "secs": secs})
             if len(out) >= n:
                 break
-    return out
+    return first + out
 
 
 # ---------------------------------------------------------------- scheduling
@@ -340,8 +352,8 @@ def start_run(trigger: str, only: list[str] | None = None, browser: str = "", ga
         db.set_setting("boottest_request", None)
     _prune(now)
     # the translator tried on a few Japanese games, nightly, after the boots
-    text = (text_games(s["translate"] or 6, s["translate_secs"]) if trigger == "text" else
-            text_games(s["translate"], s["translate_secs"]) if trigger == "nightly" and _runner_version(browser) >= TEXT_RUNNER else [])
+    text = (text_games(s["translate"] or 6, s["translate_secs"], s["translate_always"]) if trigger == "text" else
+            text_games(s["translate"], s["translate_secs"], s["translate_always"]) if trigger == "nightly" and _runner_version(browser) >= TEXT_RUNNER else [])
     # the regular games first: if the night runs short, only random ones are missed
     return {"run_id": rid, "games": games + extra, "translate": text}
 
@@ -562,6 +574,7 @@ class SettingsIn(BaseModel):
     test_llm_url: str | None = None      # a local model (OpenAI-style address) for the trials' English
     test_llm_model: str | None = None
     pin: dict[str, int | None] | None = None     # {system: game id, or None to go back to the automatic pick}
+    translate_always: list[int] | None = None    # games tried with the translator every night, first
 
 
 @admin.put("/settings")
@@ -582,6 +595,8 @@ def put_settings(body: SettingsIn):
     s["translate"] = max(0, min(max_text(s), s["translate"]))
     if body.translate_secs is not None:
         s["translate_secs"] = max(60, min(600, body.translate_secs))
+    if body.translate_always is not None:
+        s["translate_always"] = [g for g in body.translate_always if db.q1("SELECT 1 FROM games WHERE id=?", (g,))][:10]
     for sid, gid in (body.pin or {}).items():
         if sid not in BY_ID:
             continue

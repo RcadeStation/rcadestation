@@ -1,0 +1,26 @@
+wait 22000
+press start 150
+wait 2500
+press start 150
+wait 2500
+trigger 0 40
+wait 2500
+trigger 0 0
+wait 1500
+trigger 0 255
+wait 2500
+trigger 0 0
+wait 2000
+press guide 200
+wait 3000
+press guide 200
+wait 2000
+# a plain button held after the Guide round trip
+hold a
+wait 1200
+release
+wait 1500
+hold start+back
+wait 800
+release
+wait 3000

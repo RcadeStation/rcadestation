@@ -200,6 +200,7 @@ export class ScreenText {
 
   /** The picture now, 64 x 48 gray (null when it can't be seen). */
   sample() {
+    if (this.gm?.nativeThumb) return this.gm.nativeThumb();   // (the desktop app's engine)
     const f = this.coreFrame();
     if (f) return ScreenText.sampleFrame(f);
     const src = this.source();

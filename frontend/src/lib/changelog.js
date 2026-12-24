@@ -14,8 +14,8 @@ export const CHANGELOG = [
   },
   {
     date: "2026-12-09",
-    title: "Pass the controller, the controller guide and save safety",
-    text: "Pass the controller, like on the couch in the 80s and 90s: friends take turns on the same game while everyone else watches. The controller guide draws the original console's controller beside yours and lights up what you press. Every save is backed up with a history to restore from, disc games start in seconds, and phones get their own layout and touch controls.",
+    title: "Couch Mode, the controller guide and save safety",
+    text: "Couch Mode (then called Pass the controller), like on the couch in the 80s and 90s: friends take turns on the same game while everyone else watches. The controller guide draws the original console's controller beside yours and lights up what you press. Every save is backed up with a history to restore from, disc games start in seconds, and phones get their own layout and touch controls.",
   },
   {
     date: "2026-12-05",

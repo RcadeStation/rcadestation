@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The app's own pages (connect, settings).",
+  "windows": ["main", "settings", "overlay"],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    "allow-play", "allow-play-status", "allow-update-check", "allow-update-install", "allow-update-status", "allow-toggle-fullscreen", "allow-is-fullscreen", "allow-quit-app", "allow-has-token", "allow-set-token", "allow-open-settings", "allow-app-info",
+    "allow-get-config", "allow-set-server", "allow-save-config", "allow-emulator-list", "allow-install-emulator",
+    "allow-forget-server", "allow-open-server", "allow-change-server", "allow-overlay-info", "allow-overlay-action", "allow-overlay-set", "allow-overlay-favorite", "allow-overlay-controls", "allow-overlay-game"
+  ]
+}

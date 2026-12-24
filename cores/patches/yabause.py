@@ -484,3 +484,220 @@ _replace_func(SH2INT, "static void FASTCALL SH2rotcl(SH2_struct * sh)\n{", "sh->
 }
 """)
 
+
+# Part 4, the Saturn's clock in online play (2026-12-23). The SMPC clock read the PC's own
+# time every time the game asked, so two machines in a lockstep game (the app's sync.js) told
+# the game different times: a guest that loaded the host's state already held other seconds in
+# work RAM within a minute. Yabause's "clocksync" mode tells the time from the emulated frames
+# instead (the boot time, kept in states, plus frames x 1001/60000 s), but its frame count only
+# moved while a movie was recording and wasn't in states. Now clocksync is always on, an own
+# count moves every frame, and the SMPC block (version 4) keeps it; older states still load.
+SMPCC, SMPCH, YABC, LRC = "yabause/src/smpc.c", "yabause/src/smpc.h", "yabause/src/yabause.c", "yabause/src/libretro/libretro.c"
+edit(SMPCH, """int SmpcInit(u8 regionid, int clocksync, u32 basetime);""",
+     """int SmpcInit(u8 regionid, int clocksync, u32 basetime);
+/* (RcadeStation) emulated frames since boot, for the clock (clocksync): kept in states */
+extern u32 rcade_rtc_frames;""")
+edit(SMPCC, """int SmpcInit(u8 regionid, int clocksync, u32 basetime) {""",
+     """u32 rcade_rtc_frames = 0;   /* (RcadeStation) see smpc.h */
+
+int SmpcInit(u8 regionid, int clocksync, u32 basetime) {
+   rcade_rtc_frames = 0;""")
+edit(SMPCC, """      tmp = SmpcInternalVars->basetime + ((u64)framecounter * 1001 / 60000);""",
+     """      tmp = SmpcInternalVars->basetime + ((u64)rcade_rtc_frames * 1001 / 60000);""")
+edit(SMPCC, """   offset = MemStateWriteHeader(stream, "SMPC", 3);""",
+     """   offset = MemStateWriteHeader(stream, "SMPC", 4);""")
+edit(SMPCC, """   // Write internal variables
+   MemStateWrite((void *)SmpcInternalVars, sizeof(SmpcInternal), 1, stream);
+""", """   // Write internal variables
+   MemStateWrite((void *)SmpcInternalVars, sizeof(SmpcInternal), 1, stream);
+   MemStateWrite((void *)&rcade_rtc_frames, sizeof(u32), 1, stream);   /* (version 4) */
+""")
+edit(SMPCC, """   else
+      MemStateRead((void *)SmpcInternalVars, sizeof(SmpcInternal), 1, stream);
+
+   // Read ID's of currently emulated peripherals(fix me)""", """   else
+      MemStateRead((void *)SmpcInternalVars, sizeof(SmpcInternal), 1, stream);
+   if (version >= 4)
+      MemStateRead((void *)&rcade_rtc_frames, sizeof(u32), 1, stream);
+
+   // Read ID's of currently emulated peripherals(fix me)""")
+edit(YABC, """   DoMovie();
+""", """   DoMovie();
+   rcade_rtc_frames++;   /* (RcadeStation) the clock's frames: smpc.c */
+""")
+edit(LRC, """   yinit.clocksync            = 0;""", """   yinit.clocksync            = 1;   /* (RcadeStation) the clock from emulated frames: smpc.c */""")
+
+# Part 5, online play (2026-12-23): the interlace field (vdp2_is_odd_frame, toggled each frame
+# and copied into TVSTAT's ODD bit) was not in states, so after loading the same state each
+# machine went on with the field it had: a Linux and a Windows player in lockstep had TVSTAT
+# differ by that bit (a fingerprint mismatch at every check, repaired, again), and games that
+# read the field ran differently. The field is taken back from the loaded TVSTAT, which every
+# frame sets from it (old states too).
+edit(SMPCC.replace("smpc.c", "vdp2.c"), """   // Read internal variables
+   MemStateRead((void *)&Vdp2Internal, sizeof(Vdp2Internal_struct), 1, stream);
+
+   return size;""", """   // Read internal variables
+   MemStateRead((void *)&Vdp2Internal, sizeof(Vdp2Internal_struct), 1, stream);
+
+   vdp2_is_odd_frame = (Vdp2Regs->TVSTAT >> 1) & 1;   /* (RcadeStation) see cores/patches/yabause.py part 5 */
+
+   return size;""")
+
+# Part 6, online play (2026-12-23): the sound CPU's state. Without IMPROVED_SAVESTATES (not set
+# in this build) the SCSP section kept only the 68000's D/A registers, SR and PC: not its stack
+# pointers (user/supervisor), interrupt level, stopped state or prefetch, nor savedcycles (the
+# cycles left over from the last M68KExec). Loading the same state on two machines (or after a
+# different number of frames on one) went on from different 68000s, and the sound program soon
+# wrote different values into sound and work RAM: an online drift that a repair could not cure
+# (headless: one frame more before loading the same state split it within 60 frames). SCSP
+# section version 3 adds savedcycles and, for Musashi (the core here), the CPU's state: the
+# plain unsigned fields at the start of m68ki_cpu (no pointers, the same on every platform).
+SCSPC, MUSC = "yabause/src/scsp.c", "yabause/src/m68kmusashi.c"
+edit(SCSPC, """  offset = MemStateWriteHeader(stream, "SCSP", 2);""", """  offset = MemStateWriteHeader(stream, "SCSP", 3);""")
+edit(SCSPC, """  temp = M68K->GetPC ();
+  MemStateWrite((void *)&temp, 4, 1, stream);
+#endif
+""", """  temp = M68K->GetPC ();
+  MemStateWrite((void *)&temp, 4, 1, stream);
+#endif
+  /* (RcadeStation, version 3) see cores/patches/yabause.py part 6 */
+  MemStateWrite((void *)&savedcycles, 4, 1, stream);
+  M68K->SaveState(stream);
+""")
+edit(SCSPC, """  MemStateRead((void *)&temp, 4, 1, stream);
+  M68K->SetPC (temp);
+#endif
+""", """  MemStateRead((void *)&temp, 4, 1, stream);
+  M68K->SetPC (temp);
+#endif
+  if (version > 2)   /* (RcadeStation) see cores/patches/yabause.py part 6 */
+    {
+      MemStateRead((void *)&savedcycles, 4, 1, stream);
+      M68K->LoadState(stream);
+    }
+""")
+edit(MUSC, """static void M68KMusashiSaveState(void ** stream) {
+}
+
+static void M68KMusashiLoadState(const void * stream) {
+}""", """/* (RcadeStation) the CPU's registers and pins: m68ki_cpu up to its cycle tables, all plain
+ * unsigned fields (see cores/patches/yabause.py part 6) */
+#include <stddef.h>
+#define RCADE_M68K_STATE offsetof(m68ki_cpu_core, cyc_bcc_notake_b)
+void MemStateWrite(void * ptr, size_t size, size_t nmemb, void ** stream);
+void MemStateRead(void * ptr, size_t size, size_t nmemb, const void * stream);
+
+static void M68KMusashiSaveState(void ** stream) {
+   MemStateWrite((void *)&m68ki_cpu, RCADE_M68K_STATE, 1, stream);
+   MemStateWrite((void *)&m68ki_remaining_cycles, sizeof(m68ki_remaining_cycles), 1, stream);
+}
+
+static void M68KMusashiLoadState(const void * stream) {
+   MemStateRead((void *)&m68ki_cpu, RCADE_M68K_STATE, 1, stream);
+   MemStateRead((void *)&m68ki_remaining_cycles, sizeof(m68ki_remaining_cycles), 1, stream);
+}""")
+
+# Part 7, online play (2026-12-23): the CD block's timers. Its state kept _periodictiming only
+# rounded and none of _periodiccycles/_statuscycles (the running counts toward the next periodic
+# CD report and its interrupt), so after a load each machine reported on its own beat, the master
+# SH-2 read the CD registers at another moment and took another branch (headless: the same state,
+# loaded after a different number of frames, split at the master SH-2 14 frames later). CS2
+# section version 3 adds the timers exactly and the other fields the old state left out.
+CS2C = "yabause/src/cs2.c"
+edit(CS2C, """   offset = MemStateWriteHeader(stream, "CS2 ", 2);""", """   offset = MemStateWriteHeader(stream, "CS2 ", 3);""")
+RCADE_CS2_FIELDS = """      MemStateRW((void *)&Cs2Area->_statuscycles, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->_statustiming, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->_periodiccycles, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->_periodictiming, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->maxrepeat, sizeof(Cs2Area->maxrepeat), 1, stream);
+      MemStateRW((void *)&Cs2Area->curdirsize, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->curdirfidoffset, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->numfiles, 4, 1, stream);
+      MemStateRW((void *)&Cs2Area->playtype, sizeof(Cs2Area->playtype), 1, stream);
+      MemStateRW((void *)Cs2Area->transscodeq, 1, sizeof(Cs2Area->transscodeq), stream);
+      MemStateRW((void *)Cs2Area->transscoderw, 1, sizeof(Cs2Area->transscoderw), stream);
+      MemStateRW((void *)&Cs2Area->workblock, sizeof(Cs2Area->workblock), 1, stream);
+"""
+edit(CS2C, """   MemStateWrite((void *)Cs2Area->mpegstm, sizeof(mpegstm_struct), 2, stream);
+
+   return MemStateFinishHeader(stream, offset);""", """   MemStateWrite((void *)Cs2Area->mpegstm, sizeof(mpegstm_struct), 2, stream);
+
+   {  /* (RcadeStation, version 3) see cores/patches/yabause.py part 7 */
+""" + RCADE_CS2_FIELDS.replace("MemStateRW", "MemStateWrite") + """   }
+
+   return MemStateFinishHeader(stream, offset);""")
+edit(CS2C, """   MemStateRead((void *)Cs2Area->mpegstm, sizeof(mpegstm_struct), 2, stream);
+
+   return size;""", """   MemStateRead((void *)Cs2Area->mpegstm, sizeof(mpegstm_struct), 2, stream);
+
+   if (version > 2)
+   {  /* (RcadeStation) see cores/patches/yabause.py part 7 */
+""" + RCADE_CS2_FIELDS.replace("MemStateRW", "MemStateRead") + """   }
+
+   return size;""")
+
+# Part 8, online play (2026-12-23): the frame loop's leftovers. OTHR kept UsecFrac only rounded and
+# neither SH2CycleFrac (the SH-2 cycles' odd remainder) nor saved_centicycles (hundredths of a
+# 68000 cycle carried from line to line); the SCSP kept neither scsptiming1/2 (its line and
+# sample counts) nor the sound buffer's place. After a load each machine carried its own leftovers
+# and the 68000 ran a cycle earlier on one of them (headless, 20 frames on). OTHR version 2 and
+# SCSP version 3 (part 6) take them exactly.
+MEMC = "yabause/src/memory.c"
+edit(MEMC, """   offset = MemStateWriteHeader(stream, "OTHR", 1);""", """   offset = MemStateWriteHeader(stream, "OTHR", 2);""")
+edit(MEMC, """   MemStateWrite((void *)&yabsys.IsPal, sizeof(int), 1, stream);
+""", """   MemStateWrite((void *)&yabsys.IsPal, sizeof(int), 1, stream);
+   {  /* (RcadeStation, version 2) see cores/patches/yabause.py part 8 */
+      extern int saved_centicycles;
+      MemStateWrite((void *)&yabsys.SH2CycleFrac, sizeof(u32), 1, stream);
+      MemStateWrite((void *)&yabsys.UsecFrac, sizeof(u32), 1, stream);
+      MemStateWrite((void *)&saved_centicycles, sizeof(int), 1, stream);
+   }
+""")
+edit(MEMC, """   yabsys.UsecFrac = (temp32 << YABSYS_TIMING_BITS) * temp / 10;
+""", """   yabsys.UsecFrac = (temp32 << YABSYS_TIMING_BITS) * temp / 10;
+   if (version > 1)
+   {  /* (RcadeStation) see cores/patches/yabause.py part 8 */
+      extern int saved_centicycles;
+      MemStateRead((void *)&yabsys.SH2CycleFrac, sizeof(u32), 1, stream);
+      MemStateRead((void *)&yabsys.UsecFrac, sizeof(u32), 1, stream);
+      MemStateRead((void *)&saved_centicycles, sizeof(int), 1, stream);
+   }
+""")
+edit(SCSPC, """  MemStateWrite((void *)&savedcycles, 4, 1, stream);
+  M68K->SaveState(stream);
+""", """  MemStateWrite((void *)&savedcycles, 4, 1, stream);
+  M68K->SaveState(stream);
+  MemStateWrite((void *)&ScspInternalVars->scsptiming1, 4, 1, stream);   /* (part 8) */
+  MemStateWrite((void *)&ScspInternalVars->scsptiming2, 4, 1, stream);
+  MemStateWrite((void *)&scspsoundgenpos, 4, 1, stream);
+  MemStateWrite((void *)&scspsoundoutleft, 4, 1, stream);
+""")
+edit(SCSPC, """      MemStateRead((void *)&savedcycles, 4, 1, stream);
+      M68K->LoadState(stream);
+""", """      MemStateRead((void *)&savedcycles, 4, 1, stream);
+      M68K->LoadState(stream);
+      MemStateRead((void *)&ScspInternalVars->scsptiming1, 4, 1, stream);   /* (part 8) */
+      MemStateRead((void *)&ScspInternalVars->scsptiming2, 4, 1, stream);
+      MemStateRead((void *)&scspsoundgenpos, 4, 1, stream);
+      MemStateRead((void *)&scspsoundoutleft, 4, 1, stream);
+""")
+
+# Part 9, online play (2026-12-23): a netplay state leaves out the screen's picture (zeros in its
+# place). The engine fingerprints the whole state of this core (it shows no system RAM), and the
+# picture of a machine that just loaded a state is the one it drew before, so a fingerprint
+# taken then would differ for nothing.
+edit(LRC, """   ScspMuteAudio(SCSP_MUTE_SYSTEM);
+   int error = YabSaveStateBuffer (&buffer, &out_size);""", """   ScspMuteAudio(SCSP_MUTE_SYSTEM);
+   {  /* (RcadeStation) see cores/patches/yabause.py part 9 */
+      extern int rcade_netplay_state;
+      int context = 0;
+      rcade_netplay_state = environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == 3;
+   }
+   int error = YabSaveStateBuffer (&buffer, &out_size);""")
+edit(MEMC, """   memcpy(buf, dispbuffer, totalsize);""", """   if (rcade_netplay_state)   /* (RcadeStation) see cores/patches/yabause.py part 9 */
+      memset(buf, 0, totalsize);
+   else
+      memcpy(buf, dispbuffer, totalsize);""")
+edit(MEMC, """int YabSaveStateStream(void ** stream)""", """int rcade_netplay_state = 0;   /* (RcadeStation) a netplay state: see cores/patches/yabause.py part 9 */
+
+int YabSaveStateStream(void ** stream)""")

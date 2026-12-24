@@ -1,0 +1,11 @@
+#!/bin/sh
+# ml64 for the clang-cl cross builds (pcsx2): llvm-ml64, minus the C compiler flags
+# (/GS-, /O2 ...) a project's add_compile_options also hands the assembler.
+args=""
+for a in "$@"; do
+  case "$a" in
+    /GS*|-GS*|/O*|-O*|/Z*|-Z*|/EH*|/MD*|/MT*|/D*NDEBUG*|/arch*|-arch*) ;;
+    *) args="$args '$(printf %s "$a" | sed "s/'/'\\\\''/g")'" ;;
+  esac
+done
+eval exec llvm-ml64 -m64 $args

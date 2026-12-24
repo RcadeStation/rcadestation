@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RcadeStation",
+  "mainBinaryName": "rcadestation",
+  "version": "0.2.0-alpha.19",
+  "identifier": "io.github.RcadeStation.RcadeStation",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["rcadestation"] }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage", "nsis"],
+    "category": "Game",
+    "shortDescription": "Play your RcadeStation library natively on this PC",
+    "longDescription": "The RcadeStation desktop app connects to your own self-hosted RcadeStation server and plays its games natively, with RetroArch, PCSX2, Dolphin, RPCS3, Cemu, Flycast and xemu: PlayStation 2 and 3, GameCube, Wii, Wii U, Dreamcast and Xbox, and every browser system at full native speed. Saves sync back to your server.",
+    "copyright": "RcadeStation contributors, GPL-3.0-or-later",
+    "license": "GPL-3.0-or-later",
+    "homepage": "https://github.com/RcadeStation/rcadestation",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "linux": {
+      "deb": { "depends": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"] },
+      "rpm": { "depends": ["gstreamer1-plugins-base", "gstreamer1-plugins-good"] },
+      "appimage": { "bundleMediaFramework": true }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser" },
+      "webviewInstallMode": { "type": "downloadBootstrapper" }
+    }
+  }
+}

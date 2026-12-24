@@ -1,8 +1,15 @@
 import { api } from "./api.js";
 import { app, toast } from "./state.svelte.js";
+import { playNative } from "./desktop.js";
 
-export function launch(id, { slot = null, fresh = false } = {}) {
+// native: hand the game to the desktop app (desktop-only systems always; in the
+// app, the other systems too unless a browser save state is being loaded)
+export function launch(id, { slot = null, fresh = false, native = false } = {}) {
   app.sheet = null;
+  if (native) {
+    playNative(id, { slot, fresh }).catch((e) => toast(e?.message || String(e), "error"));
+    return;
+  }
   app.playing = { id, slot, fresh };
 }
 

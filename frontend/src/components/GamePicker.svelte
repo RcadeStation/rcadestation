@@ -4,7 +4,12 @@
   import { app } from "../lib/state.svelte.js";
 
   // systems: only these (the link cable takes Game Boy games only)
-  let { onpick, initialSystem = null, systems = null } = $props();
+  // twoPlayer: games for two or more first, the rest behind a "show all" (the link cable: a
+  // one-player game has nothing to do over it; a game whose player count isn't known can be shown)
+  let { onpick, initialSystem = null, systems = null, twoPlayer = false } = $props();
+  let all = $state(false);
+  // (a system whose games have no player counts at all: nothing to go by, all of them)
+  let sift = $derived(twoPlayer && !all && games.some((g) => g.players));
   let choices = $derived(app.systems.filter((s) => s.games && (!systems || systems.includes(s.id))));
   let system = $state(initialSystem || app.systems.find((s) => s.games && (!systems || systems.includes(s.id)))?.id || "");
   let q = $state("");
@@ -29,9 +34,11 @@
 
   let matches = $derived.by(() => {
     const f = q.trim().toLowerCase();
-    return f ? games.filter((g) => g.title.toLowerCase().includes(f) || (g.aka || "").toLowerCase().includes(f)) : games;
+    const pool = sift ? games.filter((g) => g.players >= 2) : games;
+    return f ? pool.filter((g) => g.title.toLowerCase().includes(f) || (g.aka || "").toLowerCase().includes(f)) : pool;
   });
   let shown = $derived(matches.slice(0, limit));
+  let hidden = $derived(sift ? games.length - games.filter((g) => g.players >= 2).length : 0);
 
   function onScroll(e) {
     const el = e.currentTarget;
@@ -57,8 +64,11 @@
           {#if g.players}<span class="pl">{g.players}P</span>{/if}
         </button>
       {:else}
-        <div class="muted empty">No games found.</div>
+        <div class="muted empty">{hidden ? "No two-player games found." : "No games found."}</div>
       {/each}
+      {#if hidden}
+        <button class="more btn small" onclick={() => (all = true)}>Show one-player games too ({hidden.toLocaleString()})</button>
+      {/if}
       {#if limit < matches.length}
         <button class="more btn small" onclick={() => (limit += 300)}>Show more ({(matches.length - limit).toLocaleString()} left)</button>
       {/if}

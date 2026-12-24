@@ -162,6 +162,8 @@ MIGRATIONS = [
     ("saves", "rtc", "INTEGER"),               # cartridge clock (see saves.py)
     ("games", "famous", "INTEGER"),            # arcade: rank in the Arcade Legends list (1 = most famous)
     ("games", "aka", "TEXT"),                  # its other names, one a line (Wikidata: wikidata.fill_other_names)
+    ("users", "status", "TEXT"),               # null (online), away, dnd, invisible: set by the player (lobby.py)
+    ("states", "engine", "TEXT"),              # null: the browser's core; "native": the desktop app's (cores.STATE_PORTABLE)
 ]
 
 
