@@ -17,3 +17,7 @@ soundtest/.build/
 
 # (a worktree's link to the main checkout's packages)
 frontend/node_modules
+desktop/src-tauri/windows/winfsp.msi
+
+# build folders (any target-*)
+desktop/src-tauri/target*/

@@ -44,6 +44,7 @@
   const LAN_HINT = {
     psp: "In the game, pick its ad hoc (local wireless) multiplayer.",
     nds: "In the game, pick its DS wireless play.",
+    dc: "Everyone goes online through DCNet (nothing to set up) and meets in the game's online mode.",
     xbox: "In the game, pick System Link.",
     gc: "In the game, pick its LAN mode.",
     ps2: "In the game, pick its LAN mode (its network settings: automatic, the first time).",

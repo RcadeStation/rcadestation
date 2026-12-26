@@ -67,7 +67,7 @@ packages unpacked into `~/.local/opt/nsis` work, with `NSISDIR` pointing at its 
 
 Then `desktop/package.sh` collects them into `dist/` (versioned names) and `dist/release/`
 (fixed names). Attach the `dist/release/` files to each GitHub release: the site's
-"Get the desktop app" page (/desktop) links to `releases/latest/download/<name>`, so users
+"Get the desktop app" page (/desktop) links to `releases/download/v<server version>/<name>`, so users
 get a direct download for their system. A server can also hand the app out itself: copy the
 versioned files into its `data/desktop/` folder and the page links to those instead.
 - Flathub (`io.github.RcadeStation.RcadeStation`): reaches every distribution;

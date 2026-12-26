@@ -50,6 +50,21 @@ static TX: Mutex<Option<tmpsc::UnboundedSender<Vec<u8>>>> = Mutex::new(None);
 static STOP: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
 /// The session as the core sees it: started (with our client id), and players connected.
 static SESSION: Mutex<Option<u16>> = Mutex::new(None);
+/// A packet came in since the engine last looked (see host_waiting)
+// (counts for the log, every 10 s: packets out and in)
+static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LOGGED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A client's console has a packet from the others waiting: the engine runs its next frame now
+/// instead of sleeping out the frame. A DS answers the host's wireless packets only while it
+/// runs, and the host waits just 25 ms for each answer: a client sleeping between frames on its
+/// own schedule fell behind the host's console clock, its answers came late and races broke.
+/// So clients keep pace with the host (whose frames stay paced), as a real DS does.
+pub fn client_woken() -> bool {
+    matches!(*SESSION.lock().unwrap(), Some(id) if id != 0) && ARRIVED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
 
 /// SET_NETPACKET_INTERFACE: the core can play over a network.
 pub unsafe fn set_interface(data: *const c_void) -> bool {
@@ -95,6 +110,7 @@ pub async fn open(server: &str, lobby: &str, token: &str) -> Result<(), String> 
                     Some(Ok(Message::Binary(b))) if b.len() >= 2 => {
                         let from = u16::from_le_bytes([b[0], b[1]]);
                         let _ = ev_tx.send(Event::Packet(from, b[2..].to_vec()));
+                        ARRIVED.store(true, std::sync::atomic::Ordering::Release);
                     }
                     Some(Ok(Message::Text(t))) => {
                         let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
@@ -166,7 +182,10 @@ fn deliver() {
                         f(id);
                     }
                 }
-                Event::Packet(from, data) if started => (cb.receive.unwrap())(data.as_ptr() as *const c_void, data.len(), from),
+                Event::Packet(from, data) if started => {
+                    GOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (cb.receive.unwrap())(data.as_ptr() as *const c_void, data.len(), from)
+                }
                 Event::Closed => stop_session(&cb),
                 _ => {}
             }
@@ -182,12 +201,29 @@ fn stop_session(cb: &Callback) {
     }
 }
 
+/// A LAN Play session is on (the core started one)
+pub fn active() -> bool {
+    SESSION.lock().unwrap().is_some()
+}
+
 /// Before each frame, on the engine's thread.
 pub fn tick() {
     if RX.lock().unwrap().is_none() {
         return;
     }
     deliver();
+    {
+        let mut l = LOGGED.lock().unwrap();
+        if l.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            if l.is_some() {
+                let (s, g) = (SENT.swap(0, std::sync::atomic::Ordering::Relaxed), GOT.swap(0, std::sync::atomic::Ordering::Relaxed));
+                if s + g > 0 {
+                    crate::config::log(&format!("netpacket: {s} packets out, {g} in (10 s)"));
+                }
+            }
+            *l = Some(std::time::Instant::now());
+        }
+    }
     if SESSION.lock().unwrap().is_some() {
         if let Some(f) = CB.lock().unwrap().and_then(|c| c.poll) {
             unsafe { f() };
@@ -215,6 +251,7 @@ unsafe extern "C" fn send_cb(_flags: c_int, buf: *const c_void, len: usize, to: 
     out.extend_from_slice(data);
     if let Some(tx) = TX.lock().unwrap().as_ref() {
         let _ = tx.send(out);
+        SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

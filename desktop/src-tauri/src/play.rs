@@ -136,6 +136,11 @@ struct TreeInfo {
 struct GameInfo {
     id: u64,
     title: String,
+    /// the box and a screenshot, under the server's /media/ (the loading curtain)
+    #[serde(default)]
+    cover: Option<String>,
+    #[serde(default)]
+    snap: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -176,7 +181,9 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
         .map(|t| t.token.clone())
         .ok_or("This app isn't signed in to that server yet. Open it in the app once.")?;
     let http = net::client();
-    let api = |path: &str| format!("{server}{path}");
+    // (game files and the rest straight from the server when it's on this network)
+    let base = net::fast_origin(&server, &token).await;
+    let api = |path: &str| format!("{base}{path}");
 
     // 1. the game
     let info: PlayInfo = http
@@ -187,7 +194,8 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
         .map_err(|e| format!("Couldn't reach the server: {e}"))?
         .error_for_status()
         .map_err(|e| match e.status().map(|s| s.as_u16()) {
-            Some(401) => "The server signed this app out. Open the server in the app and sign in again.".to_string(),
+            // (the app drops this sign-in and the page gets a new one, then presses Play again)
+            Some(401) => SIGN_IN_AGAIN.to_string(),
             Some(404) => "That game isn't on the server any more.".to_string(),
             _ => format!("The server refused: {e}"),
         })?
@@ -232,9 +240,20 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
     // when this function ends, after the emulator closed.
     let slug = server_slug(&server);
     let gdir = cfg.games_dir().join(&slug).join(info.game.id.to_string());
-    // (not Eden: it reads a whole .nsp before the game starts, so it would only wait on the
-    // download through the folder; and on Windows it stopped at boot after such a wait)
-    let can_stream = matches!(emu.id, "rpcs3" | "cemu" | "xemu") && crate::vdisk::available();
+    // (Eden too, on Linux: it reads only what the game needs, about 100 MB of Persona 4
+    // Golden's 9.7 GB to boot, measured 2026-12-24. On Windows only through WinFsp: Eden maps
+    // most of a .nsp, and Cloud Files fetches a whole mapped range first, 1.2 GB of P4G, with
+    // Eden unkillable while it waits; WinFsp serves the pages it touches, as Linux does)
+    #[cfg(windows)]
+    if emu.id == "eden" && crate::vdisk::available() && !crate::vdisk::lazy_maps() {
+        match crate::vdisk::fspwin::offer_install(&http, &info.game.title).await {
+            Ok(true) => crate::config::log("play: WinFsp installed: the game streams"),
+            Ok(false) => {}
+            Err(e) => crate::config::log(&format!("play: WinFsp: {e}")),
+        }
+    }
+    let can_stream = (matches!(emu.id, "rpcs3" | "cemu" | "xemu") || (emu.id == "eden" && crate::vdisk::lazy_maps()))
+        && crate::vdisk::available();
     let mut _vdisk: Option<crate::vdisk::Mounted> = None;
     let rom = if let Some(t) = &info.tree {
         let dir = gdir.join("game");
@@ -249,7 +268,7 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
         }
         let mut streamed = None;
         if can_stream {
-            let list = crate::tree::listing(&http, &server, &token, info.game.id, "game").await?;
+            let list = crate::tree::listing(&http, &base, &token, info.game.id, "game").await?;
             let files: Vec<crate::vdisk::VFile> = list
                 .iter()
                 .enumerate()
@@ -272,7 +291,7 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
             None => {
                 // a whole folder (backend trees.py), as one stream; an interrupted one goes on where it stopped
                 sh.set("game", format!("Downloading {}", info.game.title));
-                crate::tree::fetch(&http, &server, &token, info.game.id, "game", &dir, &sh.progress).await?;
+                crate::tree::fetch(&http, &base, &token, info.game.id, "game", &dir, &sh.progress).await?;
                 crate::tree::below(&dir, &t.main).ok_or("The server named an odd file to start.")?
             }
         }
@@ -295,12 +314,26 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
     if can_stream && !is_ext(&main, "pkg") && sizes[0] >= crate::engine::stream::MIN_STREAM && !crate::engine::stream::complete(&main, sizes[0]) {
         sh.set("game", format!("Starting {} while it downloads", info.game.title));
         let mnt = gdir.join("play");
-        let vf = vec![crate::vdisk::VFile { rel: safe_name(&info.rom_name), size: sizes[0], url: api(&files[0].0), backing: main.clone() }];
+        let mut vf = vec![crate::vdisk::VFile { rel: safe_name(&info.rom_name), size: sizes[0], url: api(&files[0].0), backing: main.clone() }];
+        // a Switch game's updates and DLC go in the same folder: Eden finds them there
+        // (its external content folder is the one the game opens from)
+        let with_extras = emu.id == "eden";
+        if with_extras {
+            for (i, (url, path)) in files.iter().enumerate().skip(1) {
+                let rel = path.strip_prefix(&gdir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| safe_name(&path.to_string_lossy()));
+                vf.push(crate::vdisk::VFile { rel, size: sizes[i], url: api(url), backing: path.clone() });
+            }
+        }
         let (tok, m2) = (token.clone(), mnt.clone());
         _vdisk = Some(tokio::task::spawn_blocking(move || crate::vdisk::mount(vf, tok, &m2, None)).await.map_err(|e| e.to_string())??);
         rom_at = mnt.join(safe_name(&info.rom_name));
-        files.remove(0);
-        sizes.remove(0);
+        if with_extras {
+            files.clear();
+            sizes.clear();
+        } else {
+            files.remove(0);
+            sizes.remove(0);
+        }
     }
     let total: u64 = sizes.iter().sum();
     let mut base = 0u64;
@@ -468,8 +501,12 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
 
     // 6. run it
     let mut cmd = std::process::Command::new(&launcher.program);
+    if std::env::var_os("RCADE_SET_GDK").is_some() {
+        cmd.env_remove("GDK_BACKEND").env_remove("RCADE_SET_GDK");   // (the app's own, lib.rs run)
+    }
     // (xemu's settings file, for a boot animation skip's restart)
     let mut xemu_conf_path: Option<std::path::PathBuf> = None;
+    let mut ps3_share: Option<(PathBuf, std::collections::HashSet<String>, String)> = None;
     cmd.args(&launcher.pre_args);
     match emu.id {
         "retroarch" => {
@@ -520,6 +557,23 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
                 log::info!("play: PS3 online through RPCN as {npid}");
             }
             private_env(&mut cmd, &launcher, &home);
+            // what others already compiled for this game on this CPU type (ps3cache.rs)
+            {
+                let dir = rpcs3_cache(&launcher);
+                let before = crate::ps3cache::listing(&dir);
+                let cpu = crate::ps3cache::cpu_tag(&before);
+                sh.set("starting", "Getting this game's shared PS3 cache");
+                match crate::ps3cache::pull(&http, &server, &token, info.game.id as i64, &dir, &before, cpu.as_deref()).await {
+                    Ok((n, share)) => {
+                        if n > 0 {
+                            crate::config::log(&format!("ps3 cache: {n} files from the server ({})", cpu.as_deref().unwrap_or("shaders only")));
+                        }
+                        let before = crate::ps3cache::listing(&dir);
+                        ps3_share = share.then_some((dir, before, cpu)).and_then(|(d, b, c)| c.map(|c| (d, b, c)));
+                    }
+                    Err(e) => crate::config::log(&format!("ps3 cache: not fetched ({e})")),
+                }
+            }
             cmd.arg("--no-gui");
             if cfg.fullscreen {
                 cmd.arg("--fullscreen");
@@ -573,7 +627,7 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
                     .ok_or("The server didn't say which Wii U game this update is for.")?;
                 sh.set("game", format!("Downloading the update for {}", info.game.title));
                 let dest = mlc.join("usr").join("title").join("0005000e").join(low);
-                crate::tree::fetch(&http, &server, &token, info.game.id, "update", &dest, &sh.progress).await?;
+                crate::tree::fetch(&http, &base, &token, info.game.id, "update", &dest, &sh.progress).await?;
             }
             if cfg.fullscreen {
                 cmd.arg("-f");
@@ -631,6 +685,12 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
             xemu_conf_path = Some(conf.clone());
             private_env(&mut cmd, &launcher, &home.join("config").join("xemu"));
             crate::emuopts::apply_xemu(&conf, cfg.emu_opts.get("xemu"), cfg.emu_pads.get(&info.system.id).and_then(|v| v.first()));
+            // Volume 0 (or tests): no sound device at all. Its volume_limit 0 alone wasn't silent
+            // (2026-12-24); SDL's dummy driver plays to nothing and still paces xemu's audio.
+            let vol0 = crate::emuopts::values("xemu", cfg.emu_opts.get("xemu")).get("volume").map(|v| v.trim() == "0").unwrap_or(false);
+            if vol0 || std::env::var_os("RCADE_NO_SOUND").is_some() {
+                cmd.env("SDL_AUDIO_DRIVER", "dummy");
+            }
             // hosting online: each guest's virtual pad (vpad.rs) in its own port, 2 to 4
             #[cfg(target_os = "linux")]
             if req.lobby.is_some() {
@@ -688,6 +748,29 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
         cmd.env("SDL_VIDEODRIVER", "x11").env("QT_QPA_PLATFORM", "xcb").env("GDK_BACKEND", "x11");
     }
     sh.set("starting", format!("Starting {}", emu.name));
+    // an emulator that shows an empty window while it loads: the game's loading curtain over it
+    // until the game is on screen (lib.rs curtain_show; CURTAIN_EMUS)
+    let curtain = CURTAIN_EMUS.contains(&emu.id);
+    if curtain {
+        let pic = |p: &Option<String>| {
+            let p = p.clone();
+            let (http, token, server) = (http.clone(), token.clone(), server.clone());
+            async move {
+                let p = p?;
+                let r = http.get(format!("{}/media/{p}", server.trim_end_matches('/'))).bearer_auth(&token)
+                    .timeout(Duration::from_secs(5)).send().await.ok()?.error_for_status().ok()?;
+                let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("image/webp").to_string();
+                let b = r.bytes().await.ok()?;
+                use base64::Engine;
+                Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&b)))
+            }
+        };
+        let (cover, bg) = (pic(&info.game.cover).await, pic(&info.game.snap).await);
+        crate::curtain_show(serde_json::json!({
+            "title": info.game.title, "system": info.system.name, "status": format!("Starting in {}…", emu.name),
+            "cover": cover, "bg": bg,
+        }));
+    }
     let started = Instant::now();
     // a process group of its own, so the Guide menu can pause all of it
     #[cfg(unix)]
@@ -695,7 +778,10 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {}: {e}", emu.name))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        crate::curtain_hide();
+        format!("Couldn't start {}: {e}", emu.name)
+    })?;
     let boot_anim = emu.id == "xemu" && req.lobby.is_none();
     BOOT_SKIP.store(false, std::sync::atomic::Ordering::SeqCst);
     *BOOT_ANIM_UNTIL.lock().unwrap() = boot_anim.then(|| Instant::now() + Duration::from_secs(BOOT_ANIM_SECS));
@@ -704,7 +790,11 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
     if let Some(lobby) = req.lobby.clone() {
         crate::hoststream::start(crate::hoststream::Start { server: server.clone(), token: token.clone(), lobby, pid: child.id(), ice: req.ice.clone() });
     }
+    if curtain {
+        watch_until_ready(emu.id, &launcher, std::time::SystemTime::now() - Duration::from_secs(2), child.id());
+    }
     sh.set("playing", format!("Playing in {}", emu.name));
+    discord_show(cfg, &server, info.game.id as i64);
     let _ = playtime(&http, &api(&format!("/api/games/{}/playtime", info.game.id)), &token, 0, true, true).await;
 
     // play time heartbeats every minute while it runs
@@ -751,6 +841,9 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
     };
     *sh.running.lock().unwrap() = None;
     *BOOT_ANIM_UNTIL.lock().unwrap() = None;
+    crate::discord::clear();
+    crate::curtain_hide();   // (an emulator that quit while still loading)
+    crate::kwin::restore();
     if req.lan.is_some() {
         crate::xlink::close();
     }
@@ -761,6 +854,14 @@ async fn run(cfg: &Config, req: &PlayRequest, sh: &Shared) -> Result<(), String>
     let _ = playtime(&http, &api(&format!("/api/games/{}/playtime", info.game.id)), &token, rest, false, false).await;
     if started.elapsed() < Duration::from_secs(3) && status.map(|s| !s.success()).unwrap_or(true) {
         return Err(format!("{} closed right away. Try starting it on its own once to finish its setup.", emu.name));
+    }
+
+    // a trusted player's new PS3 cache, for the next player of this game
+    if let Some((dir, before, cpu)) = ps3_share.take() {
+        sh.set("syncing", "Sharing what RPCS3 compiled");
+        if let Err(e) = crate::ps3cache::push(&http, &server, &token, info.game.id as i64, &dir, &before, &cpu).await {
+            crate::config::log(&format!("ps3 cache: not shared ({e})"));
+        }
     }
 
     // 7. the save goes back to the server's save history
@@ -1042,6 +1143,42 @@ fn private_env(cmd: &mut std::process::Command, l: &Launcher, home: &Path) {
 }
 
 /// RPCS3's own folder (config.yml, dev_flash, dev_hdd0...).
+/// The game on the player's Discord (discord.rs), unless they turned it off: its name, system
+/// and public box picture from the server (/presence), asked in the background.
+pub fn discord_show(cfg: &Config, server: &str, gid: i64) {
+    if !cfg.discord {
+        return;
+    }
+    let Some(token) = cfg.token_for(server).map(|t| t.token.clone()) else { return };
+    let url = format!("{}/api/games/{gid}/presence", server.trim_end_matches('/'));
+    tauri::async_runtime::spawn(async move {
+        let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let r = net::client().get(&url).bearer_auth(&token).timeout(Duration::from_secs(20)).send().await;
+        let Ok(r) = r.and_then(|r| r.error_for_status()) else { return };   // (an older server: nothing shown)
+        let Ok(v) = r.json::<serde_json::Value>().await else { return };
+        crate::discord::show(crate::discord::Game {
+            title: v["title"].as_str().unwrap_or("").to_string(),
+            system: v["system"].as_str().unwrap_or("").to_string(),
+            cover: v["cover"].as_str().map(String::from),
+            start,
+        });
+    });
+}
+
+/// RPCS3's cache folder (its compiled code and shaders), where its own setup keeps it.
+fn rpcs3_cache(l: &Launcher) -> PathBuf {
+    if cfg!(windows) {
+        return rpcs3_home(l).join("cache");
+    }
+    if l.kind == "installed" {
+        return emu_home("rpcs3").join("cache").join("rpcs3").join("cache");
+    }
+    if l.kind == "flatpak" {
+        return dirs::home_dir().unwrap_or_default().join(".var/app/net.rpcs3.RPCS3/cache/rpcs3/cache");
+    }
+    dirs::cache_dir().unwrap_or_default().join("rpcs3").join("cache")
+}
+
 fn rpcs3_home(l: &Launcher) -> PathBuf {
     if cfg!(windows) && l.kind == "installed" {
         return l.program.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -1954,7 +2091,8 @@ pub async fn prepare_engine_for(cfg: &Config, server: &str, game_id: u64, sh: &S
         .map(|t| t.token.clone())
         .ok_or("This app isn't signed in to that server yet.")?;
     let http = net::client();
-    let api = |path: &str| format!("{server}{path}");
+    let base = net::fast_origin(&server, &token).await;
+    let api = |path: &str| format!("{base}{path}");
     let resp = http
         .get(api(&format!("/api/games/{game_id}/play")))
         .bearer_auth(&token)
@@ -2364,4 +2502,42 @@ mod eden_tests {
         let o2 = super::ini_set_all("", "Audio", &[("volume".into(), "0".into())]);
         assert_eq!(o2, "[Audio]\nvolume=0\n");
     }
+}
+
+/// Outside emulators whose own window is empty while they load: the app's loading curtain
+/// covers it (watch_until_ready says when to lift it). Add others as they show up.
+const CURTAIN_EMUS: [&str; 1] = ["eden"];
+
+/// Lifts the loading curtain once the emulator has the game on screen: Eden logs "Booting game"
+/// as its game window takes over (its log, newer than the start; a moment more for the first
+/// frames). At the latest after 90 s, or when the emulator is gone (the play loop's end).
+fn watch_until_ready(emu: &str, l: &Launcher, since: std::time::SystemTime, pid: u32) {
+    let log = match emu {
+        "eden" => eden_dirs(l).0.join("log").join("eden_log.txt"),
+        _ => {
+            crate::curtain_hide();
+            return;
+        }
+    };
+    std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(90);
+        let mut n = 0u32;
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(250));
+            // (KDE: the emulator's full-screen window takes the front when it opens; the curtain
+            // goes back in front of it while it loads)
+            n += 1;
+            if n % 4 == 0 {
+                crate::kwin::bring_forward(crate::CURTAIN_TITLE, &[]);
+            }
+            let fresh = std::fs::metadata(&log).and_then(|m| m.modified()).is_ok_and(|t| t >= since);
+            if fresh && std::fs::read(&log).is_ok_and(|b| b.windows(13).any(|w| w == b"Booting game:")) {
+                std::thread::sleep(Duration::from_millis(1500));
+                break;
+            }
+        }
+        crate::curtain_hide();
+        std::thread::sleep(Duration::from_millis(500));
+        crate::kwin::give_back(&crate::kwin::group_pids(pid));
+    });
 }

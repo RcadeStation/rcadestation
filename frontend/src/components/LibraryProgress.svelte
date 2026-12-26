@@ -106,13 +106,13 @@
 </script>
 
 {#if c && compact}
-  <span class="lpc" title={`${c.owned} of ${c.total} official ${c.region_name} releases`}>
+  <span class="lpc" title={`${c.owned} of ${c.total} ${c.region === "TOSEC" ? "" : "official "}${c.region_name} releases`}>
     <span class="mini"><span style:width={`${c.percent}%`}></span></span>
     <span><b>{Math.floor(c.percent)}%</b> of {c.region_name} releases</span>
     {#if c.owned < c.total}<button class="more" onclick={showMissing}>{(c.total - c.owned).toLocaleString()} missing</button>{/if}
   </span>
 {:else if c}
-  <div class="lp" title={`${c.owned} of ${c.total} official ${c.region_name} releases`}>
+  <div class="lp" title={`${c.owned} of ${c.total} ${c.region === "TOSEC" ? "" : "official "}${c.region_name} releases`}>
     <div class="lp-top">
       <span class="pct">{Math.floor(c.percent)}%</span>
       <span class="lbl">complete · {c.owned.toLocaleString()} of {c.total.toLocaleString()} {c.region_name} releases</span>
@@ -140,7 +140,7 @@
       <header>
         <div>
           <h2>Missing games</h2>
-          <div class="muted small">Official {c.region_name} releases not in your library</div>
+          <div class="muted small">{c.region === "TOSEC" ? "Known" : "Official " + c.region_name} releases not in your library</div>
         </div>
         <button class="btn round" onclick={() => (open = false)} aria-label="Close" data-autofocus><Icon name="close" /></button>
       </header>

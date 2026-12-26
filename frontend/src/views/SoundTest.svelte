@@ -63,8 +63,12 @@
   let upUrl = $state("");
   let upBusy = $state(false);
   let upHas = $derived(upGame && games.some((g) => g.id === upGame.id));
+  let upKind = $state("game");              // game: one in the library | album: a game this server doesn't have
+  let upTitle = $state("");
+  let upSystem = $state("");
 
   async function upload() {
+    if (upKind === "album" && !upGame) return uploadAlbum();
     if (!upGame || !upFiles?.length) return;
     if (upHas && !confirm(`${upGame.title} already has a soundtrack. Replace it?`)) return;
     const fd = new FormData();
@@ -81,6 +85,27 @@
       upFiles = null; upUrl = ""; upGame = null;
       filter = "";
       pick(gid);                           // straight to the new soundtrack, ready to play
+    } catch (e) { toast(e.message, "error"); }
+    finally { upBusy = false; }
+  }
+
+  // a soundtrack of its own, for a game not in the library: the name and system come from the files
+  async function uploadAlbum() {
+    if (!upFiles?.length) return;
+    const fd = new FormData();
+    for (const f of upFiles) fd.append("files", f, f.name);
+    fd.append("title", upTitle.trim());
+    fd.append("system_id", upSystem);
+    fd.append("source", upSource);
+    fd.append("url", upUrl.trim());
+    upBusy = true;
+    try {
+      const r = await api.post("/api/soundtest/albums", fd);
+      toast(`${r.game}: ${r.tracks} ${r.tracks === 1 ? "track" : "tracks"} added`);
+      games = (await api.get("/api/soundtest/library")).games;
+      upFiles = null; upUrl = ""; upTitle = ""; upSystem = "";
+      filter = "";
+      pick(r.gid);
     } catch (e) { toast(e.message, "error"); }
     finally { upBusy = false; }
   }
@@ -722,7 +747,7 @@
             <li class="res-g">
               <button class="entry" onclick={() => pick(g.id)} title="Open {g.title}"><span class="sys">{sysTag(g.system_id)}/</span><span class="nm">{slug(g.title)}</span><span class="n">{g.tracks}</span></button>
               <button class="mini" onclick={() => playGame(g.id)} aria-label="Play {g.title}" title="Play"><Icon name="play" size={14} /></button>
-              <button class="mini" onclick={() => (upGame = g)} aria-label="Replace the soundtrack of {g.title}" title="Replace"><Icon name="upload" size={14} /></button>
+              <button class="mini" onclick={() => { upKind = g.album ? "album" : "game"; upGame = g; }} aria-label="Replace the soundtrack of {g.title}" title="Replace"><Icon name="upload" size={14} /></button>
               <button class="mini" onclick={() => removePack(g)} aria-label="Remove the soundtrack of {g.title}" title="Remove">×</button>
             </li>
           {/each}
@@ -731,15 +756,34 @@
       <section class="pane game up">
         <div class="gpath">/SND/UPLOAD/</div>
         <h2>Add a soundtrack</h2>
-        <p class="note">For games in this library only. Chip-music rips (VGM, VGZ, NSF, NSFe, SPC, GBS, HES, KSS, AY, SAP), as the pack's zip or loose files.
+        <p class="note">Chip-music rips (VGM, VGZ, NSF, NSFe, SPC, GBS, HES, KSS, AY, SAP), as the pack's zip or loose files.
           Track names, composers and lengths are read from the files. Credit the rippers: link the pack's page.</p>
-        <div class="step">1. GAME {#if upGame}<b>: {upGame.title}</b> <button class="btn-t" onclick={() => (upGame = null)}>CHANGE</button>{/if}</div>
-        {#if !upGame}
+        <div class="kinds" role="radiogroup" aria-label="What the soundtrack is for">
+          <button role="radio" aria-checked={upKind === "game"} class="btn-t" class:on={upKind === "game"} onclick={() => { upKind = "game"; }}>A GAME IN THIS LIBRARY</button>
+          <button role="radio" aria-checked={upKind === "album"} class="btn-t" class:on={upKind === "album"} onclick={() => { upKind = "album"; upGame = null; }}>A GAME THAT ISN'T HERE</button>
+        </div>
+        {#if upKind === "album" && !upGame}
+          <p class="note">Its own album in Sound Test, with the pack's cover. The name, system and year are read from the files; fill them in only if they're missing.</p>
+          <div class="step">1. FILES</div>
+          <input id="st-files" class="file" type="file" multiple accept=".zip,.vgm,.vgz,.nsf,.nsfe,.spc,.gbs,.hes,.kss,.ay,.sap,.m3u,.txt,.png,.jpg,.jpeg,.webp" onchange={(e) => (upFiles = e.currentTarget.files)} />
+          <div class="step">2. ALBUM</div>
+          <div class="row2">
+            <input class="url" bind:value={upTitle} placeholder="game name (from the files)" spellcheck="false" />
+            <select bind:value={upSystem} aria-label="System">
+              <option value="">system (from the files)</option>
+              {#each app.systems as s}<option value={s.id}>{s.name}</option>{/each}
+            </select>
+          </div>
+        {/if}
+        {#if upKind === "game"}<div class="step">1. GAME {#if upGame}<b>: {upGame.title}</b> <button class="btn-t" onclick={() => (upGame = null)}>CHANGE</button>{/if}</div>{/if}
+        {#if upKind === "game" && !upGame}
           <div class="picker"><GamePicker onpick={(g) => (upGame = g)} /></div>
         {:else}
-          {#if upHas}<div class="warn">This game already has a soundtrack: uploading replaces it.</div>{/if}
+          {#if upGame}
+          {#if upHas}<div class="warn">This {upGame.album ? "album" : "game"} already has a soundtrack: uploading replaces it.</div>{/if}
           <div class="step">2. FILES</div>
-          <input id="st-files" class="file" type="file" multiple accept=".zip,.vgm,.vgz,.nsf,.nsfe,.spc,.gbs,.hes,.kss,.ay,.sap,.m3u,.txt" onchange={(e) => (upFiles = e.currentTarget.files)} />
+          <input id="st-files" class="file" type="file" multiple accept=".zip,.vgm,.vgz,.nsf,.nsfe,.spc,.gbs,.hes,.kss,.ay,.sap,.m3u,.txt{upGame.album ? ',.png,.jpg,.jpeg,.webp' : ''}" onchange={(e) => (upFiles = e.currentTarget.files)} />
+          {/if}
           <div class="step">3. CREDIT</div>
           <div class="row2">
             <select bind:value={upSource}>
@@ -1034,6 +1078,8 @@
   .up select option { background: var(--bg); }
   .up .url { flex: 1; min-width: 240px; }
   .up .go { margin-top: 1.2rem; }
+  .up .kinds { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.9rem; }
+  .up .kinds .on { border-color: var(--ph); color: var(--ph); box-shadow: 0 0 10px color-mix(in srgb, var(--ph) 35%, transparent); }
   .np-l :global(svg) { vertical-align: -2px; }
   .pick { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0,0,0,0.6); }
   .pick-box { width: min(420px, 92vw); max-height: 70vh; overflow: auto; display: flex; flex-direction: column; gap: 0.4rem; padding: 1rem; border: 1px solid var(--ph-dim); border-radius: 10px; background: var(--bg); font-family: var(--mono); color: var(--ph); }

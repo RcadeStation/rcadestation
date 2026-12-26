@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>RcadeStation</title>
+  <!-- Over an outside emulator (Eden...) while it loads, so the player sees the game's
+       "getting ready" screen instead of the emulator's empty window (lib.rs curtain_show).
+       What to show comes in window.__CURTAIN, set before this page runs. -->
+  <style>
+    :root { color-scheme: dark; --text: #eef0ff; --muted: #9a9cc4; --accent: #4d6bff;
+      --grad: linear-gradient(135deg, #2b4bff 0%, #4a8cff 45%, #6c63ff 78%, #9a5cff 100%); }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #05040f; color: var(--text); overflow: hidden;
+      font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; cursor: none; }
+    body { display: grid; place-items: center; transition: opacity .4s ease; }
+    body.out { opacity: 0; }
+    #bg { position: fixed; inset: 0; background-size: cover; background-position: center; }
+    #bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(rgba(5, 4, 18, 0.82), rgba(5, 4, 18, 0.95)); }
+    .ld { position: relative; display: grid; gap: .6rem; justify-items: center; text-align: center; padding: 2rem; max-width: 520px; }
+    .ld img { width: 160px; border-radius: 12px; box-shadow: 0 25px 60px -10px #000; margin-bottom: .6rem; }
+    .t { font-size: 1.6rem; font-weight: 700; }
+    .muted { color: var(--muted); }
+    .ready { margin-top: .9rem; font-weight: 600; }
+    .bar { width: min(360px, 70vw); height: 8px; border-radius: 99px; overflow: hidden; background: rgba(238, 240, 255, .12); }
+    .fill { height: 100%; width: 30%; border-radius: inherit; background: var(--grad);
+      box-shadow: 0 0 12px rgba(77, 107, 255, .6); animation: slide 1.2s ease-in-out infinite; }
+    @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  </style>
+</head>
+<body>
+  <div id="bg"></div>
+  <div class="ld">
+    <img id="cover" alt="" hidden />
+    <div class="t" id="title"></div>
+    <div class="muted" id="system"></div>
+    <div class="ready" id="status">Getting things ready…</div>
+    <div class="bar" role="progressbar" aria-label="Loading"><div class="fill"></div></div>
+  </div>
+  <script>
+    const c = window.__CURTAIN || {};
+    document.getElementById("title").textContent = c.title || "";
+    document.getElementById("system").textContent = c.system || "";
+    if (c.status) document.getElementById("status").textContent = c.status;
+    if (c.cover) { const i = document.getElementById("cover"); i.src = c.cover; i.hidden = false; }
+    if (c.bg) document.getElementById("bg").style.backgroundImage = `url(${c.bg})`;
+    // (the app: lib.rs curtain_hide)
+    window.fadeOut = () => document.body.classList.add("out");
+  </script>
+</body>
+</html>

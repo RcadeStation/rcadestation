@@ -5,7 +5,9 @@ SPC, GBS, HES, KSS, AY, SAP), the pack's own text file (credits) and index.json,
 module writes once when music arrives: one entry per track with the title, composer and
 length read from the files' own tags. Pages read index.json; nothing is scanned at browse time.
 
-Music only exists for games in the library: a folder whose game is gone is ignored (and swept).
+Music belongs to a game in the library (a folder whose game is gone is ignored, and swept), or is
+an album of its own: a soundtrack uploaded for a game the server doesn't have (soundtest_albums).
+An album is game -id everywhere in Sound Test: its folder is soundtest/-id.
 Packs come from the music archives that agreed to it (see the Sound Test notes); while that is
 being asked, packs downloaded by hand for owned games are added with:
 
@@ -30,7 +32,7 @@ from fastapi.responses import FileResponse, Response
 
 from . import db
 from .auth import require_user
-from .config import DATA_DIR
+from .config import DATA_DIR, MEDIA_DIR
 
 log = logging.getLogger("rcade.soundtest")
 router = APIRouter(prefix="/api/soundtest")
@@ -276,6 +278,24 @@ def _folder(gid: int) -> Path:
     return ROOT / str(int(gid))
 
 
+def _gid(p: Path) -> int | None:
+    """The game id a music folder belongs to (an album's is negative)."""
+    n = p.name
+    return int(n) if (n.isdigit() or (n.startswith("-") and n[1:].isdigit())) and p.is_dir() else None
+
+
+ALBUM_COLS = "id, system_id, title, cover, NULL snap, year, NULL genre, developer, NULL publisher, NULL series"
+
+
+def _albums(ids: list[int]) -> list[dict]:
+    """Album rows shaped like game rows (id negative)."""
+    aids = [-i for i in ids if i < 0]
+    if not aids:
+        return []
+    rows = db.q(f"SELECT {ALBUM_COLS} FROM soundtest_albums WHERE id IN ({','.join('?' * len(aids))})", aids)
+    return [{**r, "id": -r["id"], "album": True} for r in rows]
+
+
 def index_for(gid: int) -> dict | None:
     f = _folder(gid)
     ip = f / "index.json"
@@ -289,6 +309,11 @@ def index_for(gid: int) -> dict | None:
 
 # ------------------------------------------------------------------ API
 def _visible_game(gid: int) -> dict:
+    if gid < 0:
+        a = _albums([gid])
+        if not a:
+            raise HTTPException(404, "No such album")
+        return a[0]
     from .api_library import _game
     return _game(gid)
 
@@ -299,14 +324,16 @@ def library(user=Depends(require_user)):
     from .api_library import _enabled
     if not ROOT.exists():
         return {"games": []}
-    ids = [int(p.name) for p in ROOT.iterdir() if p.is_dir() and p.name.isdigit() and (p / "index.json").exists()]
+    ids = [g for p in ROOT.iterdir() if (g := _gid(p)) is not None and (p / "index.json").exists()]
     if not ids:
         return {"games": []}
     en = _enabled()
-    rows = db.q(f"SELECT id, system_id, title, cover, snap, year, genre, developer FROM games WHERE id IN ({','.join('?' * len(ids))})", ids)
+    pos = [i for i in ids if i > 0]
+    rows = db.q(f"SELECT id, system_id, title, cover, snap, year, genre, developer FROM games WHERE id IN ({','.join('?' * len(pos))})", pos) if pos else []
+    rows += _albums(ids)
     out = []
     for g in rows:
-        if g["system_id"] not in en:
+        if g["system_id"] not in en and not g.get("album"):
             continue
         idx = index_for(g["id"]) or {}
         chips = []
@@ -325,7 +352,8 @@ def game(gid: int, user=Depends(require_user)):
     idx = index_for(gid)
     if not idx:
         raise HTTPException(404, "No soundtrack for this game yet")
-    return {"game": {k: g[k] for k in ("id", "system_id", "title", "cover", "snap", "year", "genre", "developer", "publisher")},
+    return {"game": {**{k: g[k] for k in ("id", "system_id", "title", "cover", "snap", "year", "genre", "developer", "publisher")},
+                     "album": bool(g.get("album"))},
             **idx}
 
 
@@ -512,15 +540,17 @@ def _all() -> list[tuple[dict, dict]]:
     ids = {}
     for p in ROOT.iterdir():
         ip = p / "index.json"
-        if p.is_dir() and p.name.isdigit() and ip.exists():
-            ids[int(p.name)] = ip.stat().st_mtime
+        if (g := _gid(p)) is not None and ip.exists():
+            ids[g] = ip.stat().st_mtime
     if not ids:
         return []
     en = _enabled()
-    rows = db.q(f"SELECT id, system_id, title, cover, year, genre, developer, series FROM games WHERE id IN ({','.join('?' * len(ids))})", list(ids))
+    pos = [i for i in ids if i > 0]
+    rows = db.q(f"SELECT id, system_id, title, cover, year, genre, developer, series FROM games WHERE id IN ({','.join('?' * len(pos))})", pos) if pos else []
+    rows += _albums(list(ids))
     out = []
     for g in rows:
-        if g["system_id"] not in en:
+        if g["system_id"] not in en and not g.get("album"):
             continue
         hit = _cache.get(g["id"])
         if not hit or hit[0] != ids[g["id"]]:
@@ -640,6 +670,24 @@ def _can_manage(u: dict) -> bool:
     return bool(u.get("is_admin")) or (u.get("rank") or "") == "curator"
 
 
+async def _save_uploads(files: list[UploadFile], td: Path) -> list[Path]:
+    paths, size = [], 0
+    for i, f in enumerate(files[:MAX_FILES]):
+        name = Path(f.filename or f"file{i}").name or f"file{i}"
+        p = td / f"{i:03d}_{name}"
+        with p.open("wb") as out:
+            while chunk := await f.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raise HTTPException(413, "That's more than 300 MB: is it really one soundtrack?")
+                out.write(chunk)
+        # keep the real name for loose files (the index shows it)
+        real = td / name if not (td / name).exists() else p
+        p.rename(real)
+        paths.append(real)
+    return paths
+
+
 @router.post("/games/{gid}/pack")
 async def upload_pack(gid: int, files: list[UploadFile], source: str = Form(""), url: str = Form(""), user=Depends(require_user)):
     if not _can_manage(user):
@@ -648,25 +696,30 @@ async def upload_pack(gid: int, files: list[UploadFile], source: str = Form(""),
     if url and not re.match(r"^https?://", url):
         raise HTTPException(400, "The pack page should be a web address (https://…)")
     with tempfile.TemporaryDirectory(dir=DATA_DIR) as td:
-        paths, size = [], 0
-        for i, f in enumerate(files[:MAX_FILES]):
-            name = Path(f.filename or f"file{i}").name or f"file{i}"
-            p = Path(td) / f"{i:03d}_{name}"
-            with p.open("wb") as out:
-                while chunk := await f.read(1 << 20):
-                    size += len(chunk)
-                    if size > MAX_UPLOAD:
-                        raise HTTPException(413, "That's more than 300 MB: is it really one soundtrack?")
-                    out.write(chunk)
-            # keep the real name for loose files (the index shows it)
-            real = Path(td) / name if not (Path(td) / name).exists() else p
-            p.rename(real)
-            paths.append(real)
+        paths = await _save_uploads(files, Path(td))
         try:
             r = add_pack(gid, paths, source, url, user.get("username", ""))
         except PackError as e:
             raise HTTPException(400, str(e))
     log.info("soundtrack for %s added by %s (%s tracks)", gid, user.get("username"), r["tracks"])
+    return r
+
+
+@router.post("/albums")
+async def upload_album(files: list[UploadFile], title: str = Form(""), system_id: str = Form(""), source: str = Form(""),
+                       url: str = Form(""), user=Depends(require_user)):
+    """A soundtrack for a game this server doesn't have (a vgmrips pack, say): an album of its own."""
+    if not _can_manage(user):
+        raise HTTPException(403, "Only curators and admins can add soundtracks")
+    if url and not re.match(r"^https?://", url):
+        raise HTTPException(400, "The pack page should be a web address (https://…)")
+    with tempfile.TemporaryDirectory(dir=DATA_DIR) as td:
+        paths = await _save_uploads(files, Path(td))
+        try:
+            r = add_album(paths, title, system_id, source, url, user.get("username", ""))
+        except PackError as e:
+            raise HTTPException(400, str(e))
+    log.info("album %s added by %s (%s tracks)", r["game"], user.get("username"), r["tracks"])
     return r
 
 
@@ -676,6 +729,11 @@ def delete_pack(gid: int, user=Depends(require_user)):
         raise HTTPException(403, "Only curators and admins can remove soundtracks")
     shutil.rmtree(_folder(gid), ignore_errors=True)
     _cache.pop(gid, None)
+    if gid < 0:
+        a = db.q1("SELECT cover FROM soundtest_albums WHERE id=?", (-gid,))
+        if a and a["cover"]:
+            (MEDIA_DIR / a["cover"]).unlink(missing_ok=True)
+        db.run("DELETE FROM soundtest_albums WHERE id=?", (-gid,))
     return {"ok": True}
 
 
@@ -691,9 +749,11 @@ MAX_FILES = 600
 def add_pack(gid: int, src: Path | list[Path], source: str = "", url: str = "", by: str = "") -> dict:
     """Put a game's soundtrack in place (replacing what it had): a zip, a folder, a file, or a
     list of those. Only music, playlists and text are kept."""
-    g = db.q1("SELECT id, title FROM games WHERE id=?", (gid,))
+    g = db.q1("SELECT id, title FROM games WHERE id=?", (gid,)) if gid > 0 else \
+        db.q1("SELECT -id id, title FROM soundtest_albums WHERE id=?", (-gid,))
     if not g:
         raise PackError(f"No game {gid} in the library")
+    images: list[tuple[str, bytes]] = []
     dest = _folder(gid)
     tmp = dest.with_name(dest.name + ".new")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -705,7 +765,9 @@ def add_pack(gid: int, src: Path | list[Path], source: str = "", url: str = "", 
         nonlocal n, total
         base = Path(name).name
         ext = Path(base).suffix.lower()
-        if ext in MUSIC_EXT | TEXT_EXT and len(data) <= MAX_FILE and base and not base.startswith("."):
+        if gid < 0 and ext in IMAGE_EXT and len(data) <= MAX_FILE and base and not base.startswith("."):
+            images.append((base, data))             # an album's cover (a game has its own)
+        elif ext in MUSIC_EXT | TEXT_EXT and len(data) <= MAX_FILE and base and not base.startswith("."):
             total += len(data)
             if total > MAX_TOTAL or n >= MAX_FILES:
                 raise PackError("That pack is too big for one soundtrack")
@@ -738,7 +800,88 @@ def add_pack(gid: int, src: Path | list[Path], source: str = "", url: str = "", 
     shutil.rmtree(dest, ignore_errors=True)
     tmp.rename(dest)
     idx = build_index(dest)
-    return {"game": g["title"], "files": n, "tracks": len(idx["tracks"])}
+    if gid < 0 and images:
+        _album_cover(-gid, images)
+    return {"game": g["title"], "files": n, "tracks": len(idx["tracks"]), "gid": gid}
+
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def _album_cover(aid: int, images: list[tuple[str, bytes]]):
+    """The pack's cover picture becomes the album's (the one named like a cover, else the biggest)."""
+    pick = next((im for im in images if re.search(r"cover|front|folder|box", im[0], re.I)), None) \
+        or max(images, key=lambda im: len(im[1]))
+    import io
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(pick[1]))
+        im.thumbnail((800, 800))
+        rel = f"soundtest-albums/{aid}.webp"
+        out = MEDIA_DIR / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").save(out, "WEBP", quality=88)
+    except Exception as e:     # a picture Pillow can't read: the album just has no cover
+        log.info("album %s cover not used: %s", aid, e)
+        return
+    db.run("UPDATE soundtest_albums SET cover=? WHERE id=?", (rel, aid))
+
+
+# GD3 system names (as vgmrips writes them) -> our system ids
+_GD3_SYSTEMS = [
+    (r"mega ?drive|genesis", "md"), (r"mega[- ]?cd|sega cd", "segacd"), (r"32x", "32x"),
+    (r"master system|mark ?iii", "sms"), (r"game gear", "gg"), (r"sg-?1000", "sg1000"),
+    (r"super (nintendo|famicom)|snes", "snes"), (r"famicom disk", "fds"), (r"famicom|nes\b|nintendo entertainment", "nes"),
+    (r"game boy color", "gbc"), (r"game boy advance", "gba"), (r"game boy", "gb"),
+    (r"pc engine|turbografx|pc-engine", "pce"), (r"neo ?geo pocket", "ngpc"), (r"msx", "msx"),
+    (r"x68000", "x68000"), (r"pc-?98", "pc98"), (r"sharp|fm towns", "arcade"),
+    (r"arcade|neo ?geo|cps|system \d|naomi|model ?\d", "arcade"), (r"saturn", "saturn"),
+    (r"playstation", "psx"), (r"amstrad|cpc", "cpc"), (r"spectrum", "zxs"), (r"commodore 64|c64", "c64"),
+]
+
+
+def gd3_system(name: str) -> str:
+    for pat, sid in _GD3_SYSTEMS:
+        if re.search(pat, name or "", re.I):
+            return sid
+    return ""
+
+
+def add_album(src: list[Path], title: str = "", system_id: str = "", source: str = "", url: str = "", by: str = "") -> dict:
+    """A soundtrack for a game the library doesn't have: an album of its own. Its name, system,
+    year and maker come from the files' own tags unless given."""
+    tags: dict = {}
+    for one in src:                              # the first tagged track names the album
+        try:
+            if zipfile.is_zipfile(one):
+                with zipfile.ZipFile(one) as z:
+                    for i in z.infolist():
+                        if Path(i.filename).suffix.lower() in {".vgm", ".vgz"} and i.file_size <= MAX_FILE:
+                            t = (_vgm(z.read(i)) or [{}])[0]
+                            if t.get("game"):
+                                tags = t
+                                break
+            elif one.suffix.lower() in {".vgm", ".vgz"}:
+                t = (_vgm(one.read_bytes()) or [{}])[0]
+                tags = t if t.get("game") else tags
+        except Exception:
+            pass
+        if tags:
+            break
+    title = (title or tags.get("game") or "").strip()[:200]
+    if not title:
+        raise PackError("Give the album a name: its files don't say which game it's from")
+    system_id = (system_id or gd3_system(tags.get("system", ""))).strip()[:20]
+    year = None
+    if m := re.search(r"(19|20)\d\d", tags.get("date", "") or ""):
+        year = int(m.group(0))
+    aid = db.run("INSERT INTO soundtest_albums (title, system_id, year, developer, added_by, added) VALUES (?, ?, ?, ?, ?, ?)",
+                 (title, system_id, year, None, by, int(time.time()))).lastrowid
+    try:
+        return add_pack(-aid, src, source, url, by)
+    except Exception:
+        db.run("DELETE FROM soundtest_albums WHERE id=?", (aid,))
+        raise
 
 
 def update_pack_meta(gid: int, changes: dict) -> dict:
@@ -757,7 +900,12 @@ def sweep():
     if not ROOT.exists():
         return
     for p in ROOT.iterdir():
-        if p.is_dir() and p.name.isdigit() and not db.q1("SELECT 1 FROM games WHERE id=?", (int(p.name),)):
+        g = _gid(p)
+        if g is None:
+            continue
+        gone = not db.q1("SELECT 1 FROM games WHERE id=?", (g,)) if g > 0 else \
+            not db.q1("SELECT 1 FROM soundtest_albums WHERE id=?", (-g,))
+        if gone:
             shutil.rmtree(p, ignore_errors=True)
 
 
@@ -780,7 +928,7 @@ if __name__ == "__main__":
             raise SystemExit(str(e))
     elif args.cmd == "reindex":
         for p in ROOT.iterdir():
-            if p.is_dir() and p.name.isdigit():
+            if _gid(p) is not None:
                 build_index(p)
     else:
         sweep()

@@ -1,6 +1,6 @@
 [package]
 name = "rcadestation-desktop"
-version = "0.2.0-alpha.19"
+version = "0.2.0-alpha.33"
 description = "RcadeStation desktop app: play your RcadeStation library natively on this PC"
 authors = ["RcadeStation contributors"]
 license = "GPL-3.0-or-later"
@@ -26,7 +26,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "time", "io-util", "sync", "net"] }
 futures-util = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -47,6 +47,7 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 # WebRTC: the page's data channels on Linux (WebKitGTK is built without WebRTC on the major
 # distros), and hosting the emulator programs' games as a stream (hoststream.rs: RTP from ffmpeg)
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
+base64 = "0.22"   # (the loading curtain's pictures; hoststream on Linux)
 webrtc = "0.21"
 rtc = "0.21"
 async-trait = "0.1"
@@ -66,11 +67,10 @@ webkit2gtk = "3.1"
 cairo-rs = { version = "0.22", features = ["png"] }
 # hosting the emulator programs' games as a stream (hoststream.rs): the window by its X11 _NET_WM_PID
 x11 = { version = "2.21", features = ["xlib"] }
-base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 sdl3-sys = { version = "0.7.4", features = ["build-from-source-static"] }   # (Eden's controllers)
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Storage_CloudFilters", "Win32_Storage_FileSystem", "Win32_System_CorrelationVector", "Win32_UI_Shell", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Storage_CloudFilters", "Win32_Storage_FileSystem", "Win32_System_CorrelationVector", "Win32_UI_Shell", "Win32_System_Registry", "Win32_Security", "Win32_Security_Authorization"] }
 # drawing the game under the web page (DirectComposition behind WebView2)
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_OpenGL", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 webview2-com = "0.39"
@@ -78,6 +78,10 @@ webview2-com = "0.39"
 wasapi = "0.28"
 vigem-client = "0.1"
 windows-numerics = "0.3"
+# streaming games as a folder through WinFsp when it's installed (the Linux way: what a
+# program maps is fetched as it's touched); loaded only then (delay-load, build.rs)
+winfsp = { version = "0.13.3", default-features = false }
+winfsp-sys = "0.12.2"
 
 [profile.release]
 codegen-units = 1

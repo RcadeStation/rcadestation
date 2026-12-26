@@ -96,7 +96,7 @@ impl Inner {
         let mut tries = 0;
         loop {
             let r: Result<Vec<u8>, String> = tauri::async_runtime::block_on(async {
-                let r = crate::net::client().get(&url).bearer_auth(&token).timeout(Duration::from_secs(120)).send().await.map_err(|e| e.to_string())?;
+                let r = crate::net::data_client().get(&url).bearer_auth(&token).timeout(Duration::from_secs(120)).send().await.map_err(|e| e.to_string())?;
                 let r = r.error_for_status().map_err(|e| e.to_string())?;
                 Ok(r.bytes().await.map_err(|e| e.to_string())?.to_vec())
             });
@@ -155,7 +155,7 @@ impl Inner {
         if let Some((url, dest)) = &self.tar {
             let list: Vec<(String, u64)> = self.files.iter().map(|f| (f.rel.clone(), f.size)).collect();
             let t = std::time::Instant::now();
-            let r = tauri::async_runtime::block_on(crate::tree::fetch_small(&crate::net::client(), url, &self.token, dest, &list, MIN_STREAM, &self.stop,
+            let r = tauri::async_runtime::block_on(crate::tree::fetch_small(&crate::net::data_client(), url, &self.token, dest, &list, MIN_STREAM, &self.stop,
                 |n| { self.here.fetch_add(n, Ordering::Relaxed); }));
             let small = list.iter().filter(|f| f.1 < MIN_STREAM).count();
             crate::config::log(&format!("vdisk: {small} small files in {:.1} s{}", t.elapsed().as_secs_f32(), r.err().map(|e| format!(" ({e})")).unwrap_or_default()));
@@ -237,7 +237,7 @@ pub struct Mounted {
     #[cfg(target_os = "linux")]
     session: Option<fuser::BackgroundSession>,
     #[cfg(windows)]
-    session: Option<cfwin::Session>,
+    session: Option<platform::Session>,
 }
 
 impl Drop for Mounted {
@@ -425,12 +425,36 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    pub enum Session {
+        #[allow(dead_code)]
+        Cf(super::cfwin::Session),
+        #[allow(dead_code)]
+        Fsp(super::fspwin::Session),
+    }
     pub fn available() -> bool {
         super::cfwin::available()
     }
-    pub fn mount(inner: std::sync::Arc<super::Inner>, root: &std::path::Path) -> Result<super::cfwin::Session, String> {
-        super::cfwin::mount(inner, root)
+    /// WinFsp when it's installed (reads served as on Linux), else Cloud Files.
+    pub fn mount(inner: std::sync::Arc<super::Inner>, root: &std::path::Path) -> Result<Session, String> {
+        if super::fspwin::ready() {
+            return super::fspwin::mount(inner, root).map(Session::Fsp);
+        }
+        super::cfwin::mount(inner, root).map(Session::Cf)
     }
+}
+
+/// Whether a program that maps a game file gets only the parts it touches (Linux; Windows
+/// through WinFsp), rather than the whole mapped range first (Cloud Files).
+pub fn lazy_maps() -> bool {
+    #[cfg(windows)]
+    return fspwin::ready();
+    #[cfg(not(windows))]
+    return available();
+}
+
+#[cfg(windows)]
+pub fn cfwin_clean(part: &str) -> String {
+    part.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect()
 }
 
 #[cfg(windows)]
@@ -496,7 +520,15 @@ mod cfwin {
         let wroot = w(root.as_os_str());
         // a folder left by an app that didn't close properly
         unsafe { CfUnregisterSyncRoot(wroot.as_ptr()) };
-        let _ = std::fs::remove_dir_all(root);
+        if std::fs::remove_dir_all(root).is_err() && root.exists() {
+            // (its files are placeholders Windows won't delete where they are, after the
+            // app was closed by force; moved aside first, they go: tested 2026-12-24)
+            let aside = root.with_file_name(format!("{}-old-{}", root.file_name().and_then(|n| n.to_str()).unwrap_or("play"),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+            if std::fs::rename(root, &aside).is_ok() {
+                let _ = std::fs::remove_dir_all(&aside);
+            }
+        }
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let name = w(OsStr::new("RcadeStation"));
         let ver = w(OsStr::new("1"));
@@ -678,5 +710,343 @@ mod cfwin {
                 }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+pub mod fspwin {
+    //! Windows with WinFsp installed (winfsp.dev, a FUSE for Windows): the folder is a small
+    //! read-only file system of our own, every read served from Inner as on Linux. Unlike
+    //! Cloud Files, a program that maps a file (Eden maps most of a .nsp) gets only the pages
+    //! it touches, not the whole mapped range first; and a program waiting on a read can be
+    //! ended. WinFsp's DLL is delay-loaded (build.rs): the app runs without it.
+    use super::Inner;
+    use std::collections::BTreeMap;
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::{Arc, OnceLock};
+    use winfsp::filesystem::{DirBuffer, DirInfo, DirMarker, FileInfo, FileSecurity, FileSystemContext, OpenFileInfo, VolumeInfo, WideNameInfo};
+    use winfsp::host::{FileSystemHost, VolumeParams};
+    use winfsp::{FspError, U16CStr};
+
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC0000034u32 as i32;
+    const STATUS_END_OF_FILE: i32 = 0xC0000011u32 as i32;
+    const STATUS_UNEXPECTED_IO_ERROR: i32 = 0xC00000E9u32 as i32;
+    const STATUS_BUFFER_OVERFLOW: i32 = 0x80000005u32 as i32;
+    const DIR: u32 = 0x10; // FILE_ATTRIBUTE_DIRECTORY
+    const READONLY: u32 = 0x1; // FILE_ATTRIBUTE_READONLY
+    const T: u64 = 133_000_000_000_000_000; // (2022, as FILETIME)
+
+    fn w(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain([0]).collect()
+    }
+
+    /// Whether WinFsp is installed and its DLL loaded (found once; looked for again while
+    /// it isn't, as after the install offer).
+    pub fn ready() -> bool {
+        static READY: OnceLock<()> = OnceLock::new();
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if READY.get().is_some() {
+            return true;
+        }
+        let ok = load_installed() && winfsp::winfsp_init().is_ok();
+        if ok {
+            let _ = READY.set(());
+            crate::config::log("vdisk: WinFsp found: games stream through it");
+        } else if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::config::log("vdisk: WinFsp not installed: games stream through Cloud Files");
+        }
+        ok
+    }
+
+    const INSTALLER: &str = "https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi";
+
+    /// Asks the player whether to install WinFsp, and does (its own installer, quietly, after
+    /// the Windows admin prompt). Ok(true): ready now. Asked once a run.
+    pub async fn offer_install(http: &reqwest::Client, game: &str) -> Result<bool, String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
+        static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let text = w(OsStr::new(&format!("{game} can start while it downloads, as soon as the first part is here, with WinFsp: a free, open-source driver that shows the game to the emulator as a folder.\n\nInstall it now? Windows asks for permission once. Without it, the whole game downloads before it starts.")));
+        let title = w(OsStr::new("RcadeStation: start games sooner"));
+        let owner = crate::owner_hwnd() as usize;
+        let yes = tokio::task::spawn_blocking(move || unsafe { MessageBoxW(owner as _, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES })
+            .await
+            .unwrap_or(false);
+        if !yes {
+            return Ok(false);
+        }
+        let dest = crate::config::data_dir().join("tools").join("winfsp.msi");
+        if !dest.exists() {
+            crate::net::download(http, INSTALLER, None, &dest, &crate::net::Progress::default(), 0, 0).await?;
+        }
+        let args = format!("/i \"{}\" /qn /norestart", dest.display());
+        let ok = tokio::task::spawn_blocking(move || crate::vpad_win::run_elevated(Path::new("msiexec.exe"), &args)).await.map_err(|e| e.to_string())??;
+        if !ok {
+            return Err("WinFsp wasn't installed (the permission prompt was declined, or the installer failed)".into());
+        }
+        Ok(ready())
+    }
+
+    /// WinFsp's DLL from where its installer put it (HKLM\SOFTWARE\WOW6432Node\WinFsp
+    /// InstallDir); loaded by full path, so the delay-loaded name resolves to it.
+    fn load_installed() -> bool {
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+        for key in ["SOFTWARE\\WOW6432Node\\WinFsp", "SOFTWARE\\WinFsp"] {
+            let mut buf = [0u16; 520];
+            let mut size = (buf.len() * 2) as u32;
+            let (k, v) = (w(OsStr::new(key)), w(OsStr::new("InstallDir")));
+            let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+            if r != 0 {
+                continue;
+            }
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            let dir = String::from_utf16_lossy(&buf[..n]);
+            let dll = Path::new(&dir).join("bin").join("winfsp-x64.dll");
+            if dll.is_file() && !unsafe { LoadLibraryW(w(dll.as_os_str()).as_ptr()) }.is_null() {
+                return true;
+            }
+        }
+        false
+    }
+
+    enum Kind {
+        Dir(BTreeMap<String, usize>), // (lower-case name → node)
+        File(usize),                  // (Inner.files index)
+    }
+    struct Node {
+        name: String,
+        kind: Kind,
+    }
+
+    struct Fs {
+        inner: Arc<Inner>,
+        nodes: Vec<Node>, // 0 is the root
+        sd: Vec<u8>,      // one security descriptor for everything: everyone may read
+    }
+
+    pub struct Ctx {
+        node: usize,
+        dir: DirBuffer,
+    }
+
+    impl Fs {
+        fn new(inner: Arc<Inner>) -> Fs {
+            let mut nodes = vec![Node { name: String::new(), kind: Kind::Dir(BTreeMap::new()) }];
+            for (i, f) in inner.files.iter().enumerate() {
+                let parts: Vec<String> = f.rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").map(super::cfwin_clean).collect();
+                let Some((last, dirs)) = parts.split_last() else { continue };
+                let mut at = 0;
+                for d in dirs {
+                    let key = d.to_lowercase();
+                    let next = match &nodes[at].kind {
+                        Kind::Dir(m) => m.get(&key).copied(),
+                        Kind::File(_) => None,
+                    };
+                    at = match next {
+                        Some(n) => n,
+                        None => {
+                            nodes.push(Node { name: d.clone(), kind: Kind::Dir(BTreeMap::new()) });
+                            let n = nodes.len() - 1;
+                            if let Kind::Dir(m) = &mut nodes[at].kind {
+                                m.insert(key, n);
+                            }
+                            n
+                        }
+                    };
+                }
+                nodes.push(Node { name: last.clone(), kind: Kind::File(i) });
+                let n = nodes.len() - 1;
+                if let Kind::Dir(m) = &mut nodes[at].kind {
+                    m.insert(last.to_lowercase(), n);
+                }
+            }
+            Fs { inner, nodes, sd: security_descriptor() }
+        }
+
+        fn find(&self, name: &U16CStr) -> Option<usize> {
+            let s = name.to_string_lossy();
+            let mut at = 0;
+            for part in s.split('\\').filter(|p| !p.is_empty()) {
+                at = match &self.nodes[at].kind {
+                    Kind::Dir(m) => *m.get(&part.to_lowercase())?,
+                    Kind::File(_) => return None,
+                };
+            }
+            Some(at)
+        }
+
+        fn fill(&self, n: usize, fi: &mut FileInfo) {
+            let (attr, size) = match &self.nodes[n].kind {
+                Kind::Dir(_) => (DIR, 0),
+                Kind::File(i) => (READONLY, self.inner.files[*i].size),
+            };
+            fi.file_attributes = attr;
+            fi.reparse_tag = 0;
+            fi.file_size = size;
+            fi.allocation_size = size.div_ceil(4096) * 4096;
+            fi.creation_time = T;
+            fi.last_access_time = T;
+            fi.last_write_time = T;
+            fi.change_time = T;
+            fi.index_number = n as u64;
+            fi.hard_links = 0;
+            fi.ea_size = 0;
+        }
+
+        fn attrs(&self, n: usize) -> u32 {
+            if matches!(self.nodes[n].kind, Kind::Dir(_)) { DIR } else { READONLY }
+        }
+
+        fn put_sd(&self, out: Option<&mut [c_void]>) {
+            if let Some(buf) = out {
+                if buf.len() >= self.sd.len() {
+                    unsafe { std::ptr::copy_nonoverlapping(self.sd.as_ptr(), buf.as_mut_ptr().cast::<u8>(), self.sd.len()) };
+                }
+            }
+        }
+    }
+
+    /// Owner Administrators, full access for SYSTEM and Administrators, read for everyone.
+    fn security_descriptor() -> Vec<u8> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+        let sddl = w(OsStr::new("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;WD)"));
+        let mut psd: *mut c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, (&mut psd as *mut *mut c_void).cast(), &mut len) == 0 || psd.is_null() {
+                return vec![];
+            }
+            let v = std::slice::from_raw_parts(psd.cast::<u8>(), len as usize).to_vec();
+            LocalFree(psd);
+            v
+        }
+    }
+
+    impl FileSystemContext for Fs {
+        type FileContext = Ctx;
+
+        fn get_security_by_name(&self, file_name: &U16CStr, security_descriptor: Option<&mut [c_void]>, _resolve: impl FnOnce(&U16CStr) -> Option<FileSecurity>) -> winfsp::Result<FileSecurity> {
+            let n = self.find(file_name).ok_or(FspError::NTSTATUS(STATUS_OBJECT_NAME_NOT_FOUND))?;
+            self.put_sd(security_descriptor);
+            Ok(FileSecurity { reparse: false, sz_security_descriptor: self.sd.len() as u64, attributes: self.attrs(n) })
+        }
+
+        fn open(&self, file_name: &U16CStr, _create_options: u32, _granted_access: winfsp_sys::FILE_ACCESS_RIGHTS, file_info: &mut OpenFileInfo) -> winfsp::Result<Ctx> {
+            let n = self.find(file_name).ok_or(FspError::NTSTATUS(STATUS_OBJECT_NAME_NOT_FOUND))?;
+            self.fill(n, file_info.as_mut());
+            Ok(Ctx { node: n, dir: DirBuffer::new() })
+        }
+
+        fn close(&self, _context: Ctx) {}
+
+        fn get_file_info(&self, context: &Ctx, file_info: &mut FileInfo) -> winfsp::Result<()> {
+            self.fill(context.node, file_info);
+            Ok(())
+        }
+
+        fn get_security(&self, context: &Ctx, security_descriptor: Option<&mut [c_void]>) -> winfsp::Result<u64> {
+            let _ = context;
+            self.put_sd(security_descriptor);
+            Ok(self.sd.len() as u64)
+        }
+
+        fn read(&self, context: &Ctx, buffer: &mut [u8], offset: u64) -> winfsp::Result<u32> {
+            let Kind::File(i) = self.nodes[context.node].kind else { return Err(FspError::NTSTATUS(STATUS_UNEXPECTED_IO_ERROR)) };
+            let size = self.inner.files[i].size;
+            if offset >= size {
+                return Err(FspError::NTSTATUS(STATUS_END_OF_FILE));
+            }
+            let len = (buffer.len() as u64).min(size - offset) as usize;
+            match self.inner.read(i, offset, len) {
+                Ok(b) => {
+                    let n = b.len().min(buffer.len());
+                    buffer[..n].copy_from_slice(&b[..n]);
+                    Ok(n as u32)
+                }
+                Err(e) => {
+                    crate::config::log(&format!("vdisk: read of {} at {offset} failed: {e}", self.inner.files[i].rel));
+                    Err(FspError::NTSTATUS(STATUS_UNEXPECTED_IO_ERROR))
+                }
+            }
+        }
+
+        fn read_directory(&self, context: &Ctx, _pattern: Option<&U16CStr>, marker: DirMarker, buffer: &mut [u8]) -> winfsp::Result<u32> {
+            let Kind::Dir(m) = &self.nodes[context.node].kind else { return Err(FspError::NTSTATUS(STATUS_UNEXPECTED_IO_ERROR)) };
+            if let Ok(lock) = context.dir.acquire(marker.is_none(), None) {
+                let mut entries: Vec<(&str, usize)> = vec![(".", context.node), ("..", 0)];
+                if context.node == 0 {
+                    entries.pop();
+                }
+                let mut kids: Vec<(&str, usize)> = m.values().map(|&n| (self.nodes[n].name.as_str(), n)).collect();
+                kids.sort_by(|a, b| a.0.cmp(b.0));
+                entries.extend(kids);
+                for (name, n) in entries {
+                    let mut di: DirInfo = DirInfo::new();
+                    if di.set_name(name).is_err() {
+                        continue;
+                    }
+                    self.fill(n, di.file_info_mut());
+                    lock.write(&mut di)?;
+                }
+                drop(lock);
+            }
+            Ok(context.dir.read(marker, buffer))
+        }
+
+        fn get_volume_info(&self, out_volume_info: &mut VolumeInfo) -> winfsp::Result<()> {
+            out_volume_info.total_size = self.inner.total.max(1);
+            out_volume_info.free_size = 0;
+            out_volume_info.set_volume_label("RcadeStation");
+            Ok(())
+        }
+    }
+
+    pub struct Session {
+        host: FileSystemHost<Fs>,
+    }
+    unsafe impl Send for Session {}
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            self.host.stop();
+            self.host.unmount();
+        }
+    }
+
+    pub fn mount(inner: Arc<Inner>, root: &Path) -> Result<Session, String> {
+        // (WinFsp makes the folder itself: it must not be there; one left by a forced close goes)
+        if root.exists() && std::fs::remove_dir_all(root).is_err() {
+            let aside = root.with_extension(format!("old-{}", std::process::id()));
+            let _ = std::fs::rename(root, &aside);
+            let _ = std::fs::remove_dir_all(&aside);
+        }
+        if let Some(p) = root.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let mut vp = VolumeParams::new();
+        vp.sector_size(4096)
+            .sectors_per_allocation_unit(1)
+            .volume_creation_time(T)
+            .volume_serial_number(0x52434144)
+            .file_info_timeout(60_000)
+            // (a read waits on the server at times: never let Windows give up on it)
+            .irp_timeout(600_000)
+            .case_sensitive_search(false)
+            .case_preserved_names(true)
+            .unicode_on_disk(true)
+            .persistent_acls(true)
+            .read_only_volume(true)
+            .post_cleanup_when_modified_only(true)
+            .filesystem_name("RcadeStation");
+        let mut host: FileSystemHost<Fs> = FileSystemHost::new(vp, Fs::new(inner)).map_err(|e| format!("Couldn't show the game as a folder (WinFsp: {e:?})"))?;
+        host.mount(root.as_os_str()).map_err(|e| format!("Couldn't show the game as a folder (WinFsp mount: {e:?})"))?;
+        host.start().map_err(|e| format!("Couldn't show the game as a folder (WinFsp start: {e:?})"))?;
+        Ok(Session { host })
     }
 }

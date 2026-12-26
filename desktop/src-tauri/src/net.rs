@@ -18,6 +18,82 @@ pub fn client() -> reqwest::Client {
         .expect("http client")
 }
 
+/// The client game data is fetched with (engine/stream.rs, vdisk.rs): one for the whole app,
+/// so its connections to the server stay open between requests instead of each piece paying
+/// for a new connection (and its TLS handshake). Used only from the app's main runtime
+/// (tauri::async_runtime), which its pooled connections belong to.
+pub fn data_client() -> reqwest::Client {
+    static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(UA)
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .build()
+            .expect("http client")
+    })
+    .clone()
+}
+
+/// Where to fetch games from `server`: straight from it on this PC's local network when it's
+/// there (backend fastpath.py: the addresses it was opened at directly, checked to be the
+/// same server), else `server` itself. A server behind a tunnel otherwise sends every byte
+/// out to the internet and back, even to a PC in the same house. Asked once every 10 minutes.
+pub async fn fast_origin(server: &str, token: &str) -> String {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(None);
+    let server = server.trim_end_matches('/').to_string();
+    // (tests: as a PC elsewhere would, through the server's public address)
+    if std::env::var_os("RCADE_NO_DIRECT").is_some() {
+        return server;
+    }
+    if let Some((t, o)) = CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&server)) {
+        if t.elapsed() < Duration::from_secs(600) {
+            return o.clone();
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Lan {
+        id: String,
+        urls: Vec<String>,
+    }
+    let c = client();
+    let lan: Option<Lan> = match c.get(format!("{server}/api/desktop/lan")).bearer_auth(token).timeout(Duration::from_secs(5)).send().await {
+        Ok(r) if r.status().is_success() => r.json().await.ok(),
+        _ => None,
+    };
+    let mut best = server.clone();
+    if let Some(lan) = lan {
+        // each address asked at once; the first in the server's order that answers as itself
+        let mut tries = vec![];
+        for u in lan.urls.iter().filter(|u| u.starts_with("http") && u.trim_end_matches('/') != server).take(4) {
+            let (c, u, id) = (c.clone(), u.trim_end_matches('/').to_string(), lan.id.clone());
+            tries.push(tokio::spawn(async move {
+                #[derive(serde::Deserialize)]
+                struct Id {
+                    id: String,
+                }
+                let r = c.get(format!("{u}/api/desktop/lan-id")).timeout(Duration::from_millis(800)).send().await.ok()?;
+                let got: Id = r.json().await.ok()?;
+                (got.id == id).then_some(u)
+            }));
+        }
+        for t in tries {
+            if let Ok(Some(u)) = t.await {
+                crate::config::log(&format!("net: games from {server} come straight from {u} (on this network)"));
+                best = u;
+                break;
+            }
+        }
+    }
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(server, (Instant::now(), best.clone()));
+    best
+}
+
 /// An error with what caused it ("error sending request" alone says little).
 pub fn why(e: &dyn std::error::Error) -> String {
     let mut out = e.to_string();

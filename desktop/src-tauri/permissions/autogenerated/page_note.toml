@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-page-note"
+description = "Enables the page_note command without any pre-configured scope."
+commands.allow = ["page_note"]
+
+[[permission]]
+identifier = "deny-page-note"
+description = "Denies the page_note command without any pre-configured scope."
+commands.deny = ["page_note"]

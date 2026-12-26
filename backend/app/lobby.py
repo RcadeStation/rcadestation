@@ -34,7 +34,7 @@ from .systems import BY_ID, base_id
 # LAN Play: systems whose games link wirelessly, each player on their own console. The app runs
 # every player's own copy and carries the console's network traffic through the server (PSP:
 # ad hoc, adhoc.py). Others (Xbox system link, PS2, Dreamcast...) join as they're built.
-LAN_SYSTEMS = {"psp", "nds", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"}   # (xbox: System Link, alpha.16+; gc, ps2: network adapters, alpha.18+; ps3, wiiu: online through RPCN/Pretendo, switch: Eden rooms (edenroom.py), alpha.19+)
+LAN_SYSTEMS = {"psp", "nds", "dc", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"}   # (dc: online through DCNet, Flycast's own, alpha.24+) (xbox: System Link, alpha.16+; gc, ps2: network adapters, alpha.18+; ps3, wiiu: online through RPCN/Pretendo, switch: Eden rooms (edenroom.py), alpha.19+)
 
 log = logging.getLogger("rcade.lobby")
 STATUSES = ("away", "dnd", "invisible")      # a player's own status (null: online)

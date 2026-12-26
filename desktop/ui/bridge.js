@@ -147,8 +147,9 @@
   // The app's own sign-in: a desktop token the site asks its server for (with
   // its cookie), once per server.
   let tokenAsked = null;
-  async function ensureToken() {
-    if (await invoke("has_token")) return;
+  async function ensureToken(fresh = false) {
+    // (fresh: a new one even if the app has one, which the server just refused)
+    if (!fresh && await invoke("has_token")) return;
     if (!tokenAsked) {
       tokenAsked = (async () => {
         const r = await fetch("/api/desktop/token", { method: "POST", credentials: "same-origin" });
@@ -168,7 +169,7 @@
     // the engine runs lockstep netplay (engine/step.rs: ["lockstep"], online_save), 0.2.0-alpha.12+
     lockstep: true,
     // LAN Play: PSP wireless (adhoc.rs, alpha.13+) and DS local wireless (netpacket.rs, alpha.14+)
-    lan: ["psp", "nds", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"],   // (ps3, wiiu: online through RPCN/Pretendo, alpha.19+)   // (gc, ps2: network adapters, alpha.18+)   // (xbox: System Link through xemu, alpha.16+)   // (LAN Play systems: alpha.13 said true, PSP only)
+    lan: ["psp", "nds", "dc", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"],   // (dc: online through DCNet, alpha.24+)   // (ps3, wiiu: online through RPCN/Pretendo, alpha.19+)   // (gc, ps2: network adapters, alpha.18+)   // (xbox: System Link through xemu, alpha.16+)   // (LAN Play systems: alpha.13 said true, PSP only)
     // (asks the server which cores it has: signed in first, like start)
     can: async (system, core) => {
       await ensureToken();
@@ -193,6 +194,8 @@
     status: () => invoke("engine_status"),
     romTail: (n) => invoke("engine_rom_tail", { n }),
     input: (port, buttons, analog) => invoke("engine_input", { port, buttons, analog }),
+    note: (text) => invoke("page_note", { text }),
+    pads: (xbox, all) => invoke("engine_pads", { xbox, all }),
     key: (code, down, character, modifiers) => invoke("engine_key", { code, down, character, modifiers }),
     layout: (rect, ambient) => invoke("engine_layout", { rect, ambient: ambient ?? null }),
     pause: (on) => invoke("engine_pause", { on }),
@@ -257,25 +260,64 @@
       x.focus();
     }
   }
+  let lastPlay = null, playRetried = false;   // (the last Play, tried again once after a refused sign-in)
   function watch() {
     clearInterval(timer);
     timer = setInterval(async () => {
       let s;
       try { s = await invoke("play_status"); } catch { return; }
       if (s.stage === "done" && !s.busy) { clearInterval(timer); hide(); return; }
-      if (s.stage === "error") { clearInterval(timer); render(s); return; }
+      if (s.stage === "error") {
+        clearInterval(timer);
+        // the server refused the app's sign-in (the app dropped it): a new one, and Play again, once
+        if (s.error === "SIGN_IN_AGAIN" && lastPlay && !playRetried) {
+          play(lastPlay, true).catch((e) => render({ stage: "error", error: e.message || String(e) }));
+          return;
+        }
+        render(s);
+        return;
+      }
       if (s.busy) render(s);
     }, 400);
   }
 
-  async function play({ gameId, slot = null, fresh = false, lobby = null, lan = null, ice = [] } = {}) {
-    await ensureToken();
+  async function play({ gameId, slot = null, fresh = false, lobby = null, lan = null, ice = [] } = {}, retry = false) {
+    lastPlay = { gameId, slot, fresh, lobby, lan, ice };
+    playRetried = retry;
+    await ensureToken(retry);
     // (lobby: this PC hosts it, streaming the emulator program's window to the guests)
     await invoke("play", { req: { gameId: Number(gameId), server: SERVER, slot, fresh, lobby, lan, ice: (ice || []).flatMap((s) => s?.urls ? [].concat(s.urls) : typeof s === "string" ? [s] : []) } });
     watch();
   }
 
+  // Controllers on Linux: the app reads them itself (src-tauri/src/pad.rs, PadSnap) and the
+  // site's pages read them from here, not from the web view, whose reading of an Xbox pad froze
+  // now and then with a button left held (dialogs ignored the player's presses). Shaped as
+  // navigator.getGamepads() gives them; lib/padfix.js puts them in its place.
+  let padList = null;
+  if (/Linux/.test(navigator.userAgent)) {
+    const I = window.__TAURI_INTERNALS__;
+    let newest = -1;
+    const id = I.transformCallback((r) => {
+      // (each reading replaces the last: one that comes after a newer one is dropped)
+      if (!r || r.end) return;
+      const snaps = r.message !== undefined ? r.message : r;
+      if (typeof r.index === "number") { if (r.index <= newest) return; newest = r.index; }
+      if (!Array.isArray(snaps)) { padList = null; return; }
+      const t = performance.now();
+      padList = snaps.map((s) => ({
+        id: s.id, index: s.index, connected: true, mapping: "standard", timestamp: t,
+        axes: s.axes.slice(),
+        buttons: s.buttons.map((v) => ({ value: v, pressed: v > 0.5, touched: v > 0 })),
+        vibrationActuator: null,
+      }));
+    });
+    invoke("pad_feed", { on: `__CHANNEL__:${id}` }).catch(() => { padList = null; });
+  }
+
   window.rcadeDesktop = {
+    // (null until the app's first reading: then the web view's own)
+    nativePads: () => padList,
     engine,
     version: __VERSION__,
     platform: __PLATFORM__,

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -220,10 +221,27 @@ def report(path: str, body: dict | None = None) -> dict:
         time.sleep(5)
 
 
+# A game that freezes its page leaves the browser's answer (page.evaluate) waiting for ever,
+# and the whole runner with it (it hung 3 days so, 2026-12-23). Each game test notes when it
+# began; one running longer than this ends the runner, which Docker starts again (restart
+# policy), and the server closes the half-done run (plan's "fresh").
+GAME_LIMIT = 20 * 60
+_began = [0.0]
+
+
+def _watchdog() -> None:
+    while True:
+        time.sleep(60)
+        if _began[0] and time.time() - _began[0] > GAME_LIMIT:
+            log.error("a game test has run %d min: the browser is stuck, starting over", (time.time() - _began[0]) // 60)
+            os._exit(3)
+
+
 def boot(browser, g: dict, installed: bool = False, speed_only: bool = False) -> dict:
     """Open one game in the player and judge how it starts. installed: a core-update
     run's comparison boot with the installed core. speed_only: a repeat measurement
     (no picture, no rollback check)."""
+    _began[0] = time.time()
     res = {"system_id": g["system_id"], "game_id": g["game_id"], "extra": bool(g.get("extra"))}
     if g.get("missing_bios"):
         return {**res, "status": "skipped", "error": "Missing BIOS: " + ", ".join(g["missing_bios"])}
@@ -316,6 +334,7 @@ TEXT_PATH = __import__("re").compile(r"/api/games/\d+/(ocr-screen|ocr|translate|
 
 
 def text_trial(browser, g: dict) -> dict:
+    _began[0] = time.time()
     res = {"game_id": g["game_id"], "secs": 0, "reads": 0, "lines": 0, "asked": 0, "translated": 0, "missed": 0, "error": ""}
     ms: list[float] = []
     sent: dict = {}
@@ -506,6 +525,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     version = f"runner {VERSION}, Chromium {browser_version()}"
     log.info("%s, asking %s every %d s", version, BASE, POLL)
+    threading.Thread(target=_watchdog, name="watchdog", daemon=True).start()
     fresh = True
     while True:
         try:
@@ -513,6 +533,7 @@ def main() -> None:
             fresh = False
             if plan.get("due"):
                 run(plan)
+                _began[0] = 0.0
                 continue
         except (OSError, urllib.error.URLError, ValueError) as e:
             log.warning("can't reach RcadeStation: %s", e)

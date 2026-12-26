@@ -106,7 +106,7 @@ This is a living plan, not a promise of dates. Ideas and feedback are welcome in
 - Publishing on **Google Play**. No games are included; the app connects to your own RcadeStation server.
 
 ### RcadeStation desktop app (Windows, Linux, Steam Deck, then macOS)
-- **In progress (first version built):** the app (desktop/, Tauri) shows your server in its own window and plays games natively: PlayStation 2 (PCSX2), PlayStation 3 (RPCS3), GameCube and Wii (Dolphin), Wii U (Cemu), Dreamcast (Flycast) and Xbox (xemu), plus every browser system in RetroArch with battery saves synced both ways. Those seven systems are now listed on the site, scanned and scraped, and marked as needing the app. Still to do: Windows installer, save sync for the standalone emulators (memory cards), loading browser save states natively, Flathub and AUR packages.
+- ✅ **Released as a beta in 0.6.0** for Windows and Linux: its own engine for every browser system plus PlayStation 2, GameCube, Wii and Dreamcast; xemu, RPCS3, Cemu and Eden for Xbox, PlayStation 3, Wii U and Nintendo Switch; streaming, saves synced, LAN Play, Discord Rich Presence. Still to do: DS wireless in LAN Play, Steam Deck and macOS, Flathub and AUR packages.
 - **Play on this PC:** a small app you sign in to your own server with once. A "Play on this PC" button on a game page hands the game to the app, which runs the emulator natively on your own computer and graphics card, so the game runs at full native speed, with no streaming and no extra load on the server. Saves sync back to your server and appear in the same save history as browser play.
 - **Bigger systems:** native play makes room for systems a browser can't run well: PlayStation 2 first, then GameCube / Wii, then PlayStation 3, using the established open-source emulators (PCSX2, Dolphin, RPCS3). BIOS and firmware come from your own console, as always.
 - **Large games:** games are downloaded once and kept on the PC, with the oldest cleared out when space runs low. On your home network the app can read them straight from the server instead.
@@ -129,6 +129,8 @@ Ideas we like that make most sense once RcadeStation has a bigger audience:
 ---
 
 ## Already done
+
+**0.6.0-beta:** The desktop app (beta) for Windows and Linux: every system natively, plus PlayStation 2 and 3, GameCube, Wii, Wii U, Dreamcast, Xbox and Nintendo Switch; big games start while they download; LAN Play (each player on their own console, over the server); lockstep online play for the app's heavy consoles; Discord Rich Presence; Couch Mode; library completeness for every system with a release list; Sound Test albums for games not in the library.
 
 **0.5.0-beta:** Live translation for Japanese games (beta); Famicom, Super Famicom, Mark III, Mega Drive and Mega-CD as systems of their own; rollback multiplayer for Lynx, WonderSwan, 32X, Sega CD, PC-FX, 3DO and Jaguar, and arcade certified; faster cores on phones, tablets and older computers; a device benchmark; library folders watched for new games; search by the names games had elsewhere; Wikidata genres; Game Boy greens shader; Pokémon trades over the link cable fixed.
 

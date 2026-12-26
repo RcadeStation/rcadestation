@@ -228,7 +228,10 @@ function renumber(p, i) {
 
 export function installPadFix() {
   if (!navigator.getGamepads || navigator.__rcadePadFix) return;
-  const orig = navigator.getGamepads.bind(navigator);
+  const web = navigator.getGamepads.bind(navigator);
+  // (the Linux app's own reading of the controllers, when it has one: desktop/ui/bridge.js)
+  const app = () => { try { return (window.rcadeDesktop || window.parent?.rcadeDesktop)?.nativePads?.(); } catch { return null; } };
+  const orig = () => app() || web();
   // Pads are renumbered 0, 1, 2… without gaps: EmulatorJS uses a pad's index
   // as its position in its own list, so a hidden device (or an empty slot
   // before the pad) would leave the pad's input going nowhere.

@@ -367,13 +367,41 @@ export async function loadNative({ engine, cfg, controls, options, volume, saveB
   emu.pause = () => { releaseKeys(); pauseNow(); };
 
   const pads = () => Array.from(navigator.getGamepads?.() || []).filter((p) => p && p.connected);
+  // (the app's log hears when the controller reads come late or the button hand-off is slow:
+  // a player's presses not reaching the game (2026-12-26) is looked into from there)
+  const lag = { lastPoll: 0, gaps: 0, gap: 0, slow: 0, worst: 0, hidden: 0, unfocused: 0 };
   function poll() {
     if (gone) return;
     raf = requestAnimationFrame(poll);
+    const now = performance.now();
+    if (lag.lastPoll && now - lag.lastPoll > 150) {
+      lag.gaps++; lag.gap = Math.max(lag.gap, now - lag.lastPoll);
+      if (document.hidden) lag.hidden++;
+      if (!document.hasFocus()) lag.unfocused++;
+    }
+    lag.lastPoll = now;
     if (!step.on) readPads();          // (netplay reads them in its own loop, right before its tick)
   }
+  const lagTimer = setInterval(() => {
+    const now = performance.now();
+    if (lag.lastPoll && now - lag.lastPoll > 1000) { lag.gaps++; lag.gap = Math.max(lag.gap, now - lag.lastPoll); }
+    if (lag.gaps || lag.slow) {
+      engine.note?.(`controller reads: ${lag.gaps} late (longest ${Math.round(lag.gap)} ms; ${lag.hidden} with the page hidden, ${lag.unfocused} unfocused); ` +
+        `${lag.slow} slow hand-offs to the game (longest ${Math.round(lag.worst)} ms) in 10 s`).catch?.(() => {});
+    }
+    Object.assign(lag, { gaps: 0, gap: 0, slow: 0, worst: 0, hidden: 0, unfocused: 0 });
+  }, 10000);
+  let padsTold = "";
+  const padSeen = new Set(), heldSince = [0, 0, 0, 0], heldBits = [0, 0, 0, 0], heldTold = [0, 0, 0, 0];
+  const padDesc = (pad) => `${pad.id.slice(0, 60)} (${pad.mapping || "no standard mapping"}): axes [${pad.axes.map((a) => a.toFixed(2)).join(" ")}], down [${pad.buttons.map((b, i) => (b.pressed || b.value > 0.1 ? `${i}=${b.value.toFixed(2)}` : "")).filter(Boolean).join(" ")}]`;
   function readPads() {
     const list = pads();
+    // (the log: each controller as the page first sees it, and a button that stays down 3 s,
+    // with the sticks then: a trigger or stick that reads as held keeps games from taking presses)
+    for (const pad of list) if (!padSeen.has(pad.index)) { padSeen.add(pad.index); engine.note?.(`controller ${pad.index}: ${padDesc(pad)}`).catch?.(() => {}); }
+    // (how many the page sees, Xbox ones first: the Windows app plays any it can't see itself)
+    const told = `${list.filter((p) => /xinput/i.test(p.id)).length},${list.length}`;
+    if (told !== padsTold) { padsTold = told; const [x, a] = told.split(",").map(Number); engine.pads?.(x, a).catch?.(() => {}); }
     const out = [];
     for (let p = 0; p < 4; p++) {
       const pad = list[p];
@@ -391,6 +419,12 @@ export async function loadNative({ engine, cfg, controls, options, volume, saveB
       }
       const a = axis.map((v, k) => Math.max(-32768, Math.min(32767, Math.round(v * 32767) || touchAxes[p][k])));
       out.push([bits, a]);
+      const nowT = performance.now();
+      if (bits !== heldBits[p]) { heldBits[p] = bits; heldSince[p] = nowT; }
+      else if (bits && nowT - heldSince[p] > 3000 && nowT - heldTold[p] > 30000) {
+        heldTold[p] = nowT;
+        engine.note?.(`player ${p + 1} has held buttons ${bits.toString(2).padStart(16, "0")} (RetroPad bits, 0 = B at the right) for 3 s${pad ? "; " + padDesc(pad) : ""}`).catch?.(() => {});
+      }
     }
     if (step.on) {
       // netplay: our controllers go to sync.js (which wraps simulateInput), as EmulatorJS's
@@ -407,7 +441,11 @@ export async function loadNative({ engine, cfg, controls, options, volume, saveB
     const key = JSON.stringify(out);
     if (key === lastSent) return;
     lastSent = key;
-    out.forEach(([bits, a], port) => engine.input(port, bits, a).catch(() => {}));
+    const t0 = performance.now();
+    out.forEach(([bits, a], port) => engine.input(port, bits, a).then(() => {
+      const dt = performance.now() - t0;
+      if (dt > 50) { lag.slow++; lag.worst = Math.max(lag.worst, dt); }
+    }, () => {}));
   }
 
   // ---- where the game goes: the game element's place, in device pixels
@@ -443,6 +481,7 @@ export async function loadNative({ engine, cfg, controls, options, volume, saveB
     if (gone) return;
     gone = true;
     cancelAnimationFrame(raf);
+    clearInterval(lagTimer);
     clearInterval(placeTimer);
     clearInterval(statusTimer);
     clearInterval(thumbTimer);

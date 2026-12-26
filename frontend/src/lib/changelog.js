@@ -3,6 +3,11 @@
 // written for players. Small fixes and polish don't get an entry.
 export const CHANGELOG = [
   {
+    date: "2026-12-26",
+    title: "The RcadeStation desktop app, and LAN Play",
+    text: "Play your library natively on Windows and Linux with the new desktop app (beta), from your server's Get the app link: every system at full speed, plus PlayStation 2 and 3, GameCube, Wii, Wii U, Dreamcast, Xbox and Nintendo Switch. Big games start while they download, the Guide button opens RcadeStation's menu over any game, and Discord shows what you're playing. LAN Play brings the consoles' own local multiplayer online, each player on their own screen, and Couch Mode is the new name for passing the controller. Library completeness now covers every system with a release list.",
+  },
+  {
     date: "2026-12-19",
     title: "Live translation for Japanese games, and Japan's own consoles",
     text: "Press F6 in a Japanese game and its text appears in English, in the game's own text box (beta; an admin adds a translation service first). Famicom, Super Famicom, Mark III, Mega Drive and Mega-CD are systems of their own. Lynx, WonderSwan, 32X, Sega CD, PC-FX, 3DO and Jaguar play online with rollback, and arcade games are certified. The heaviest systems run much faster on phones, tablets and older computers, and RcadeStation installs as an app with a phone layout throughout.",

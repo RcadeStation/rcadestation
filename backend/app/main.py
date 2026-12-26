@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("RCADE_LOG", "INFO"), format="%(asctime
 for noisy in ("smbprotocol", "smbclient", "httpx", "httpcore"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 
-VERSION = "0.5.0-beta"
+VERSION = "0.6.0-beta"
 app = FastAPI(title="RcadeStation", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
@@ -96,6 +96,16 @@ async def read_only_guard(request: Request, call_next):
         # only while a run is open, and the translations it may ask for are counted, see translate.py)
         if not (TEXT_PATHS.fullmatch(request.url.path) and db.q1("SELECT 1 FROM boot_runs WHERE finished_at IS NULL")):
             return JSONResponse({"detail": "The boot test browser can't change anything"}, status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def lan_origins(request: Request, call_next):
+    """Notes the local-network addresses the server is opened at (fastpath.py: the app's direct route)."""
+    try:
+        fastpath.note_origin(request)
+    except Exception:  # noqa: BLE001 (never in the way of a request)
+        pass
     return await call_next(request)
 
 
@@ -289,6 +299,8 @@ async def upload_avatar(request: Request):
 
 app.include_router(lobby_router)
 app.include_router(relay_router)
+from . import fastpath  # noqa: E402
+app.include_router(fastpath.router)
 from . import adhoc  # noqa: E402
 app.include_router(adhoc.router)
 from . import netpacket  # noqa: E402
@@ -321,6 +333,8 @@ from . import ocr  # noqa: E402
 app.include_router(ocr.router)
 from . import screenocr  # noqa: E402
 app.include_router(screenocr.router)
+from . import ps3cache  # noqa: E402
+app.include_router(ps3cache.router)
 
 # Site-local extensions: modules in app/local/ (kept out of releases) get setup(app).
 import importlib

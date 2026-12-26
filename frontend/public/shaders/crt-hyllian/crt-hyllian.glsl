@@ -149,7 +149,10 @@ void main() {
     // pass 4: gamma and the aperture-grille mask
     color = clamp(BRIGHTBOOST * color, 0.0, 1.0);
     color = pow(color, vec3(1.0 / OUTPUT_GAMMA));
-    vec3 mask = mix(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), floor(mod(gl_FragCoord.x, 2.0)));
+    // (the screen column from the texture coordinate, not gl_FragCoord: that is often half
+    // precision in WebGL, whole pixels only up to 2048, so wider screens got a magenta band)
+    float col = floor(TEX0.x / 1.0001 * TextureSize.x / InputSize.x * OutputSize.x);
+    vec3 mask = mix(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), mod(col, 2.0));
     color = mask + (1.0 - 2.0 * mask) * pow(abs(mask - color), mask * MASK_STRENGTH * (MASK_GAMMA - 1.0) + 1.0);
 
     FragColor = vec4(color, 1.0);

@@ -69,7 +69,7 @@ export const linkSystems = (withSystem = null) => {
 };
 
 /** Systems that play LAN Play (lobby.py LAN_SYSTEMS): their own console each, linked wirelessly. */
-export const LAN_SYSTEMS = ["psp", "nds", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"];
+export const LAN_SYSTEMS = ["psp", "nds", "dc", "xbox", "gc", "ps2", "ps3", "wiiu", "switch"];
 const engineLan = () => { const l = window.rcadeDesktop?.engine?.lan; return Array.isArray(l) ? l : l ? ["psp"] : []; };
 export const lanSystems = () => app.systems.filter((s) => LAN_SYSTEMS.includes(s.variant_of || s.id) && engineLan().includes(s.variant_of || s.id)).map((s) => s.id);
 /** This app plays LAN Play games (the desktop app 0.2.0-alpha.13+). */

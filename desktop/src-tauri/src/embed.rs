@@ -563,6 +563,8 @@ pub mod win {
             let mut placed = [0i32; 4];
             let mut aspect = 4.0f32 / 3.0;
             let mut glow_seen = 0u64;
+            let mut glow_drawn = u64::MAX;
+            let glow = GlowQuad::new()?;
             let mut frames = 0u32;
             let mut last = Instant::now();
             loop {
@@ -585,7 +587,10 @@ pub mod win {
                         dcomp.Commit().map_err(e)?;
                     }
                 }
-                show_glow(game.as_deref(), &bg, &ctx, &mut glow_seen);
+                // (the layer under the page with no game: black; a game's glow is in its own picture)
+                if game.is_none() {
+                    show_glow(None, &bg, &ctx, &mut glow_seen);
+                }
                 let Some(src) = game.clone() else {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     continue;
@@ -648,8 +653,11 @@ pub mod win {
                         [((ww as f32 - vw) / 2.0) as i32, ((wh as f32 - vh) / 2.0) as i32, vw as i32, vh as i32]
                     }
                 };
-                if r != placed {
-                    let (w, h) = (r[2] as u32, r[3] as u32);
+                // (the layer is the whole window, the game drawn at its place in it, with the glow
+                // around it: one picture with nothing moved or scaled by DirectComposition, so
+                // window capture (OBS, Discord) sees it as the screen does)
+                if r != placed || out.as_ref().map(|o| (o.w, o.h)) != Some((ww, wh)) {
+                    let (w, h) = (ww, wh);
                     if out.as_ref().map(|o| (o.w, o.h)) != Some((w, h)) {
                         if let Some(o) = out.take() {
                             drop_out(o);
@@ -678,16 +686,21 @@ pub mod win {
                         gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, gltex, 0);
                         gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
                         game_visual.SetContent(&swap).map_err(e)?;
+                        game_visual.SetOffsetX2(0.0).map_err(e)?;
+                        game_visual.SetOffsetY2(0.0).map_err(e)?;
+                        dcomp.Commit().map_err(e)?;
                         out = Some(Out { swap, tex, gltex, fbo, obj, w, h });
                     }
-                    game_visual.SetOffsetX2(r[0] as f32).map_err(e)?;
-                    game_visual.SetOffsetY2(r[1] as f32).map_err(e)?;
-                    bg_visual
-                        .SetTransform2(&windows_numerics::Matrix3x2 { M11: ww as f32 / crate::engine::glow::W as f32, M12: 0.0, M21: 0.0, M22: wh as f32 / crate::engine::glow::H as f32, M31: 0.0, M32: 0.0 })
-                        .map_err(e)?;
-                    dcomp.Commit().map_err(e)?;
                     placed = r;
                     redraw = true;
+                }
+                // the glow changed: drawn again too
+                {
+                    crate::engine::glow::step(&src);
+                    let g = src.glow.lock().unwrap();
+                    if g.seq != glow_drawn {
+                        redraw = true;
+                    }
                 }
                 if !redraw {
                     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -695,7 +708,19 @@ pub mod win {
                 }
                 let o = out.as_mut().unwrap();
                 if interop.lock(&mut o.obj) {
-                    ch.render([0, 0, o.w as i32, o.h as i32], o.fbo, false);
+                    gl::BindFramebuffer(gl::FRAMEBUFFER, o.fbo);
+                    gl::Viewport(0, 0, o.w as i32, o.h as i32);
+                    gl::ClearColor(0.0, 0.0, 0.0, 1.0);
+                    gl::Clear(gl::COLOR_BUFFER_BIT);
+                    {
+                        let g = src.glow.lock().unwrap();
+                        glow_drawn = g.seq;
+                        if g.on {
+                            glow.draw(&g.px);
+                        }
+                    }
+                    // (GL's first row is the texture's top here: the place as it is)
+                    ch.render([placed[0], placed[1], placed[2], placed[3]], o.fbo, false);
                     gl::Flush();
                     interop.unlock(&mut o.obj);
                     let back: ID3D11Texture2D = o.swap.GetBuffer(0).map_err(e)?;
@@ -710,6 +735,73 @@ pub mod win {
                     last = Instant::now();
                 }
             }
+        }
+    }
+
+    /// The glow beside the picture (engine/glow.rs), stretched smoothly over the whole layer.
+    struct GlowQuad {
+        prog: u32,
+        vao: u32,
+        tex: u32,
+    }
+
+    impl GlowQuad {
+        unsafe fn new() -> Result<GlowQuad, String> {
+            let compile = |kind: u32, src: &str| -> Result<u32, String> {
+                let sh = gl::CreateShader(kind);
+                let c = std::ffi::CString::new(src).unwrap();
+                gl::ShaderSource(sh, 1, &c.as_ptr(), std::ptr::null());
+                gl::CompileShader(sh);
+                let mut ok = 0;
+                gl::GetShaderiv(sh, gl::COMPILE_STATUS, &mut ok);
+                if ok == 0 {
+                    let mut buf = vec![0u8; 2048];
+                    let mut n = 0;
+                    gl::GetShaderInfoLog(sh, buf.len() as i32, &mut n, buf.as_mut_ptr() as *mut _);
+                    return Err(format!("glow shader: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize])));
+                }
+                Ok(sh)
+            };
+            // (GL's first row is the layer's top: the glow's first row there too)
+            let vs = "#version 130\nin vec2 p; out vec2 uv; void main() { uv = vec2(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5); gl_Position = vec4(p, 0.0, 1.0); }";
+            let fs = "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o; void main() { o = vec4(texture(t, uv).rgb, 1.0); }";
+            let prog = gl::CreateProgram();
+            gl::AttachShader(prog, compile(gl::VERTEX_SHADER, vs)?);
+            gl::AttachShader(prog, compile(gl::FRAGMENT_SHADER, fs)?);
+            gl::BindAttribLocation(prog, 0, c"p".as_ptr());
+            gl::LinkProgram(prog);
+            let mut vao = 0;
+            let mut vbo = 0;
+            gl::GenVertexArrays(1, &mut vao);
+            gl::BindVertexArray(vao);
+            gl::GenBuffers(1, &mut vbo);
+            gl::BindBuffer(gl::ARRAY_BUFFER, vbo);
+            let quad: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+            gl::BufferData(gl::ARRAY_BUFFER, 32, quad.as_ptr() as *const _, gl::STATIC_DRAW);
+            gl::EnableVertexAttribArray(0);
+            gl::VertexAttribPointer(0, 2, gl::FLOAT, gl::FALSE, 0, std::ptr::null());
+            let mut tex = 0;
+            gl::GenTextures(1, &mut tex);
+            gl::BindTexture(gl::TEXTURE_2D, tex);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
+            Ok(GlowQuad { prog, vao, tex })
+        }
+
+        /// Draw it over the bound framebuffer's viewport (`px`: RGBA, glow::W x glow::H).
+        unsafe fn draw(&self, px: &[u8]) {
+            use crate::engine::glow::{H as GH, W as GW};
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::BindTexture(gl::TEXTURE_2D, self.tex);
+            gl::PixelStorei(gl::UNPACK_ALIGNMENT, 4);
+            gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8 as i32, GW as i32, GH as i32, 0, gl::RGBA, gl::UNSIGNED_BYTE, px.as_ptr() as *const _);
+            gl::UseProgram(self.prog);
+            gl::BindVertexArray(self.vao);
+            gl::Disable(gl::BLEND);
+            gl::Disable(gl::SCISSOR_TEST);
+            gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
         }
     }
 

@@ -225,7 +225,7 @@
       <div class="opt">
         <div><b>Shader</b><div class="muted">CRT scanlines, smoothing, LCD effects. Handhelds keep their LCD look.</div></div>
         <select class="input" bind:value={p.video.shader} onchange={savePrefs}>
-          <option value="auto">Console default (CRT – Easymode on TV consoles)</option>
+          <option value="auto">Console default (CRT – Hyllian on TV consoles)</option>
           {#each SHADERS.filter((s) => !s.gb && !s.systems) as s}<option value={s.id}>{s.name}</option>{/each}
         </select>
       </div>

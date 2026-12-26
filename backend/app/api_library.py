@@ -5,11 +5,16 @@ import hashlib
 import logging
 import json
 import posixpath
+import shutil
+import tarfile
+import threading
+import urllib.request
 import re
 import time
 
 from starlette.concurrency import run_in_threadpool
 import urllib.parse
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
@@ -809,6 +814,24 @@ router.add_api_route("/bios/{system_id}.zip", bios_zip, methods=["HEAD"], includ
 
 
 # ---------------------------------------------------------------- play session
+@router.get("/games/{gid}/presence")
+def presence(gid: int, user=Depends(require_user)):
+    """What the desktop app shows friends on Discord while this game runs: its name, its
+    system, and a public picture of its box (libretro's: never this server's address)."""
+    g = _game(gid)
+    from .scraper import public_cover
+    s = BY_ID[g["system_id"]]
+    # the member list's line: "Alundra on Sony PlayStation" (the game first: a long one cuts the system off)
+    name = re.sub(r"\s*\(.*?\)", "", s.name).strip()
+    if s.maker in ("Arcade", "PC") or name.lower().startswith(s.maker.lower()) or s.maker.lower() in name.lower():
+        full = name
+    else:
+        full = f"{s.maker} {name}"
+    line = f"{g['title']} in the arcade" if s.maker == "Arcade" else f"{g['title']} on {full}"
+    more = " · ".join(str(x) for x in (g.get("genre"), g.get("year")) if x)
+    return {"title": line, "system": more or "via RcadeStation", "cover": public_cover(gid), "game": g["title"], "on": full}
+
+
 @router.get("/games/{gid}/play")
 def play(gid: int, installed: bool = False, lobby: str | None = None, user=Depends(require_user)):
     g = _game(gid)
@@ -1142,8 +1165,10 @@ def desktop_downloads(user=Depends(require_user)):
                         "url": f"/api/desktop/file/{urllib.parse.quote(f.name)}", "here": True, "save_as": download_name(f.name),
                         "sha256": _core_sha(f)})   # (the app checks an update against it)
         else:
+            # (this server's own release: GitHub's "latest" leaves out pre-releases)
+            from .main import VERSION
             out.append({"os": os_, "kind": kind, "name": asset, "size": None, "version": None,
-                        "url": f"{RELEASES}/latest/download/{asset}", "here": False})
+                        "url": f"{RELEASES}/download/v{VERSION}/{asset}", "here": False})
     return {"files": out, "releases": RELEASES}
 
 
@@ -1190,9 +1215,61 @@ def _core_sha(p: Path) -> str:
     return h.hexdigest()
 
 
+# A server set up from a release has none of these at first: the release carries them, one
+# file a platform (rcade-desktop-cores-<platform>.tar.gz, made with cores/package_native.sh),
+# fetched the first time an app asks for that platform's list (the app waits for it).
+_native_fetch = threading.Lock()
+_native_failed: dict[str, float] = {}
+
+
+def _fetch_native_cores(platform: str) -> None:
+    ext = _CORE_EXT[platform]
+    d = DESKTOP_CORES / platform
+    if d.is_dir() and any(d.glob(f"*_libretro{ext}")):
+        return
+    with _native_fetch:
+        if d.is_dir() and any(d.glob(f"*_libretro{ext}")):
+            return
+        if time.time() - _native_failed.get(platform, 0) < 600:
+            return
+        from .main import VERSION
+        url = f"{RELEASES}/download/v{VERSION}/rcade-desktop-cores-{platform}.tar.gz"
+        DESKTOP_CORES.mkdir(parents=True, exist_ok=True)
+        tmp = DESKTOP_CORES / f".{platform}.download"
+        part = DESKTOP_CORES / f".{platform}.tar.gz"
+        try:
+            log.info("desktop cores: fetching %s", url)
+            req = urllib.request.Request(url, headers={"User-Agent": "RcadeStation"})
+            with urllib.request.urlopen(req, timeout=60) as r, part.open("wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir()
+            with tarfile.open(part) as t:
+                for m in t.getmembers():
+                    # (plain files at the top only: cores, their asset zips, sources.json)
+                    if not m.isfile() or "/" in m.name.strip("./") or not re.fullmatch(r"[A-Za-z0-9_.-]+", Path(m.name).name):
+                        continue
+                    src = t.extractfile(m)
+                    with (tmp / Path(m.name).name).open("wb") as out:
+                        shutil.copyfileobj(src, out)
+            if not any(tmp.glob(f"*_libretro{ext}")):
+                raise ValueError("no cores in it")
+            shutil.rmtree(d, ignore_errors=True)
+            tmp.rename(d)
+            log.info("desktop cores: %s ready (%d)", platform, len(list(d.glob(f"*_libretro{ext}"))))
+        except Exception as e:  # noqa: BLE001 (a network or archive problem: try again later)
+            log.warning("desktop cores: couldn't fetch %s: %s", url, e)
+            _native_failed[platform] = time.time()
+            shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            part.unlink(missing_ok=True)
+
+
 @router.get("/desktop/cores/{platform}")
 def desktop_cores(platform: str, user=Depends(require_user)):
     ext = _CORE_EXT.get(platform)
+    if ext:
+        _fetch_native_cores(platform)
     d = DESKTOP_CORES / platform
     if not ext or not d.is_dir():
         return {"cores": {}}

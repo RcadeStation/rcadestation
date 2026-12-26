@@ -43,11 +43,11 @@ export function bridge() {
 
 export const inApp = () => !!bridge();
 
-/** Whether a system's games can start here: browser systems always, desktop-only ones in the app that knows them. */
+/** Whether a system's games can start here: browser systems always, desktop-only ones in the app.
+ *  (Not the app's own system list: an app built before a system was added, such as
+ *  Switch in alpha.19, plays it all the same, and says so itself if it can't.) */
 export function canPlayHere(system) {
-  if (!system?.desktop) return true;
-  const b = bridge();
-  return !!(b && (!b.systems || b.systems.includes(system.id)));
+  return !system?.desktop || inApp();
 }
 
 /** The one-line explanation shown on desktop-only systems (sidebar, library, game sheet). */

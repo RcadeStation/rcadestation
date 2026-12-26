@@ -64,7 +64,17 @@ pub struct Stream {
     saved: Mutex<Instant>,
     /// a fetch ahead of the game is on its way
     ahead: AtomicBool,
+    /// when it was opened, and the 1 MB pieces the game read in its first minutes, in order
+    /// (the boot list reported to the server when the game ends: backend fastpath.py)
+    opened: Instant,
+    reads: Mutex<(Vec<u32>, std::collections::HashSet<u32>)>,
 }
+
+/// How long after a file opens its reads count as the game starting (the boot list).
+const BOOT_SECS: u64 = 180;
+const BOOT_MAX: usize = 4096;
+/// Boot lists being fetched: the background fill waits for them (they're what the game needs next).
+static PLANNING: AtomicU64 = AtomicU64::new(0);
 
 static STREAMS: Mutex<Vec<Arc<Stream>>> = Mutex::new(Vec::new());
 /// how long games waited on the server for streamed pieces, all together (ms; for the log)
@@ -135,6 +145,8 @@ pub fn open_with(path: &Path, url: String, token: String, size: u64, log: bool) 
         stop: AtomicBool::new(false),
         saved: Mutex::new(Instant::now()),
         ahead: AtomicBool::new(false),
+        opened: Instant::now(),
+        reads: Mutex::new((vec![], Default::default())),
     });
     st.save(true);
     if log { crate::config::log(&format!(
@@ -144,7 +156,49 @@ pub fn open_with(path: &Path, url: String, token: String, size: u64, log: bool) 
         ((n as u64 - missing) * SUB).min(size) >> 20
     )); }
     STREAMS.lock().unwrap().push(st.clone());
+    if missing > 0 {
+        let s2 = st.clone();
+        std::thread::Builder::new().name("boot-list".into()).spawn(move || s2.fetch_boot_list()).ok();
+    }
     Ok(st)
+}
+
+/// The server, game and file of a stream's URL: (".../api/games/12/", 12, "rom/x.iso").
+fn url_parts(url: &str) -> Option<(String, u64, String)> {
+    let i = url.find("/api/games/")?;
+    let rest = &url[i + 11..];
+    let slash = rest.find('/')?;
+    let gid: u64 = rest[..slash].parse().ok()?;
+    let key = rest[slash + 1..].split(['?', '#']).next()?.to_string();
+    Some((url[..i].to_string(), gid, key))
+}
+
+/// A game's boot lists from the server, fetched once for all its files.
+fn boot_lists(base: &str, gid: u64, token: &str) -> std::collections::HashMap<String, Vec<u32>> {
+    use std::collections::HashMap;
+    static CACHE: Mutex<Option<(u64, Instant, HashMap<String, Vec<u32>>)>> = Mutex::new(None);
+    static FETCH: Mutex<()> = Mutex::new(());
+    let _one = FETCH.lock().unwrap();
+    if let Some((g, t, m)) = CACHE.lock().unwrap().as_ref() {
+        if *g == gid && t.elapsed() < Duration::from_secs(120) {
+            return m.clone();
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Lists {
+        files: HashMap<String, Vec<u32>>,
+    }
+    let (url, token) = (format!("{base}/api/games/{gid}/readmap"), token.to_string());
+    let m = tauri::async_runtime::block_on(async move {
+        let r = crate::net::data_client().get(&url).bearer_auth(&token).timeout(Duration::from_secs(10)).send().await.ok()?;
+        if !r.status().is_success() {
+            return None;
+        }
+        r.json::<Lists>().await.ok().map(|l| l.files)
+    })
+    .unwrap_or_default();
+    *CACHE.lock().unwrap() = Some((gid, Instant::now(), m.clone()));
+    m
 }
 
 /// A core that reads its files itself, not through our file interface, would see the
@@ -163,6 +217,7 @@ pub fn stop_all() {
     for s in all {
         s.stop.store(true, Ordering::SeqCst);
         s.save(true);
+        s.report_boot_list();
     }
 }
 
@@ -182,7 +237,7 @@ pub fn start_background() {
                     .map(|(_, s)| s.clone())
             };
             let Some(s) = pick else { return };
-            if game_waiting() {
+            if game_waiting() || PLANNING.load(Ordering::SeqCst) > 0 {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -230,7 +285,7 @@ impl Stream {
     fn fetch_within(&self, from: u64, to: u64, limit: Duration) -> Result<(), String> {
         let (url, token) = (self.url.clone(), self.token.clone());
         let bytes = tauri::async_runtime::block_on(async move {
-            let r = crate::net::client()
+            let r = crate::net::data_client()
                 .get(&url)
                 .bearer_auth(&token)
                 .header(reqwest::header::RANGE, format!("bytes={}-{}", from, to - 1))
@@ -272,6 +327,7 @@ impl Stream {
         }
         let len = (buf.len() as u64).min(self.size - off);
         self.touched.store(now_ms(), Ordering::SeqCst);
+        self.note_read(off, len);
         // reading straight on: a bigger piece each time
         let straight = off == self.next.load(Ordering::SeqCst);
         let win = if straight { (self.win.load(Ordering::SeqCst) * 2).min(MAX_WIN) } else { MIN_WIN };
@@ -359,6 +415,107 @@ impl Stream {
         });
     }
 
+    /// The game read [off, off+len): its 1 MB pieces go on the boot list while it's starting.
+    fn note_read(&self, off: u64, len: u64) {
+        if self.opened.elapsed() > Duration::from_secs(BOOT_SECS) {
+            return;
+        }
+        let mut r = self.reads.lock().unwrap();
+        for c in (off / CHUNK)..=((off + len.max(1) - 1) / CHUNK) {
+            if r.0.len() >= BOOT_MAX {
+                return;
+            }
+            if r.1.insert(c as u32) {
+                r.0.push(c as u32);
+            }
+        }
+    }
+
+    /// The game ended: what it read while starting goes to the server, so the next start
+    /// (anyone's) fetches it up front.
+    fn report_boot_list(&self) {
+        let chunks = self.reads.lock().unwrap().0.clone();
+        let Some((base, gid, key)) = url_parts(&self.url) else { return };
+        if chunks.len() < 2 {
+            return;
+        }
+        let token = self.token.clone();
+        std::thread::spawn(move || {
+            let n = chunks.len();
+            let r = tauri::async_runtime::block_on(async move {
+                crate::net::data_client()
+                    .post(format!("{base}/api/games/{gid}/readmap"))
+                    .bearer_auth(&token)
+                    .json(&serde_json::json!({ "file": key, "chunks": chunks }))
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await
+                    .map(|r| r.status())
+            });
+            crate::config::log(&format!("stream: boot list of game {gid} sent ({n} MB read while starting): {r:?}"));
+        });
+    }
+
+    /// What the game read while starting last time (anyone's start, the server's boot list):
+    /// fetched now, a few pieces at once, before the rest of the background download, so the
+    /// game finds it here instead of waiting on the server for each piece as it asks.
+    fn fetch_boot_list(self: Arc<Self>) {
+        let Some((base, gid, key)) = url_parts(&self.url) else { return };
+        let list = boot_lists(&base, gid, &self.token).remove(&key).unwrap_or_default();
+        if list.is_empty() {
+            return;
+        }
+        // runs of neighbouring pieces still missing, in the order the game read them, 4 MB at most
+        let mut runs: std::collections::VecDeque<(u64, u64)> = Default::default();
+        {
+            let have = self.have.lock().unwrap();
+            let per = (CHUNK / SUB) as usize;
+            let missing = |c: u64| {
+                let a = c as usize * per;
+                a < have.len() && have[a..(a + per).min(have.len())].iter().any(|h| !*h)
+            };
+            for &c in &list {
+                let c = c as u64;
+                if !missing(c) {
+                    continue;
+                }
+                match runs.back_mut() {
+                    Some((a, b)) if *b == c && *b - *a < 4 => *b = c + 1,
+                    _ => runs.push_back((c, c + 1)),
+                }
+            }
+        }
+        if runs.is_empty() {
+            return;
+        }
+        let mb: u64 = runs.iter().map(|(a, b)| b - a).sum();
+        let t = Instant::now();
+        PLANNING.fetch_add(1, Ordering::SeqCst);
+        let runs = Mutex::new(runs);
+        // (two at a time: the line is shared with the game's own reads)
+        std::thread::scope(|sc| {
+            for _ in 0..2 {
+                sc.spawn(|| loop {
+                    if self.stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Some((a, b)) = runs.lock().unwrap().pop_front() else { return };
+                    let (from, to) = (a * CHUNK, (b * CHUNK).min(self.size));
+                    let here = {
+                        let have = self.have.lock().unwrap();
+                        (from / SUB..to.div_ceil(SUB)).all(|i| have.get(i as usize).copied().unwrap_or(true))
+                    };
+                    if !here {
+                        let _ = self.fetch_within(from, to, Duration::from_secs(30));
+                    }
+                });
+            }
+        });
+        PLANNING.fetch_sub(1, Ordering::SeqCst);
+        crate::config::log(&format!("stream: {}: the {mb} MB it read while starting last time fetched in {:.1} s",
+            self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), t.elapsed().as_secs_f32()));
+    }
+
     /// When the game last read this file (0: not yet).
     pub fn touched_ms(&self) -> u64 {
         self.touched.load(Ordering::SeqCst)
@@ -369,7 +526,7 @@ impl Stream {
         if self.missing.load(Ordering::SeqCst) == 0 {
             return Ok(false);
         }
-        while game_waiting() && !self.stop.load(Ordering::SeqCst) {
+        while (game_waiting() || PLANNING.load(Ordering::SeqCst) > 0) && !self.stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
         }
         let Some(c) = self.next_chunk() else { return Ok(false) };

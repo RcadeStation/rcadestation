@@ -27,6 +27,8 @@
         <span>Open the app full screen<br /><span class="small">No window bar. Alt+Enter or F11 switches at any time.</span></span></label>
       <label class="check"><input type="checkbox" id="fullscreen" />
         <span>Start games full screen</span></label>
+      <label class="check"><input type="checkbox" id="discord" />
+        <span>Show what I'm playing on Discord<br /><span class="small">Your friends see the game, its box art and how long you've played, with "via RcadeStation". Needs the Discord app running on this PC.</span></span></label>
     </div>
 
     <h2>Game downloads</h2>
@@ -75,6 +77,7 @@
       $("native").checked = cfg.native_everything;
       $("fullscreen").checked = cfg.fullscreen;
       $("appfs").checked = cfg.app_fullscreen;
+      $("discord").checked = cfg.discord !== false;
       $("cache").value = cfg.cache_gb;
       $("gamesdir").textContent = cfg.games_dir;
       await emus();
@@ -117,7 +120,7 @@
       const paths = {};
       for (const i of document.querySelectorAll("input[data-emu]")) if (i.value.trim()) paths[i.dataset.emu] = i.value.trim();
       try {
-        await invoke("save_config", { settings: { native_everything: $("native").checked, fullscreen: $("fullscreen").checked, app_fullscreen: $("appfs").checked,
+        await invoke("save_config", { settings: { native_everything: $("native").checked, fullscreen: $("fullscreen").checked, app_fullscreen: $("appfs").checked, discord: $("discord").checked,
           cache_gb: Number($("cache").value) || 100, emulator_paths: paths } });
         $("msg").textContent = "Saved"; $("msg").className = "small ok";
         await emus();

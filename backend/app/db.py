@@ -130,6 +130,28 @@ CREATE TABLE IF NOT EXISTS soundtest_lists (     -- Sound Test playlists (kind '
 );
 CREATE INDEX IF NOT EXISTS soundtest_lists_user ON soundtest_lists(user_id);
 
+CREATE TABLE IF NOT EXISTS ps3cache_files (     -- shared PS3 caches (ps3cache.py): which game's session added a file
+    game_id  INTEGER NOT NULL,                  -- 0: the firmware's (every game's)
+    cpu      TEXT NOT NULL,                     -- LLVM's CPU name, or 'any' (shader programs)
+    path     TEXT NOT NULL,                     -- under RPCS3's cache folder
+    size     INTEGER NOT NULL,
+    by       TEXT,
+    added    INTEGER NOT NULL,
+    PRIMARY KEY (cpu, path)
+);
+CREATE INDEX IF NOT EXISTS ps3cache_files_game ON ps3cache_files(game_id, cpu);
+
+CREATE TABLE IF NOT EXISTS soundtest_albums (    -- soundtracks of games that aren't in the library (uploaded albums)
+    id         INTEGER PRIMARY KEY,             -- Sound Test calls it game -id (its music folder: soundtest/-id)
+    title      TEXT NOT NULL,
+    system_id  TEXT NOT NULL DEFAULT '',
+    year       INTEGER,
+    developer  TEXT,
+    cover      TEXT,                            -- under media/, like a game's
+    added_by   TEXT,
+    added      INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS soundtest_plays (     -- what was listened to (Discover)
     user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     game_id  INTEGER NOT NULL,
@@ -201,6 +223,9 @@ def _migrate(c: sqlite3.Connection) -> None:
     # Pass the controller relays (see relay.py)
     from .relay import init_tables as init_relays
     init_relays(c)
+    # games' content checksums, for library completeness (see filecrc.py)
+    from .filecrc import init_tables as init_crc
+    init_crc(c)
     # nightly boot tests (see boottest.py)
     from .boottest import init_tables as init_boottest
     init_boottest(c)

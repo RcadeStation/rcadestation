@@ -24,18 +24,23 @@ from .systems import BY_ID, base_id
 # The region whose releases a system's library is measured against. Systems
 # that were only sold in Japan use Japan; everything else uses North America.
 # (Japan's own machines: Japan, see _home.)
-HOME_REGION = {"pce": "Japan", "pcecd": "Japan", "fds": "Japan", "sg1000": "Japan", "sgx": "Japan", "pcfx": "Japan", "ws": "Japan", "wsc": "Japan", "ngp": "Japan"}
-REGION_NAME = {"USA": "North American", "Japan": "Japanese"}
+HOME_REGION = {"c64": "Europe", "amiga": "Europe", "pce": "Japan", "pcecd": "Japan", "fds": "Japan", "sg1000": "Japan", "sgx": "Japan", "pcfx": "Japan", "ws": "Japan", "wsc": "Japan", "ngp": "Japan"}
+REGION_NAME = {"USA": "North American", "Japan": "Japanese", "Europe": "European", "TOSEC": "known"}
+# home computers whose list is TOSEC's (libretro-database's games-only lists: titles with no
+# region, every one counted; cracks, trainers and fixes fold into their title)
+# (the arcade too: FinalBurn Neo's list of arcade games, every version and clone folded into
+# its title, bootlegs left out)
+TOSEC_ALL = {"cpc", "zxs", "pet", "arcade"}
 # no meaningful release list (arcade boards, home computers)
-SKIP = {"arcade", "c64", "vic20", "plus4", "amiga", "ps2", "c128", "pet", "zxs", "zx81", "cpc",
-        "ps3", "gc", "wii", "wiiu", "dc", "xbox"}   # (desktop-app systems: lists to check first)
+# (Commodore 128, ZX81 and Plus/4: no release list anywhere, 6 entries for the Plus/4)
+SKIP = {"plus4", "c128", "zx81"}
 
 _EXCLUDE = re.compile(
     r"\((?:[^)]*\b(?:Beta|Proto|Demo|Sample|Unl|Pirate|Kiosk|Promo|Program|Aftermarket|Homebrew|Test|Debug|Competition|BIOS|"
     r"Enhancement Chip|Sega Channel|Virtual Console|Switch Online|Collection|Evercade|Steam|GameCube|Wii|Mini|Digital|Hack|"
-    r"Alt|Arcade)\b[^)]*)\)", re.I)
+    r"Alt|Arcade|bootleg|hack|LodgeNet|Piko Interactive)\b[^)]*)\)", re.I)
 # demo and sampler discs that Redump names without a "(Demo)" tag
-_DEMO_NAME = re.compile(r"\b(?:Demo (?:CD|Disc|Disk)|Sampler|Service Disc|Demo Disc|Playable Preview|Taster|Jampack|PlayStation Underground|Kiosk|Promotion|Pizza Hut|Collector's CD|PlayStation Picks|Boot Disc|Killer Demos|Wherever, Whenever)\b", re.I)
+_DEMO_NAME = re.compile(r"\b(?:Demo (?:CD|Disc|Disk)|Sampler|Service Disc|Demo Disc|Playable Preview|Taster|Jampack|PlayStation Underground|Kiosk|Promotion|Pizza Hut|Collector's CD|PlayStation Picks|Boot Disc|Killer Demos|Wherever, Whenever|Wide-Boy64)\b", re.I)
 _BLOCK = re.compile(r"^game \((.*?)^\)", re.M | re.S)
 _NAME = re.compile(r'^\s*name "(.*)"\s*$', re.M)
 _ROM = re.compile(r'rom \( name "([^"]*)"')
@@ -84,6 +89,31 @@ def _squash(part: str) -> str:
     return "".join(w for w in _key(part).split() if w not in _FILLER)
 
 
+_ROMCRC = re.compile(r'rom \( name "[^"]*" size \d+ crc ([0-9A-Fa-f]{8})')
+
+
+def release_crcs(system_id: str) -> dict[str, set[str]]:
+    """{title's match key: CRCs of its home-region dumps' files} from the system's list (cartridge
+    lists: one file a dump). Discs: empty (their files go by names)."""
+    s = BY_ID.get(system_id)
+    if system_id in GAMETDB or not s or not s.thumbs:
+        return {}
+    text = _dat_text(s)
+    memo = _crc_memo.get(system_id)
+    if memo and memo[0] == len(text):
+        return memo[1]
+    out: dict[str, set[str]] = {}
+    for blk in _BLOCK.findall(text or ""):
+        m = _NAME.search(blk)
+        if m and _in_region(system_id, m.group(1)):
+            out.setdefault(_key(_base(m.group(1))), set()).update(c.lower() for c in _ROMCRC.findall(blk))
+    _crc_memo[system_id] = (len(text), out)
+    return out
+
+
+_crc_memo: dict[str, tuple[int, dict]] = {}
+
+
 _ROMLINE = re.compile(r'rom \( name "([^"]*)" size (\d+)[^)]*?\bsha1 ([0-9A-Fa-f]{40})')
 
 
@@ -101,12 +131,49 @@ def _in_region(system_id: str, name: str) -> bool:
     # Japan's own machine: Japan's own releases (a World or USA cartridge is the western system's)
     if _japans_own(system_id):
         return bool(re.match(r"^\((?![^)]*\b(?:USA|World)\b)[^)]*\bJapan\b[^)]*\)", name[len(_base(name)):].strip()))
+    if base_id(system_id) in TOSEC_ALL:
+        return True
     return bool(re.match(rf"^\((?:[^)]*\b(?:{_home(system_id)}|World)\b[^)]*)\)", name[len(_base(name)):].strip()))
+
+
+# Wii U and Switch: no No-Intro / Redump list in libretro-database; GameTDB's (the database
+# Dolphin, Cemu and the homebrew loaders use) marks the retail releases (type WiiU / Switch,
+# not eShop) and their regions
+# (store display units' tools and other non-games on the list)
+_TDB_SKIP = re.compile(r"\b(?:Install Tool|Kiosk|Demo|Test (?:Cart|Disc)|Not for Resale|Sample)\b", re.I)
+GAMETDB = {"wiiu": ("wiiutdb", "WiiU", {"NTSC-U", "ALL"}), "switch": ("switchtdb", "Switch", {"USA", "ALL"})}
+
+
+def _gametdb(system_id: str) -> list[str]:
+    db_name, kind, regions = GAMETDB[system_id]
+
+    def fetch():
+        import io
+        import zipfile
+        import xml.etree.ElementTree as ET
+        r = http().get(f"https://www.gametdb.com/{db_name}.zip?LANG=EN", timeout=120)
+        if r.status_code != 200:
+            return None
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        root = ET.fromstring(z.read(z.namelist()[0]))
+        out = []
+        for g in root.iter("game"):
+            if (g.findtext("type") or "") != kind:
+                continue
+            if not set((g.findtext("region") or "").split(",")) & regions:
+                continue
+            t = next((loc.findtext("title") for loc in g.iter("locale") if loc.get("lang") == "EN" and loc.findtext("title")), None) or g.get("name")
+            if t:
+                out.append(t.strip())
+        return out
+    return _cached(f"gametdb-{db_name}", fetch) or []
 
 
 def _entries(system_id: str) -> list[tuple[str, list[tuple[str, int, str]]]] | None:
     """The official home-region releases as (title, [(rom file name, size, sha1)]),
     or None if there's no list for this system."""
+    if system_id in GAMETDB:
+        return [(t, []) for t in _gametdb(system_id) if not _EXCLUDE.search(t) and not _DEMO_NAME.search(t) and not _TDB_SKIP.search(t)] or None
     s = BY_ID.get(system_id)
     if not s or base_id(system_id) in SKIP or not s.thumbs:
         return None
@@ -129,7 +196,7 @@ def _entries(system_id: str) -> list[tuple[str, list[tuple[str, int, str]]]] | N
 
 def _dat_text(s) -> str:
     def fetch():
-        for folder in ("no-intro", "redump"):
+        for folder in ("no-intro", "redump", "tosec", "fbneo-split"):
             r = http().get(RAW_DB + "metadat/" + folder + "/" + urllib.parse.quote(s.thumbs) + ".dat")
             if r.status_code == 200:
                 return r.text
@@ -145,7 +212,14 @@ def releases(system_id: str) -> dict[str, str] | None:
         return None
     out: dict[str, str] = {}
     for title, _ in ent:
-        out.setdefault(norm(title), title)
+        out.setdefault(_key(title), title)
+    if system_id == "arcade":
+        # an arcade game's versions are often titles of their own ("Batsugun - Special
+        # Version", "Battle Garegga - Type 2"): one game, when the plain title is listed too
+        for k, t in list(out.items()):
+            head = t.split(" - ")[0]
+            if head != t and _key(head) in out:
+                del out[k]
     return out or None
 
 
@@ -221,10 +295,18 @@ def completeness(system_id: str, with_missing: bool = False) -> dict | None:
     if not rel:
         return None
     have = _library_keys(system_id)
-    owned = sum(1 for t in rel.values() if _owned(t, have))
-    region = _home(system_id)
+    # (by name, or by the file's contents: a list that renamed a game still knows its dump)
+    crcs, mine = release_crcs(system_id), set()
+    if crcs:
+        from .filecrc import library_crcs
+        mine = library_crcs(system_id)
+
+    def has(t: str) -> bool:
+        return _owned(t, have) or bool(crcs.get(_key(t), set()) & mine)
+    owned = sum(1 for t in rel.values() if has(t))
+    region = "TOSEC" if base_id(system_id) in TOSEC_ALL else _home(system_id)
     out = {"region": region, "region_name": REGION_NAME.get(region, region), "total": len(rel), "owned": owned,
            "percent": round(100 * owned / len(rel), 1)}
     if with_missing:
-        out["missing"] = sorted((t for t in rel.values() if not _owned(t, have)), key=lambda t: norm(t))
+        out["missing"] = sorted((t for t in rel.values() if not has(t)), key=lambda t: _key(t))
     return out

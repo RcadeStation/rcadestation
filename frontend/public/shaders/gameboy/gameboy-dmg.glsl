@@ -127,7 +127,9 @@ void main() {
     sa = clamp(sa, 0.0, 1.0);
 
     // paper background, smoothed under the dots, centered on the palette color
-    vec3 paper = COMPAT_TEXTURE(BACKGROUND, fract(gl_FragCoord.xy / 1024.0)).rgb;
+    // (screen pixels from the texture coordinate: gl_FragCoord is often half precision in WebGL)
+    vec2 px = TEX0.xy * TextureSize / InputSize * OutputSize;
+    vec3 paper = COMPAT_TEXTURE(BACKGROUND, fract(px / 1024.0)).rgb;
     if (fa > 0.0) paper -= (paper - 0.5) * BG_SMOOTHING;
     vec3 background = clamp(BG_COLOR + mix(vec3(-1.0), vec3(1.0), paper), 0.0, 1.0);
 

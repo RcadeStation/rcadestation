@@ -610,3 +610,33 @@ def scrape_missing(progress=None, force: bool = False):
             except Exception:
                 log.exception("scrape failed for %s", s)
     genre_passes()      # (newly added games: the genres a metadata refresh would give them)
+
+
+# ---- a public picture of a game's box (Discord's Rich Presence in the desktop app) ----
+_public: dict[int, tuple[float, str | None]] = {}
+
+
+def public_cover(gid: int) -> str | None:
+    """The libretro-thumbnails box art of a game, at its public address: what the desktop app
+    shows friends on Discord (the server's own copy is behind the sign-in, and its address
+    stays private). None if libretro has no box for it."""
+    hit = _public.get(gid)
+    if hit and time.time() - hit[0] < 86400:
+        return hit[1]
+    g = db.q1("SELECT id, system_id, file_name, rel_path, title, region, extra_files, matched_name FROM games WHERE id=?", (gid,))
+    url = None
+    if g and g["system_id"] in BY_ID:
+        from urllib.parse import quote
+        sysd = BY_ID[g["system_id"]]
+        try:
+            thumbs = {k: set(v) for k, v in thumb_index(sysd.thumbs).items()}
+            stem = with_region(_scrape_stem(g), g["region"])
+            got = _find_art(g["matched_name"], stem, "Named_Boxarts", thumbs, sysd.thumbs, g["system_id"])
+            if got:
+                repo, name = got
+                # (GitHub's copy: the thumbnails.libretro.com mirror lags behind and misses many)
+                url = RAW_THUMB.format(repo=quote(repo.replace(" ", "_")), kind="Named_Boxarts", name=quote(name))
+        except Exception as e:      # (no index yet, GitHub away): no picture this time
+            log.info("public cover for %s: %s", gid, e)
+    _public[gid] = (time.time(), url)
+    return url

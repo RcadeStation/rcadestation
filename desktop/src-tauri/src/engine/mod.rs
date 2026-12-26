@@ -72,6 +72,10 @@ pub struct Shared {
     pub input: Mutex<[u16; 4]>,
     /// analog sticks per port: left x, left y, right x, right y (-32768..32767)
     pub analog: Mutex<[[i16; 4]; 4]>,
+    /// controllers the app reads itself (Windows: an Xbox controller plugged in after the app
+    /// started, which its web view never sees): buttons and sticks per port, added to the page's
+    pub native: Mutex<[u16; 4]>,
+    pub native_analog: Mutex<[[i16; 4]; 4]>,
     /// the computer keyboard, for cores that take it (Amstrad CPC): keys held, and key
     /// events not yet handed to the core
     pub keys: Mutex<Keys>,
@@ -179,6 +183,21 @@ pub enum Cmd {
     /// netplay's step mode: a batch of ops, the input ring, and bytes the ops refer to
     /// (see step.rs); the reply is step.rs's
     Step { ops: Vec<serde_json::Value>, ring: Vec<u8>, body: Vec<u8> },
+}
+
+impl Cmd {
+    fn name(&self) -> &'static str {
+        match self {
+            Cmd::Serialize => "save state",
+            Cmd::Unserialize(_) => "load state",
+            Cmd::Reset => "reset",
+            Cmd::SetOption(..) => "core option",
+            Cmd::SaveRam => "battery save",
+            Cmd::Discs => "discs",
+            Cmd::SetDisc(_) => "disc change",
+            Cmd::Step { .. } => "netplay step",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -466,14 +485,20 @@ fn run(spec: &Spec, sh: &Arc<Shared>) -> Result<(), String> {
     let mut count = 0u32;
     let mut since = Instant::now();
     let mut run_time = Duration::ZERO;
+    // (where a slow stretch's time went: page commands, paused, netplay steps, rewind, the longest frame)
+    let (mut cmd_time, mut paused_time, mut step_time, mut rw_time, mut longest) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let mut cmd_names: Vec<&'static str> = Vec::new();
     let mut slow_logged = Instant::now();
     let mut odd_logged = false;
     // (a state's size, as the core says: none, no rewind; 64 MB of history at most)
     let mut rewind = (spec.rewind && unsafe { (core.serialize_size)() } > 0).then(|| rewind::Rewind::new(64 << 20));
     let mut step = step::Step::new();
     while !sh.quit.load(Ordering::SeqCst) {
+        let t_loop = Instant::now();
         let cmds: Vec<_> = std::mem::take(&mut *sh.cmds.lock().unwrap());
         for (c, tx) in cmds {
+            let t_c = Instant::now();
+            let cname = c.name();
             let r = match c {
                 Cmd::Step { ops, ring, body } => {
                     let r = step.batch(&core, sh, &ops, &ring, &body);
@@ -483,6 +508,11 @@ fn run(spec: &Spec, sh: &Arc<Shared>) -> Result<(), String> {
                 c => command(&core, &srm, c),
             };
             let _ = tx.send(r);
+            let dt = t_c.elapsed();
+            cmd_time += dt;
+            if dt > Duration::from_millis(30) && !cmd_names.contains(&cname) {
+                cmd_names.push(cname);
+            }
         }
         if !sh.paused.load(Ordering::SeqCst) {
             deliver_keys(sh);
@@ -491,13 +521,16 @@ fn run(spec: &Spec, sh: &Arc<Shared>) -> Result<(), String> {
         if step.on() {
             std::thread::sleep(Duration::from_micros(250));
             next = Instant::now();
+            step_time += t_loop.elapsed();
             continue;
         }
         if sh.paused.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
             next = Instant::now();
+            paused_time += t_loop.elapsed();
             continue;
         }
+        let t_rw = Instant::now();
         if let Some(rw) = rewind.as_mut() {
             rw.granularity = sh.rewind_granularity.load(Ordering::Relaxed).max(1);
             if sh.rewinding.load(Ordering::Relaxed) {
@@ -512,6 +545,7 @@ fn run(spec: &Spec, sh: &Arc<Shared>) -> Result<(), String> {
                 }
             }
         }
+        rw_time += t_rw.elapsed();
         netpacket::tick(); // (LAN Play: what the other consoles sent)
         let t_run = Instant::now();
         {
@@ -530,12 +564,18 @@ fn run(spec: &Spec, sh: &Arc<Shared>) -> Result<(), String> {
             if fps < want * 0.95 && *sh.speed.lock().unwrap() == 1.0 && slow_logged.elapsed() > Duration::from_secs(10) {
                 slow_logged = Instant::now();
                 let (reads, read_time) = hw::take_read_time();
+                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
                 crate::config::log(&format!(
-                    "engine: {fps:.1} of {want:.1} fps: the core took {:.1} ms a frame{}",
+                    "engine: {fps:.1} of {want:.1} fps: the core took {:.1} ms a frame{}; in {:.1} s: paused {:.0} ms, netplay steps {:.0} ms, page commands {:.0} ms{}, rewind {:.0} ms, longest frame {:.0} ms",
                     run_time.as_secs_f64() * 1000.0 / count as f64,
-                    if reads > 0 { format!(" (reading the picture back {:.2} ms of it)", read_time.as_secs_f64() * 1000.0 / reads as f64) } else { String::new() }
+                    if reads > 0 { format!(" (reading the picture back {:.2} ms of it)", read_time.as_secs_f64() * 1000.0 / reads as f64) } else { String::new() },
+                    since.elapsed().as_secs_f64(), ms(paused_time), ms(step_time), ms(cmd_time),
+                    if cmd_names.is_empty() { String::new() } else { format!(" (slow: {})", cmd_names.join(", ")) },
+                    ms(rw_time), ms(longest)
                 ));
             }
+            (cmd_time, paused_time, step_time, rw_time, longest) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+            cmd_names.clear();
             hw::take_read_time();
             run_time = Duration::ZERO;
             count = 0;
@@ -570,15 +610,27 @@ fn run(spec: &Spec, sh: &Arc<Shared>) -> Result<(), String> {
         let now = Instant::now();
         if next > now {
             let wait = next - now;
-            if wait > Duration::from_millis(2) {
-                std::thread::sleep(wait - Duration::from_millis(1));
-            }
-            while Instant::now() < next {
-                std::hint::spin_loop();
+            if netpacket::active() {
+                // (LAN Play: a client stops waiting when the host's packets come: netpacket::client_woken)
+                while Instant::now() < next {
+                    if netpacket::client_woken() {
+                        next = Instant::now();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            } else {
+                if wait > Duration::from_millis(2) {
+                    std::thread::sleep(wait - Duration::from_millis(1));
+                }
+                while Instant::now() < next {
+                    std::hint::spin_loop();
+                }
             }
         } else if now - next > frame_time * 4 {
             next = now; // far behind (a hitch): don't race to catch up
         }
+        longest = longest.max(t_loop.elapsed());
     }
     save_sram(&core, &srm);
     netpacket::end();
@@ -1463,13 +1515,19 @@ unsafe extern "C" fn state_cb(port: c_uint, device: c_uint, index: c_uint, id: c
         if index > 1 || id > 1 {
             return 0;
         }
-        return current_shared().map(|sh| sh.analog.lock().unwrap()[port as usize][(index * 2 + id) as usize]).unwrap_or(0);
+        return current_shared()
+            .map(|sh| {
+                let k = (index * 2 + id) as usize;
+                let n = sh.native_analog.lock().unwrap()[port as usize][k];
+                if n != 0 { n } else { sh.analog.lock().unwrap()[port as usize][k] }
+            })
+            .unwrap_or(0);
     }
     if (device & 0xff) != DEVICE_JOYPAD {
         return 0;
     }
     let Some(sh) = current_shared() else { return 0 };
-    let held = sh.input.lock().unwrap()[port as usize];
+    let held = sh.input.lock().unwrap()[port as usize] | sh.native.lock().unwrap()[port as usize];
     if id == DEVICE_ID_JOYPAD_MASK {
         held as i16
     } else if id < 16 {

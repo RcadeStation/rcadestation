@@ -120,7 +120,8 @@ pub async fn offer_install(http: &reqwest::Client) -> Result<bool, String> {
         w("Your guests' controllers need ViGEmBus, a free controller driver (the one Steam Input tools and DS4Windows use).\n\nInstall it now? Windows asks for permission once. Without it, guests can watch your game but not play."),
         w("RcadeStation: controllers for your guests"),
     );
-    let yes = tokio::task::spawn_blocking(move || unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES })
+    let owner = crate::owner_hwnd() as usize;
+    let yes = tokio::task::spawn_blocking(move || unsafe { MessageBoxW(owner as _, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES })
         .await
         .unwrap_or(false);
     if !yes {
@@ -145,7 +146,7 @@ pub async fn offer_install(http: &reqwest::Client) -> Result<bool, String> {
 }
 
 /// Runs a program as administrator (the UAC prompt) and waits: whether it succeeded.
-fn run_elevated(exe: &std::path::Path, args: &str) -> Result<bool, String> {
+pub(crate) fn run_elevated(exe: &std::path::Path, args: &str) -> Result<bool, String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};

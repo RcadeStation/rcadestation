@@ -21,7 +21,7 @@ const RSTICK = [23, 22, 21, 20];
 //   Psp-front.jpg (public domain); GBA Controls detailed.png, N64 Controller.jpg, DualShock.png (CC BY-SA 3.0);
 //   Evan Amos's public domain photos of the Famicom, Master System, PC Engine, TurboGrafx-16, Saturn, Game Gear,
 //   Game Boy Color, Neo Geo Pocket Color, WonderSwan, Lynx II, Virtual Boy, PC-FX, Jaguar, 2600, 5200 and ColecoVision pads;
-//   (GameCube, Dreamcast, Xbox, Wii U GamePad and Wii Remote: our own drawings from their measurements)
+//   (GameCube, Dreamcast, Wii U GamePad, Wii Remote and Switch: our own drawings from their measurements)
 //   NEC-PC-Engine-SuperGrafx-Controller.jpg, Atari CX24 Pro-Line.jpg (CC BY-SA 3.0, Evan Amos);
 //   Nintendo DS Lite (top open on).jpg (CC BY 2.5); Panasonic-3DO-Controller.jpg (CC0); Joystick Competition PRO.JPG (public domain).
 
@@ -800,28 +800,31 @@ const DREAMCAST = {
   ],
 };
 
-// Xbox Controller S: our own drawing (150 x 104 mm)
+// Xbox "Duke", the controller the console came with: traced from a straight-on photo of the
+// user's own controller, its two halves averaged so it stands square; buttons where they sit on it
 const XBOX = {
-  view: [-12, -20, 616, 450],
+  view: [-12, -26, 584, 466],
   body: [
-    { d: "M296 46 C360 46 420 28 480 26 C540 24 576 60 588 120 C600 190 600 290 580 360 C566 404 524 424 490 412 C458 400 440 366 420 326 C400 296 350 290 296 290 C242 290 192 296 172 326 C152 366 134 400 102 412 C68 424 26 404 12 360 C-8 290 -8 190 4 120 C16 60 52 24 112 26 C172 28 232 46 296 46 Z", cls: "shell" },
-    { circle: [128, 132, 50], cls: "inset" },
-    { circle: [402, 250, 44], cls: "inset" },
+    { d: "M50.2 44.2 C45.7 49.7 45.8 49.7 42.6 54.7 C39.4 59.7 34.7 67.0 31.1 74.2 C27.5 81.5 23.6 91.3 20.8 98.2 C18.0 105.1 17.1 105.9 14.5 115.4 C11.8 124.9 6.9 144.6 4.9 155.2 C2.9 165.8 3.2 169.3 2.5 179.2 C1.8 189.1 1.2 204.0 0.8 214.4 C0.5 224.8 -0.0 231.4 0.4 241.4 C0.8 251.4 2.2 266.3 3.2 274.4 C4.2 282.5 5.1 280.4 6.4 290.1 C7.7 299.9 9.5 320.8 11.2 332.9 C12.8 345.0 14.6 354.1 16.3 362.8 C18.1 371.5 20.3 380.2 21.7 385.3 C23.1 390.4 23.0 390.2 24.7 393.6 C26.4 397.0 29.4 402.3 31.9 405.6 C34.4 408.9 36.0 411.0 39.8 413.6 C43.6 416.2 50.7 419.4 54.7 421.2 C58.7 423.0 60.6 423.7 63.7 424.4 C66.8 425.1 70.6 425.7 73.5 425.6 C76.4 425.6 78.5 425.2 80.9 424.1 C83.3 423.0 83.2 423.8 88.0 418.9 C92.8 414.0 103.4 401.1 109.5 394.7 C115.6 388.3 119.3 384.5 124.4 380.4 C129.5 376.3 136.6 372.2 140.0 370.2 C143.4 368.2 143.4 368.6 144.9 368.2 C146.4 367.8 147.2 367.6 149.2 367.6 C151.2 367.6 152.6 367.6 156.7 368.4 C160.8 369.2 165.4 369.9 173.9 372.4 C182.4 374.9 198.9 381.0 207.7 383.6 C216.4 386.2 219.0 386.8 226.4 388.3 C233.8 389.8 244.0 391.6 251.9 392.5 C259.8 393.4 265.5 393.5 273.6 393.6 C281.7 393.7 291.5 393.9 300.6 393.2 C309.7 392.5 320.0 390.8 328.4 389.3 C336.8 387.8 341.1 387.0 350.8 384.1 C360.5 381.2 377.9 374.8 386.8 372.2 C395.7 369.6 399.9 369.1 404.1 368.3 C408.3 367.6 409.3 367.2 412.2 367.7 C415.1 368.1 417.4 368.9 421.3 371.0 C425.2 373.1 430.9 376.6 435.6 380.4 C440.4 384.2 443.6 387.5 449.8 394.0 C456.0 400.5 467.6 414.4 472.7 419.5 C477.8 424.6 477.6 423.7 480.6 424.7 C483.7 425.7 487.3 425.8 491.0 425.4 C494.7 425.0 498.4 423.9 503.0 422.1 C507.6 420.3 514.5 417.4 518.7 414.6 C522.9 411.9 525.7 408.4 528.1 405.6 C530.5 402.9 531.5 400.7 533.0 398.1 C534.5 395.5 535.1 395.1 536.8 389.8 C538.4 384.6 540.9 375.8 542.9 366.6 C544.9 357.4 546.8 347.0 548.6 334.4 C550.4 321.8 552.1 300.9 553.5 290.9 C554.9 280.9 555.8 283.3 556.8 274.4 C557.8 265.5 559.5 253.3 559.6 237.6 C559.7 221.8 558.4 193.6 557.6 179.9 C556.9 166.2 557.2 166.3 555.1 155.2 C553.0 144.1 549.3 127.0 544.8 113.2 C540.3 99.5 532.8 82.6 528.1 72.7 C523.5 62.8 520.2 59.1 516.9 54.0 C513.5 48.9 512.7 47.8 508.0 42.0 C503.3 36.2 494.2 25.5 488.6 19.5 C483.0 13.5 477.7 8.7 474.5 5.9 C471.3 3.1 471.1 3.5 469.3 2.8 C467.6 2.1 470.5 2.1 464.0 1.7 C457.5 1.2 438.9 0.2 430.3 0.1 C421.7 0.0 416.8 0.6 412.3 1.1 C407.8 1.6 409.4 0.8 403.3 3.0 C397.2 5.2 383.2 11.6 375.6 14.4 C368.0 17.2 364.0 18.1 357.6 19.8 C351.2 21.5 344.4 23.3 337.3 24.6 C330.2 25.9 328.0 27.1 315.1 27.7 C302.2 28.3 272.9 28.2 260.0 28.1 C247.1 28.0 247.4 28.6 237.9 27.2 C228.4 25.8 212.4 22.2 203.2 20.0 C194.0 17.8 190.7 16.7 182.9 13.9 C175.2 11.1 161.9 5.1 156.7 3.0 C151.4 0.9 155.7 2.1 151.4 1.6 C147.2 1.1 140.4 0.1 131.2 0.1 C122.0 0.1 103.0 1.1 96.0 1.7 C89.0 2.2 91.6 2.2 89.2 3.4 C86.8 4.6 85.0 6.0 81.7 9.1 C78.4 12.2 74.7 15.8 69.4 21.7 C64.2 27.6 54.7 38.7 50.2 44.2 Z", cls: "shell" },
+    { circle: [80.2, 144.7, 56.2], cls: "inset" },
+    { circle: [134.9, 283.4, 67.5], cls: "inset" },
+    { circle: [434.1, 280.4, 61.5], cls: "inset" },
+    { circle: [280.4, 165.7, 101.2], cls: "inset" },
   ],
   buttons: [
-    { kind: "rect", i: 12, x: 120, y: 4, w: 110, h: 16, lbl: "L", shoulder: true },
-    { kind: "rect", i: 13, x: 472, y: 4, w: 110, h: 16, lbl: "R", shoulder: true },
-    { kind: "stick", i: LSTICK, x: 128, y: 132, r: 34, press: 14 },
-    { kind: "dpad", i: DPAD, x: 196, y: 250, s: 30 },
-    { kind: "stick", i: RSTICK, x: 402, y: 250, r: 30, press: 15 },
-    { kind: "circle", i: 9, x: 470, y: 90, r: 19, lbl: "Y" },
-    { kind: "circle", i: 8, x: 514, y: 132, r: 19, lbl: "B" },
-    { kind: "circle", i: 0, x: 470, y: 174, r: 19, lbl: "A" },
-    { kind: "circle", i: 1, x: 426, y: 132, r: 19, lbl: "X" },
-    { kind: "circle", i: 11, x: 548, y: 196, r: 12, lbl: "", cap: "right" },
-    { kind: "circle", i: 10, x: 512, y: 222, r: 12, lbl: "", cap: "below" },
-    { kind: "circle", i: 2, x: 262, y: 176, r: 9, lbl: "", cap: "below" },
-    { kind: "circle", i: 3, x: 300, y: 176, r: 9, lbl: "", cap: "below" },
+    { kind: "stick", i: LSTICK, x: 80.2, y: 144.7, r: 41.2, press: 14 },
+    { kind: "dpad", i: DPAD, x: 134.9, y: 283.4, s: 31.5 },
+    { kind: "stick", i: RSTICK, x: 434.1, y: 280.4, r: 41.2, press: 15 },
+    { kind: "circle", i: 9, x: 434.1, y: 110.2, r: 20.2, lbl: "Y" },
+    { kind: "circle", i: 8, x: 485.8, y: 137.2, r: 20.2, lbl: "B" },
+    { kind: "circle", i: 1, x: 432.6, y: 170.2, r: 20.2, lbl: "X" },
+    { kind: "circle", i: 0, x: 484.3, y: 196.4, r: 20.2, lbl: "A" },
+    { kind: "circle", i: 10, x: 455.0, y: 57.7, r: 15.7, lbl: "", cap: "above" },
+    { kind: "circle", i: 11, x: 505.3, y: 85.5, r: 15.7, lbl: "", cap: "right" },
+    { kind: "circle", i: 2, x: 244.4, y: 328.4, r: 19.5, lbl: "", cap: "below" },
+    { kind: "circle", i: 3, x: 323.1, y: 328.4, r: 19.5, lbl: "", cap: "below" },
+    { kind: "rect", i: 12, x: 80.2, y: -10, w: 120, h: 16, lbl: "L", shoulder: true },
+    { kind: "rect", i: 13, x: 480.5, y: -10, w: 120, h: 16, lbl: "R", shoulder: true },
   ],
 };
 
@@ -848,6 +851,41 @@ const WIIU = {
     { kind: "circle", i: 1, x: 850, y: 236, r: 18, lbl: "Y" },
     { kind: "circle", i: 3, x: 936, y: 318, r: 10, lbl: "", cap: "right" },
     { kind: "circle", i: 2, x: 936, y: 348, r: 10, lbl: "", cap: "right" },
+  ],
+};
+
+// Nintendo Switch in handheld mode, both Joy-Cons on: our own drawing from its measurements
+// (239 x 102 mm; Joy-Cons 36 mm wide). Its D-pad is four round buttons, arrows inside; Home and Capture
+// are drawn but not buttons here (Eden gives them no game input).
+const SWITCH = {
+  view: [-12, -44, 980, 466],
+  body: [
+    { d: "M150 0 L102 0 C46 0 0 46 0 102 L0 306 C0 362 46 408 102 408 L150 408 Z", cls: "shell" },
+    { rect: [150, 0, 656, 408, 4], cls: "shell" },
+    { d: "M806 0 L854 0 C910 0 956 46 956 102 L956 306 C956 362 910 408 854 408 L806 408 Z", cls: "shell" },
+    { rect: [180, 40, 596, 328, 8], cls: "screen" },
+    { circle: [78, 92, 40], cls: "inset" },
+    { circle: [878, 214, 40], cls: "inset" },
+    { rect: [92, 290, 26, 26, 5], cls: "inset" },
+    { circle: [854, 304, 14], cls: "inset" },
+  ],
+  buttons: [
+    { kind: "rect", i: 12, x: 80, y: -26, w: 110, h: 14, lbl: "ZL", shoulder: true },
+    { kind: "rect", i: 10, x: 84, y: -8, w: 128, h: 14, lbl: "L", shoulder: true },
+    { kind: "rect", i: 11, x: 872, y: -8, w: 128, h: 14, lbl: "R", shoulder: true },
+    { kind: "rect", i: 13, x: 876, y: -26, w: 110, h: 14, lbl: "ZR", shoulder: true },
+    { kind: "stick", i: LSTICK, x: 78, y: 92, r: 30, press: 14 },
+    { kind: "circle", i: 4, x: 78, y: 178, r: 15, lbl: "▲" },
+    { kind: "circle", i: 5, x: 78, y: 246, r: 15, lbl: "▼" },
+    { kind: "circle", i: 6, x: 44, y: 212, r: 15, lbl: "◀" },
+    { kind: "circle", i: 7, x: 112, y: 212, r: 15, lbl: "▶" },
+    { kind: "circle", i: 2, x: 126, y: 28, r: 10, lbl: "", cap: "below" },
+    { kind: "circle", i: 3, x: 830, y: 28, r: 10, lbl: "", cap: "below" },
+    { kind: "circle", i: 9, x: 878, y: 58, r: 17, lbl: "X" },
+    { kind: "circle", i: 8, x: 914, y: 94, r: 17, lbl: "A" },
+    { kind: "circle", i: 0, x: 878, y: 130, r: 17, lbl: "B" },
+    { kind: "circle", i: 1, x: 842, y: 94, r: 17, lbl: "Y" },
+    { kind: "stick", i: RSTICK, x: 878, y: 214, r: 30, press: 15 },
   ],
 };
 
@@ -879,7 +917,7 @@ export const ART = {
   pce: PCE, sgx: SGX, turbopad: TURBOPAD, pcfx: PCFX, ngpc: NGPC, ws: WONDERSWAN, "3do": THREEDO,
   cx40: CX40, a5200: A5200, cx24: CX24, lynx: LYNX, jaguar: JAGUAR, coleco: COLECO, arcade: ARCADE,
   compro: COMPRO, compro8: COMPRO8,
-  gamecube: GAMECUBE, dreamcast: DREAMCAST, xbox: XBOX, wiiu: WIIU, wiimote: WIIMOTE, ps3: PS3,
+  gamecube: GAMECUBE, dreamcast: DREAMCAST, xbox: XBOX, wiiu: WIIU, wiimote: WIIMOTE, ps3: PS3, switch: SWITCH,
 };
 
 /** Which drawing each system uses (others get the list view; Japan's own machines without
@@ -888,7 +926,7 @@ export const SYSTEM_ART = {
   nes: "nes", famicom: "famicom", fds: "famicom", snes: "snes", n64: "n64", gb: "gb", gbc: "gbc", gba: "gba", nds: "ds", vb: "vb",
   sg1000: "sms", sms: "sms", md: "genesis", segacd: "genesis", "32x": "genesis", gg: "gg", saturn: "saturn",
   psx: "ps1", psp: "psp", ps2: "ps1", ps3: "ps3",
-  gc: "gamecube", wii: "wiimote", wiiu: "wiiu", dc: "dreamcast", xbox: "xbox",
+  gc: "gamecube", wii: "wiimote", wiiu: "wiiu", dc: "dreamcast", xbox: "xbox", switch: "switch",
   pce: "pce", pcecd: "pce", sgx: "sgx", tg16: "turbopad", tgcd: "turbopad", pcfx: "pcfx",
   ngp: "ngpc", ngpc: "ngpc", ws: "ws", wsc: "ws", "3do": "3do",
   a2600: "cx40", a5200: "a5200", a7800: "cx24", lynx: "lynx", jaguar: "jaguar", coleco: "coleco",

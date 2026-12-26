@@ -19,6 +19,8 @@ mod emulators;
 mod net;
 mod pad;
 mod play;
+mod discord;
+mod ps3cache;
 mod tree;
 mod sdlpads;
 mod foldersave;
@@ -36,6 +38,7 @@ mod vpad;
 mod vpad_win;
 mod xlink;
 mod adhoc;
+mod kwin;
 
 use config::{origin_of, Config};
 use std::sync::Mutex;
@@ -44,13 +47,13 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// Desktop-only systems this version can run (the site greys out the rest).
-const SYSTEMS: &[&str] = &["ps2", "ps3", "gc", "wii", "wiiu", "dc", "xbox"];
+const SYSTEMS: &[&str] = &["ps2", "ps3", "gc", "wii", "wiiu", "dc", "xbox", "switch"];
 
 /// The commands the server's pages may call (granted to its origin only).
 const SERVER_PERMISSIONS: &[&str] = &[
     "allow-play", "allow-play-status", "allow-update-check", "allow-update-install", "allow-update-status", "allow-toggle-fullscreen", "allow-is-fullscreen", "allow-quit-app", "allow-has-token", "allow-set-token", "allow-open-settings", "allow-app-info",
     "allow-change-server", "allow-overlay-info", "allow-overlay-action", "allow-overlay-set", "allow-overlay-favorite", "allow-overlay-controls", "allow-overlay-game",
-    "allow-engine-can", "allow-engine-start", "allow-engine-stop", "allow-engine-input", "allow-engine-key", "allow-engine-layout", "allow-engine-pause",
+    "allow-engine-can", "allow-engine-start", "allow-engine-stop", "allow-engine-input", "allow-page-note", "allow-pad-feed", "allow-engine-pads", "allow-engine-key", "allow-engine-layout", "allow-engine-pause",
     "allow-engine-status", "allow-engine-call", "allow-engine-load-state", "allow-engine-option", "allow-engine-shader", "allow-engine-volume",
     "allow-engine-speed", "allow-engine-screenshot", "allow-engine-rom-tail", "allow-engine-step",
     "allow-rtc-new", "allow-rtc-channel", "allow-rtc-describe", "allow-rtc-remote", "allow-rtc-candidate", "allow-rtc-send",
@@ -154,7 +157,7 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title("RcadeStation")
         .inner_size(1360.0, 860.0)
         .min_inner_size(720.0, 480.0)
-        .fullscreen(cfg.app_fullscreen)
+        .visible(false)          // shown once it's on the main monitor
         .initialization_script(&bridge_js(&cfg))
         // the window only shows the server and the app's own pages; other links open in the browser
         .on_navigation(move |u| {
@@ -170,7 +173,42 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         Some(h) => b.data_directory(h.join("webview")),
         None => b,
     };
-    b.build().inspect(|w| attach_game_layer(app, w))
+    let w = b.build()?;
+    // (GTK has its display now: the browser and other programs the app opens stay native)
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("RCADE_SET_GDK").is_some() {
+        unsafe { std::env::remove_var("GDK_BACKEND") };
+    }
+    on_main_monitor(&w);
+    if cfg.app_fullscreen {
+        let _ = w.set_fullscreen(true);
+    }
+    let _ = w.show();
+    // (KWin places a window itself as it appears: moved again once it's up)
+    if !cfg.app_fullscreen {
+        // (maximized on the main monitor; full screen is the player's choice)
+        on_main_monitor(&w);
+        let _ = w.maximize();
+    } else if let Ok(Some(m)) = w.primary_monitor() {
+        let _ = w.set_fullscreen(false);
+        let _ = w.set_position(*m.position());
+        let _ = w.set_fullscreen(true);
+    }
+    let _ = w.set_focus();
+    attach_game_layer(app, &w);
+    Ok(w)
+}
+
+/// The window centered on the main monitor (as games open), whichever screen it was started from.
+fn on_main_monitor(w: &WebviewWindow) {
+    let Ok(Some(m)) = w.primary_monitor() else { return };
+    let (mp, ms) = (m.position(), m.size());
+    // (0 x 0 until it's drawn: then the size it's made at)
+    let size = w.outer_size().ok().filter(|s| s.width > 0)
+        .unwrap_or_else(|| tauri::PhysicalSize::new((1360.0 * m.scale_factor()) as u32, (860.0 * m.scale_factor()) as u32));
+    let x = mp.x + (ms.width as i32 - size.width as i32).max(0) / 2;
+    let y = mp.y + (ms.height as i32 - size.height as i32).max(0) / 2;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
 /// The game layer under the web page: the built-in engine's game shows there,
@@ -212,6 +250,13 @@ fn attach_game_layer(app: &AppHandle, w: &WebviewWindow) {
             embed::win::attach_layer(hwnd.0 as isize, move || h.state::<AppState>().engine.lock().unwrap().clone(), |_| {});
         }
     }
+}
+
+/// The main window's handle, to own a Windows question box (so it comes in front of the
+/// app, full screen or not, rather than behind it).
+#[cfg(windows)]
+pub fn owner_hwnd() -> *mut core::ffi::c_void {
+    APP.get().and_then(main_window).and_then(|w| w.hwnd().ok()).map(|h| h.0 as *mut core::ffi::c_void).unwrap_or(std::ptr::null_mut())
 }
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -329,8 +374,18 @@ fn start_play(app: &AppHandle, req: play::PlayRequest) -> Result<(), String> {
     let sh = st.play.clone();
     let h = app.clone();
     tauri::async_runtime::spawn(async move {
+        let server = req.server.trim_end_matches('/').to_string();
         if let Err(e) = play::play(cfg, req, sh).await {
             eprintln!("play: {e}");
+            if e == play::SIGN_IN_AGAIN {
+                // forget the refused sign-in (another account's, or signed out since): the page
+                // gets a new one and presses Play again (bridge.js watch)
+                let st = state(&h);
+                let mut c = st.cfg.lock().unwrap();
+                c.tokens.remove(&server);
+                let _ = c.save();
+                crate::config::log("play: the server refused the app's sign-in: signing in again");
+            }
         }
         // the game ended (or its emulator closed) with the menu still open
         close_overlay(&h);
@@ -393,11 +448,11 @@ fn open_overlay(app: &AppHandle) {
         }
         let url = menu_page(&h, &run).map(WebviewUrl::External).unwrap_or_else(|| WebviewUrl::App("overlay.html".into()));
         let b = WebviewWindowBuilder::new(&h, "overlay", url)
-            .title("RcadeStation")
+            .title(MENU_TITLE)
             .decorations(false)
             .transparent(true)
             .always_on_top(true)
-            .fullscreen(true)
+            .visible(false)
             .skip_taskbar(true)
             .focused(true)
             ;
@@ -408,7 +463,88 @@ fn open_overlay(app: &AppHandle) {
         };
         let w = b.build();
         if let Ok(w) = w {
+            // (over the game: the main window's monitor, else the main one)
+            let m = h.get_webview_window("main").and_then(|mw| mw.current_monitor().ok().flatten())
+                .or_else(|| w.primary_monitor().ok().flatten());
+            if let Some(m) = m {
+                let _ = w.set_position(*m.position());
+            }
+            let _ = w.set_fullscreen(true);
+            let _ = w.show();
             let _ = w.set_focus();
+            // (KDE: in front of a full-screen emulator, once the window is on screen)
+            let game = run.pid;
+            std::thread::spawn(move || {
+                let under = kwin::group_pids(game);
+                for ms in [150, 600] {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    kwin::bring_forward(MENU_TITLE, &under);
+                }
+            });
+        }
+    });
+}
+
+/// The Guide menu's and the loading curtain's window titles (kwin.rs finds them by these).
+const MENU_TITLE: &str = "RcadeStation menu";
+pub const CURTAIN_TITLE: &str = "RcadeStation loading";
+
+/// The app, for what runs outside a command (play.rs: the loading curtain)
+pub static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+/// A curtain over an outside emulator while it loads (ui/curtain.html): the game's cover, its
+/// name and a moving bar, full screen on the main window's monitor, above everything, so the
+/// player never sees the emulator's own empty window (Eden's is black for seconds). It takes
+/// no focus: the emulator below has it. `data`: title, system, status, cover and bg (data: URLs).
+pub fn curtain_show(data: serde_json::Value) {
+    let Some(h) = APP.get().cloned() else { return };
+    let h2 = h.clone();
+    let _ = h.run_on_main_thread(move || {
+        if let Some(w) = h2.get_webview_window("curtain") {
+            let _ = w.close();
+        }
+        let init = format!("window.__CURTAIN = {data};");
+        let b = WebviewWindowBuilder::new(&h2, "curtain", WebviewUrl::App("curtain.html".into()))
+            .title(CURTAIN_TITLE)
+            .decorations(false)
+            .always_on_top(true)
+            .visible(false)
+            .skip_taskbar(true)
+            .focused(false)
+            .initialization_script(&init);
+        let b = match config::test_home() {
+            Some(home) => b.data_directory(home.join("webview")),
+            None => b,
+        };
+        if let Ok(w) = b.build() {
+            let m = h2.get_webview_window("main").and_then(|mw| mw.current_monitor().ok().flatten())
+                .or_else(|| w.primary_monitor().ok().flatten());
+            if let Some(m) = m {
+                let _ = w.set_position(*m.position());
+            }
+            let _ = w.set_fullscreen(true);
+            let _ = w.show();
+        }
+    });
+}
+
+/// The emulator has the game on screen: the curtain fades away (nothing if there is none).
+pub fn curtain_hide() {
+    let Some(h) = APP.get().cloned() else { return };
+    let h2 = h.clone();
+    let _ = h.run_on_main_thread(move || {
+        if let Some(w) = h2.get_webview_window("curtain") {
+            let _ = w.eval("fadeOut()");
+            let h3 = h2.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                let h4 = h3.clone();
+                let _ = h3.run_on_main_thread(move || {
+                    if let Some(w) = h4.get_webview_window("curtain") {
+                        let _ = w.close();
+                    }
+                });
+            });
         }
     });
 }
@@ -455,6 +591,11 @@ fn close_overlay(app: &AppHandle) {
     }
     if let Some(run) = st.play.running.lock().unwrap().clone() {
         pad::pause(run.pid, false);
+        let pid = run.pid;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            kwin::give_back(&kwin::group_pids(pid));
+        });
     }
     eprintln!("guide menu: closed");
     let h = app.clone();
@@ -628,7 +769,7 @@ fn overlay_action(app: AppHandle, action: String) -> Result<(), String> {
 
 // ------------------------------------------------------------------ the built-in engine (the player page drives it)
 
-fn current_engine(app: &AppHandle) -> Result<std::sync::Arc<engine::Shared>, String> {
+pub(crate) fn current_engine(app: &AppHandle) -> Result<std::sync::Arc<engine::Shared>, String> {
     state(app).engine.lock().unwrap().clone().ok_or_else(|| "No game is running".to_string())
 }
 
@@ -756,7 +897,10 @@ async fn engine_start(app: AppHandle, webview: tauri::Webview, req: EngineStart)
                     (None, _) => return Err(play::SIGN_IN_AGAIN.into()),
                 }
             };
-            if prep.system == "ps2" {
+            if prep.system == "dc" {
+                // (Dreamcast: Flycast's modem goes online through DCNet by itself; everyone meets
+                // in the game's own online mode, nothing to open here)
+            } else if prep.system == "ps2" {
                 // (PS2 network adapter games' LAN modes: cores/patches/pcsx2/net_rcade.c)
                 let (core_at, app_at) = xlink::open(&server, lobby, &token).await?;
                 unsafe { std::env::set_var("RCADE_PS2_LAN", format!("{core_at}|{app_at}")) };
@@ -790,6 +934,7 @@ async fn engine_start(app: AppHandle, webview: tauri::Webview, req: EngineStart)
         link_rom,
     });
     *state(&app).engine.lock().unwrap() = Some(g.clone());
+    play::discord_show(&cfg, &server, req.game_id as i64);
     // wait for the first frame (or the end)
     let t = std::time::Instant::now();
     while !g.started.load(std::sync::atomic::Ordering::SeqCst) {
@@ -817,6 +962,7 @@ fn engine_info(g: &engine::Shared) -> serde_json::Value {
         "paused": g.paused.load(std::sync::atomic::Ordering::SeqCst),
         "speed": *g.speed.lock().unwrap(),
         "input": *g.input.lock().unwrap(),
+        "native": *g.native.lock().unwrap(),
     })
 }
 
@@ -831,9 +977,33 @@ fn engine_stop(app: AppHandle) {
     if let Some(g) = state(&app).engine.lock().unwrap().take() {
         g.stop();
     }
+    crate::discord::clear();
     adhoc::close();
     xlink::close();
     engine::stream::stop_all();
+}
+
+/// How many controllers the page sees (Xbox ones, all): see pad::watch_unseen
+#[tauri::command]
+fn engine_pads(xbox: usize, all: usize) {
+    // (test builds: RCADE_TEST_PAGE_BLIND acts as if the web view saw no controllers, so the
+    // app's own reading of them can be tested)
+    #[cfg(debug_assertions)]
+    let (xbox, all) = if std::env::var_os("RCADE_TEST_PAGE_BLIND").is_some() { (0, 0) } else { (xbox, all) };
+    *pad::PAGE_PADS.lock().unwrap() = Some((xbox.min(4), all.min(4)));
+}
+
+/// The app's own reading of the controllers, for the page (Linux; bridge.js, pad::PadSnap)
+#[tauri::command]
+fn pad_feed(on: tauri::ipc::Channel<Option<Vec<pad::PadSnap>>>) {
+    pad::add_feed(on);
+}
+
+/// A line from the page for the app's log (what it saw go wrong: late controller reads...)
+#[tauri::command]
+fn page_note(text: String) {
+    let t: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+    config::log(&format!("page: {t}"));
 }
 
 #[tauri::command]
@@ -1137,7 +1307,7 @@ fn get_config(app: AppHandle) -> serde_json::Value {
         cfg.tokens.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.user.clone()))).collect();
     serde_json::json!({
         "server": cfg.server, "signed_in": users, "native_everything": cfg.native_everything,
-        "fullscreen": cfg.fullscreen, "app_fullscreen": cfg.app_fullscreen, "cache_gb": cfg.cache_gb, "games_dir": cfg.games_dir(),
+        "fullscreen": cfg.fullscreen, "app_fullscreen": cfg.app_fullscreen, "discord": cfg.discord, "cache_gb": cfg.cache_gb, "games_dir": cfg.games_dir(),
         "emulator_paths": cfg.emulator_paths, "version": env!("CARGO_PKG_VERSION"), "platform": platform(),
     })
 }
@@ -1243,6 +1413,9 @@ fn toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
     let w = main_window(&app).ok_or("no window")?;
     let on = !w.is_fullscreen().map_err(|e| e.to_string())?;
     w.set_fullscreen(on).map_err(|e| e.to_string())?;
+    if !on {
+        let _ = w.maximize();          // (out of full screen: back to maximized)
+    }
     let st = state(&app);
     let mut cfg = st.cfg.lock().unwrap();
     cfg.app_fullscreen = on;
@@ -1283,6 +1456,8 @@ struct Settings {
     fullscreen: bool,
     #[serde(default)]
     app_fullscreen: Option<bool>,
+    #[serde(default)]
+    discord: Option<bool>,
     cache_gb: u64,
     emulator_paths: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
@@ -1299,9 +1474,18 @@ fn save_config(app: AppHandle, settings: Settings) -> Result<(), String> {
             if f != cfg.app_fullscreen {
                 if let Some(w) = main_window(&app) {
                     let _ = w.set_fullscreen(f);
+                    if !f {
+                        let _ = w.maximize();
+                    }
                 }
             }
             cfg.app_fullscreen = f;
+        }
+        if let Some(d) = settings.discord {
+            if !d && cfg.discord {
+                crate::discord::clear();
+            }
+            cfg.discord = d;
         }
         cfg.cache_gb = settings.cache_gb.clamp(5, 10_000);
         cfg.emulator_paths = settings.emulator_paths.into_iter().filter(|(_, p)| !p.as_os_str().is_empty()).collect();
@@ -1480,6 +1664,18 @@ fn appimage_menu_entry() {
 pub fn run() {
     #[cfg(windows)]
     engine::guard_crt();
+    // Linux: the window through Xwayland, as Steam and its games are: on Wayland a program
+    // can't say where its window opens (the compositor puts it on the screen in use, e.g.
+    // the file manager's), on X11 it opens on the main monitor. RCADE_WAYLAND=1: native.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("RCADE_WAYLAND").is_none()
+    {
+        unsafe {
+            std::env::set_var("GDK_BACKEND", "x11");
+            std::env::set_var("RCADE_SET_GDK", "1");   // (emulators don't inherit it: play.rs)
+        }
+    }
     let args: Vec<String> = std::env::args().collect();
     if cfg!(debug_assertions) && std::env::var_os("RCADE_DNS_PROBE").is_some() {
         std::thread::spawn(|| {
@@ -1533,10 +1729,11 @@ pub fn run() {
             #[cfg(target_os = "linux")] rtc::rtc_close,
             #[cfg(target_os = "linux")] rtc::rtc_rtt,
             engine_can, engine_step,
-            engine_rom_tail, engine_start, engine_stop, engine_input, engine_key, engine_layout, engine_pause, engine_status, engine_call,
+            engine_rom_tail, engine_start, engine_stop, engine_input, page_note, pad_feed, engine_pads, engine_key, engine_layout, engine_pause, engine_status, engine_call,
             engine_load_state, engine_option, engine_shader, engine_volume, engine_speed, engine_screenshot
         ])
         .setup(|app| {
+            let _ = APP.set(app.handle().clone());
             // (testing: RUST_LOG=<target prefix>[,...] prints those crates' debug lines)
             if cfg!(debug_assertions) {
                 if let Ok(spec) = std::env::var("RUST_LOG") {
@@ -1697,6 +1894,8 @@ pub fn run() {
             // development: drive the running game from files in a folder (automated tests over
             // two machines): "<name>.cmd" holds lines "press <button> [ms]", "wait <ms>" or
             // "shot <file>" (the newest frame as a PNG in the folder); it's renamed .done after
+            #[cfg(windows)]
+            pad::watch_unseen(handle.clone());
             #[cfg(debug_assertions)]
             if let Ok(dir) = std::env::var("RCADE_TEST_DRIVE") {
                 let h = handle.clone();

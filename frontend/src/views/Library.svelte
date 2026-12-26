@@ -133,7 +133,7 @@
       <div class="grow">
         <h2>No {system.short} games here yet</h2>
         {#if comp}
-          <p class="muted">There are {comp.total.toLocaleString()} official {comp.region_name} {system.short} releases.
+          <p class="muted">There are {comp.total.toLocaleString()} {comp.region === "TOSEC" ? "known" : `official ${comp.region_name}`} {system.short} releases.
             {canUpload ? "Own some of them? Upload your dumps and they're playable for everyone here in a minute." : "People with the contributor rank can add the ones they own."}</p>
         {:else}
           <p class="muted">An admin can add a {system.short} folder in Settings › Library, and its games show up here after a scan.</p>

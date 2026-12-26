@@ -412,6 +412,9 @@
 
       const video = resolveVideo(prefs.video, cfg.system.id, sysPrefs, ["shader", "aspect", "smooth", "integer"]);
       if (watchMode) video.shader = watchShader;   // spectators see the game through a CRT shader
+      // boot tests check that games start: the test browser has no graphics card, and a CRT
+      // shader drawn by its CPU took 8 cores and timed out its screenshots (games judged blank)
+      if (bootTest) video.shader = "disabled";
       cfg.prefs_video = video;
       const options = { ...coreDefaults(), ...allowedOptions(coreChoices()), ...(syncMode ? SYNC_OPTIONS : {}) };
       // rewind keeps a state every few frames: only when a button is picked, on light systems, playing alone
@@ -2070,7 +2073,7 @@
   const linkVideo = () => (linkSide && linkSystems[0] !== linkSystems[1]
     && SHADERS.find((s) => s.id === (sysPrefs?.shader ?? cfg?.prefs_video?.shader))?.gb ? { shader: "gbc-lcd.glslp" } : {});
   let curVideo = $derived(prefs ? { ...resolveVideo(prefs.video, cfg?.system?.id, sysPrefs, ["shader", "aspect", "smooth", "integer", "border", "ambient"]),
-    ...(linkVideo()), ...(touchDevice ? { border: !!sysPrefs.borderTouch } : {}), ...(watchMode ? { shader: watchShader } : {}) } : {});
+    ...(linkVideo()), ...(touchDevice ? { border: !!sysPrefs.borderTouch } : {}), ...(watchMode ? { shader: watchShader } : {}), ...(bootTest ? { shader: "disabled" } : {}) } : {});
 </script>
 
 <svelte:window onpointermove={pokeVol} onpointerdown={pokeVol} />

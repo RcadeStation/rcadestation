@@ -31,6 +31,8 @@ pub struct Config {
     pub emu_opts: BTreeMap<String, BTreeMap<String, String>>,
     /// The player's button remaps for the emulator programs, per system (remap.rs): players 1-4.
     pub emu_pads: BTreeMap<String, Vec<crate::remap::Remap>>,
+    /// Show friends on Discord what's being played (discord.rs).
+    pub discord: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -52,6 +54,7 @@ impl Default for Config {
             app_fullscreen: true,
             emu_opts: BTreeMap::new(),
             emu_pads: BTreeMap::new(),
+            discord: true,
         }
     }
 }

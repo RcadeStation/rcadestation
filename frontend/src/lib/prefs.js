@@ -159,6 +159,9 @@ export const SYSTEM_BUTTONS = {
   // the app's Cemu GamePad (desktop play.rs: by position, Nintendo's way round) and xemu's own pad
   wiiu: [b(8, "A"), b(0, "B"), b(9, "X"), b(1, "Y"), b(10, "L"), b(11, "R"), b(12, "ZL"), b(13, "ZR"), b(3, "+"), b(2, "−"),
     b(14, "L stick press"), b(15, "R stick press"), ...DPAD, ...LSTICK, ...RSTICK],
+  // Eden's pads (desktop play.rs): by position, Nintendo's way round, as the Wii U's
+  switch: [b(8, "A"), b(0, "B"), b(9, "X"), b(1, "Y"), b(10, "L"), b(11, "R"), b(12, "ZL"), b(13, "ZR"), b(3, "+"), b(2, "−"),
+    b(14, "L stick press"), b(15, "R stick press"), ...DPAD, ...LSTICK, ...RSTICK],
   xbox: [b(0, "A"), b(8, "B"), b(1, "X"), b(9, "Y"), b(10, "White"), b(11, "Black"), b(12, "Left trigger"), b(13, "Right trigger"),
     b(2, "Back"), b(3, "Start"), b(14, "Left stick press"), b(15, "Right stick press"), ...DPAD, ...LSTICK, ...RSTICK],
   pce: PCE, tg16: PCE, pcecd: PCE, tgcd: PCE, sgx: PCE,
@@ -443,13 +446,14 @@ export const SYSTEM_VIDEO_DEFAULTS = {
   psp: { shader: "psp-lcd.glslp", border: true },
 };
 
-// Systems that plugged into a CRT TV or monitor: they get CRT – Easymode
+// Systems that plugged into a CRT TV or monitor: they get CRT – Hyllian
 // unless the player picked a shader of their own (globally or per system).
-export const CRT_SHADER = "crt-easymode.glslp";
+export const CRT_SHADER = "crt-hyllian.glslp";
 export const CRT_SYSTEMS = new Set([
   "nes", "fds", "snes", "n64", "sg1000", "sms", "md", "segacd", "32x", "saturn", "psx", "ps2",
+  "dc", "gc", "wii",
   "pce", "tg16", "pcecd", "tgcd", "sgx", "pcfx", "a2600", "a5200", "a7800", "jaguar", "coleco",
-  "3do", "arcade", "c64", "vic20", "plus4", "amiga",
+  "3do", "arcade", "c64", "c128", "vic20", "plus4", "pet", "amiga", "cpc", "zxs", "zx81", "msx",
 ]);
 
 /** A phone or tablet: a touch screen and no mouse or trackpad. Asked as "nothing can hover",
