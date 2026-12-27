@@ -19,7 +19,10 @@ from .config import CORES_DIR
 # their lobbies keep streaming from the host as they did with the stock cores.
 # (Amstrad CPC left this list 2026-12-19: synced keyboard, exact states, and the
 # two-browser test of Gauntlet with both joysticks passed.)
-NOT_READY = {"saturn", "c64", "amiga", "nds"}
+# VIC-20 and Plus/4 joined 2026-12-27 (0.6.1-beta): their builds carry the rollback
+# patch, but neither was ever tested online, and VIC-20's second state load freezes
+# the page. Their lobbies stream from the host until they are.
+NOT_READY = {"saturn", "c64", "amiga", "nds", "vic20", "plus4"}
 
 
 # Systems that use rollback netplay but don't get the RcadeStation Certified
